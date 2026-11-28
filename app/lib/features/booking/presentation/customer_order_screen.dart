@@ -1990,6 +1990,14 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                   ),
                   if (evidence['note']?.toString().isNotEmpty == true)
                     Text(evidence['note'].toString(), style: const TextStyle(fontSize: 12, color: sub)),
+                  if (DateTime.tryParse(evidence['created_at']?.toString() ?? '') case final capturedAt)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3, bottom: 5),
+                      child: Text(
+                        'Captured: ${capturedAt.toLocal()}',
+                        style: const TextStyle(fontSize: 11, color: sub),
+                      ),
+                    ),
                   const SizedBox(height: 5),
                   FutureBuilder<Map<String, String>>(
                     future: BookingApi.getAuthHeaders(),
