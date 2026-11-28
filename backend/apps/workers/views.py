@@ -2204,10 +2204,10 @@ class WorkerEarningsView(APIView):
             "results": results,
             "next_offset": offset + limit if has_more else None,
             "summary": {
-                "available": str(totals["available"] or Decimal("0.00")),
-                "pending": str(totals["pending"] or Decimal("0.00")),
-                "on_hold_gross": str(totals["on_hold_gross"] or Decimal("0.00")),
-                "paid": str(totals["paid"] or Decimal("0.00")),
+                "available": format(totals["available"] or Decimal("0.00"), ".2f"),
+                "pending": format(totals["pending"] or Decimal("0.00"), ".2f"),
+                "on_hold_gross": format(totals["on_hold_gross"] or Decimal("0.00"), ".2f"),
+                "paid": format(totals["paid"] or Decimal("0.00"), ".2f"),
             },
         })
 
