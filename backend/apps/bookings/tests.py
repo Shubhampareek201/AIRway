@@ -1827,6 +1827,13 @@ class WorkerJobLifecycleTest(BookingAPITestMixin, TestCase):
             live_location_updated_at=timezone.now(),
         )
 
+        from apps.bookings.models import BookingWorkEvidence
+        BookingWorkEvidence.objects.create(
+            booking=booking,
+            worker=self.worker_profile,
+            stage=BookingWorkEvidence.Stage.AFTER,
+            image_path="test/booking-completion.jpg",
+        )
         complete_resp = self.worker_client.post(f"/api/v1/bookings/{booking.id}/complete/", format="json")
         self.assertEqual(complete_resp.status_code, 200)
         self.assertTrue(complete_resp.data["otp_required"])
