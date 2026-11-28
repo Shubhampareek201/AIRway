@@ -1065,6 +1065,20 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   Future<void> _completeJob() async {
     if (!mounted || _jobDetail == null) return;
+    final hasCompletionPhoto = _jobDetail!.workEvidence.any(
+      (evidence) => evidence['stage'] == 'after',
+    );
+    if (!hasCompletionPhoto) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AirwayText.tr(
+            'Capture at least one completion photo using the AIRway camera before requesting the customer OTP.',
+            'ग्राहक OTP माँगने से पहले AIRway कैमरे से कम-से-कम एक completion photo लें।',
+          )),
+        ),
+      );
+      return;
+    }
     setState(() => _isActionInProgress = true);
     try {
       final issued = await WorkerApi.completeJob(_jobDetail!.assignmentId);
