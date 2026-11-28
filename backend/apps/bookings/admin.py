@@ -327,7 +327,8 @@ class BookingAdmin(ModelAdmin):
     list_filter = ("status", "booking_mode", "service")
     search_fields = ("customer__phone", "customer__name", "service__title")
     readonly_fields = (
-        "created_at", "updated_at", "pricing_snapshot", "actual_finance_details",
+        "created_at", "updated_at", "status", "completed_at",
+        "pricing_snapshot", "actual_finance_details",
         "customer_name_only", "customer_contact_access", "customer_address_access",
     )
     inlines = [BookingAddOnInline, BookingFormResponseInline, BookingAssignmentInline, BookingStatusHistoryInline, BookingVariableCostInline]
