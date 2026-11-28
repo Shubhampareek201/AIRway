@@ -1221,6 +1221,14 @@ class BookingViewSet(viewsets.ModelViewSet):
             otp_record = BookingCompletionOTP.objects.select_for_update().filter(booking=locked_booking).first()
             now = timezone.now()
 
+            if not locked_booking.work_evidence.filter(
+                stage=BookingWorkEvidence.Stage.AFTER
+            ).exists():
+                return Response(
+                    {"detail": "Capture at least one completion photo in the AIRway camera before requesting or verifying the completion code."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             if not supplied_code:
                 if otp_record and otp_record.verified_at:
                     return Response({"detail": "This service has already been verified."}, status=status.HTTP_409_CONFLICT)
@@ -3046,7 +3054,10 @@ class BookingWorkEvidencePhotoView(APIView):
             ),
             pk=evidence_id,
         )
-        if request.user.pk not in (evidence.booking.customer_id, evidence.worker.user_id):
+        if (
+            request.user.pk not in (evidence.booking.customer_id, evidence.worker.user_id)
+            and not request.user.is_staff
+        ):
             return Response({"detail": "Photo not found."}, status=status.HTTP_404_NOT_FOUND)
         storage = FileSystemStorage(location=settings.PRIVATE_UPLOAD_ROOT)
         if not storage.exists(evidence.image_path):
