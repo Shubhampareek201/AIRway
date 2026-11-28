@@ -1,8 +1,11 @@
+import mimetypes
+
+from django.conf import settings
 from django.contrib import admin, messages
 from django import forms
 from django.db import transaction
 from django.utils import timezone
-from django.urls import reverse
+from django.urls import path, reverse
 from django.utils.html import format_html
 from django.core.exceptions import ValidationError
 from django.core.files.storage import FileSystemStorage
