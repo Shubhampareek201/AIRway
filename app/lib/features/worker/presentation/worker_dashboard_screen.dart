@@ -43,6 +43,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   List<Map<String, dynamic>> _assignedJobs = [];
   List<WorkerOffer> _offers = [];
   List<Map<String, dynamic>> _earnings = [];
+  Map<String, dynamic> _earningsSummary = {};
   int? _earningsNextOffset;
   bool _earningsHistoryLoadingMore = false;
   Map<String, dynamic>? _missionWallet;
@@ -453,6 +454,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               .whereType<Map>()
               .map((item) => Map<String, dynamic>.from(item))
               .toList();
+          _earningsSummary = earningsPage['summary'] is Map
+              ? Map<String, dynamic>.from(earningsPage['summary'] as Map)
+              : {};
           _earningsNextOffset = int.tryParse(
             '${earningsPage['next_offset'] ?? ''}',
           );
@@ -1199,16 +1203,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Widget _buildEarningsTab() {
-    double totalFor(String status, [String amountKey = 'net_amount']) => _earnings
-        .where((item) => item['status'] == status)
-        .fold<double>(
-          0,
-          (sum, item) => sum + (double.tryParse('${item[amountKey]?.toString() ?? ''}') ?? 0),
-        );
-    final available = totalFor('available');
-    final pending = totalFor('pending');
-    final onHold = totalFor('on_hold', 'gross_amount');
-    final paid = totalFor('paid');
+    double summaryTotal(String key) =>
+        double.tryParse('${_earningsSummary[key] ?? '0'}') ?? 0;
+    final available = summaryTotal('available');
+    final pending = summaryTotal('pending');
+    final onHold = summaryTotal('on_hold_gross');
+    final paid = summaryTotal('paid');
     String money(double value) => NumberFormat.currency(
       locale: 'en_IN', symbol: '₹', decimalDigits: 0,
     ).format(value);
