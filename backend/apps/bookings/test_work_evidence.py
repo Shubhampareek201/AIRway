@@ -58,13 +58,13 @@ class BookingWorkEvidenceTests(TestCase):
             url = f"/api/v1/workers/jobs/{self.assignment.id}/evidence/"
             before = self.worker_client.post(
                 url,
-                {"stage": "before", "note": "Original condition", "photo": SimpleUploadedFile("before.jpg", evidence_jpeg(), content_type="image/jpeg")},
+                {"stage": "before", "capture_source": "camera", "note": "Original condition", "photo": SimpleUploadedFile("before.jpg", evidence_jpeg(), content_type="image/jpeg")},
                 format="multipart",
             )
             self.assertEqual(before.status_code, 201, before.data)
             after = self.worker_client.post(
                 url,
-                {"stage": "after", "note": "Completed work", "photo": SimpleUploadedFile("after.jpg", evidence_jpeg(), content_type="image/jpeg")},
+                {"stage": "after", "capture_source": "camera", "note": "Completed work", "photo": SimpleUploadedFile("after.jpg", evidence_jpeg(), content_type="image/jpeg")},
                 format="multipart",
             )
             self.assertEqual(after.status_code, 201, after.data)
