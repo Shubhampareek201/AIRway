@@ -251,6 +251,7 @@ class WorkerApi {
     required String stage,
     required File photo,
     String note = '',
+    String captureSource = 'camera',
   }) async {
     final session = await SecureSessionStorage.readSession();
     if (session == null) throw Exception('Please sign in again.');
@@ -281,6 +282,9 @@ class WorkerApi {
           '--$boundary\r\n'
           'Content-Disposition: form-data; name="stage"\r\n\r\n'
           '$stage\r\n'
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="capture_source"\r\n\r\n'
+          '$captureSource\r\n'
           '--$boundary\r\n'
           'Content-Disposition: form-data; name="note"\r\n\r\n'
           '${note.replaceAll('\r', ' ').replaceAll('\n', ' ')}\r\n'
