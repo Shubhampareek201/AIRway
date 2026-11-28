@@ -5,6 +5,8 @@ from django.utils import timezone
 from django.urls import reverse
 from django.utils.html import format_html
 from django.core.exceptions import ValidationError
+from django.core.files.storage import FileSystemStorage
+from django.http import FileResponse, Http404
 from unfold.admin import ModelAdmin, TabularInline
 
 from apps.notifications.models import Notification
@@ -390,8 +392,38 @@ class BookingWorkEvidenceAdmin(ModelAdmin):
     list_display = ("id", "booking", "worker", "stage", "created_at")
     list_filter = ("stage", "created_at")
     search_fields = ("booking__id", "booking__customer__phone", "worker__user__phone")
-    readonly_fields = ("booking", "worker", "stage", "image_path", "note", "created_at", "updated_at")
+    readonly_fields = ("booking", "worker", "stage", "image_path", "note", "created_at", "updated_at", "private_photo")
     fields = readonly_fields
+
+    @admin.display(description="Private work photo")
+    def private_photo(self, obj):
+        if not obj or not obj.image_path:
+            return "No photo attached."
+        url = reverse("admin:bookings_bookingworkevidence_private_photo", args=[obj.pk])
+        return format_html('<a href="{}" target="_blank" rel="noopener">Open private photo</a>', url)
+
+    def get_urls(self):
+        custom_urls = [
+            path(
+                "<int:evidence_id>/private-photo/",
+                self.admin_site.admin_view(self.private_photo_view),
+                name="bookings_bookingworkevidence_private_photo",
+            ),
+        ]
+        return custom_urls + super().get_urls()
+
+    def private_photo_view(self, request, evidence_id):
+        evidence = BookingWorkEvidence.objects.filter(pk=evidence_id).first()
+        if evidence is None:
+            raise Http404("Photo not found.")
+        storage = FileSystemStorage(location=settings.PRIVATE_UPLOAD_ROOT)
+        if not storage.exists(evidence.image_path):
+            raise Http404("Photo not found.")
+        content_type = mimetypes.guess_type(evidence.image_path)[0] or "application/octet-stream"
+        response = FileResponse(storage.open(evidence.image_path, "rb"), content_type=content_type)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
     def has_add_permission(self, request):
         return False
