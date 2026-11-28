@@ -907,6 +907,13 @@ class WorkerJobLifecycleTest(TestCase):
             started_at=timezone.now(),
         )
 
+        from apps.bookings.models import BookingWorkEvidence
+        BookingWorkEvidence.objects.create(
+            booking=booking,
+            worker=self.worker_profile,
+            stage=BookingWorkEvidence.Stage.AFTER,
+            image_path="test/booking-completion.jpg",
+        )
         self.client.force_authenticate(user=self.worker_user)
         response = self.client.post(f"/api/v1/bookings/{booking.id}/complete/", format="json")
 
