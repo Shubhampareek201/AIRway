@@ -938,6 +938,32 @@ class WorkerJobLifecycleTest(TestCase):
         self.assertEqual(verified_response.status_code, 200, verified_response.data)
         self.assertEqual(verified_response.data["status"], "completed")
 
+    def test_work_evidence_rejects_gallery_or_unspecified_capture_source(self):
+        booking = Booking.objects.create(
+            customer=self.customer_user,
+            address=self.customer_address,
+            service=self.service,
+            booking_mode="scheduled",
+            scheduled_at=_tomorrow_at_noon(),
+            status=Booking.Status.IN_PROGRESS,
+        )
+        assignment = BookingAssignment.objects.create(
+            booking=booking,
+            worker=self.worker_profile,
+            started_at=timezone.now(),
+        )
+        self.client.force_authenticate(user=self.worker_user)
+
+        response = self.client.post(
+            f"/api/v1/workers/jobs/{assignment.pk}/evidence/",
+            {"stage": "after", "capture_source": "gallery"},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("capture_source", response.data)
+        self.assertFalse(booking.work_evidence.exists())
+
     def test_worker_can_start_paid_confirmed_job(self):
         """A paid booking remains startable after payment changes ASSIGNED to CONFIRMED."""
         booking = Booking.objects.create(
