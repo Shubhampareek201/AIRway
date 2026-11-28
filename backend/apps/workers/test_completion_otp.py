@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Address, User
-from apps.bookings.models import Booking, BookingAssignment, BookingCompletionOTP, BookingStartOTPException, BookingStatusHistory
+from apps.bookings.models import Booking, BookingAssignment, BookingCompletionOTP, BookingStartOTPException, BookingStatusHistory, BookingWorkEvidence
 from apps.catalog.models import Category, Service
 from apps.core.models import City, Zone
 from apps.notifications.models import Notification
@@ -72,7 +72,16 @@ class WorkerCompletionOTPTests(TestCase):
         self.client.force_authenticate(user=self.worker_user)
         self.url = f"/api/v1/workers/jobs/{self.assignment.pk}/complete/"
 
+    def _add_completion_evidence(self):
+        BookingWorkEvidence.objects.create(
+            booking=self.booking,
+            worker=self.worker,
+            stage=BookingWorkEvidence.Stage.AFTER,
+            image_path="test/otp-completion.jpg",
+        )
+
     def test_worker_must_verify_customer_shared_code_before_completion(self):
+        self._add_completion_evidence()
         issue_response = self.client.post(self.url, {}, format="json")
         self.assertEqual(issue_response.status_code, 200)
         self.assertTrue(issue_response.data["otp_required"])
@@ -104,6 +113,7 @@ class WorkerCompletionOTPTests(TestCase):
         self.assertIsNotNone(otp_record.verified_at)
 
     def test_invalid_code_does_not_complete_booking_and_counts_attempt(self):
+        self._add_completion_evidence()
         self.client.post(self.url, {}, format="json")
         notification = Notification.objects.get(
             user=self.customer,
