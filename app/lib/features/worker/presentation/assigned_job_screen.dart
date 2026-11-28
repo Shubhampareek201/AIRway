@@ -1855,6 +1855,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                     children: [
                       if (evidence['note']?.toString().isNotEmpty == true)
                         Text(evidence['note'].toString(), style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                      if (DateTime.tryParse(evidence['created_at']?.toString() ?? '') case final capturedAt?)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3, bottom: 5),
+                          child: Text(
+                            'Captured: ${capturedAt.toLocal()}',
+                            style: TextStyle(color: AirwayColors.textSecondary, fontSize: 11),
+                          ),
+                        ),
                       FutureBuilder<Map<String, String>>(
                         future: WorkerApi.getAuthHeaders(),
                         builder: (context, snapshot) {
@@ -1893,26 +1901,29 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Future<void> _addWorkEvidence(WorkerAssignmentDetail job, String stage) async {
-    final source = await showModalBottomSheet<ImageSource>(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Wrap(children: [
-          ListTile(
-            leading: const Icon(Icons.camera_alt_outlined),
-            title: Text(AirwayText.tr('Take photo', 'फ़ोटो लें')),
-            onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
+      builder: (dialogContext) => AlertDialog(
+        title: Text(AirwayText.tr('Protect customer privacy', 'ग्राहक की निजता सुरक्षित रखें')),
+        content: Text(AirwayText.tr(
+          'Photograph only the service area and work result. Do not capture people, private areas, documents, valuables or unrelated personal belongings. Ask permission before taking the photo.',
+          'केवल सेवा वाले हिस्से और काम के नतीजे की फ़ोटो लें। लोगों, निजी जगहों, दस्तावेज़ों, कीमती सामान या असंबंधित निजी वस्तुओं की फ़ोटो न लें। फ़ोटो लेने से पहले अनुमति लें।',
+        )),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(AirwayText.tr('Cancel', 'रद्द करें')),
           ),
-          ListTile(
-            leading: const Icon(Icons.photo_library_outlined),
-            title: Text(AirwayText.tr('Choose from gallery', 'गैलरी से चुनें')),
-            onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(AirwayText.tr('Open camera', 'कैमरा खोलें')),
           ),
-        ]),
+        ],
       ),
     );
-    if (source == null || !mounted) return;
+    if (confirmed != true || !mounted) return;
     final picked = await ImagePicker().pickImage(
-      source: source,
+      source: ImageSource.camera,
       imageQuality: 82,
       maxWidth: 1600,
       maxHeight: 1600,
