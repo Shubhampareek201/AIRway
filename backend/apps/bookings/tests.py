@@ -2260,6 +2260,17 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
         )
         self.assertEqual(start_resp.status_code, 200, start_resp.data)
 
+        # Completion cannot proceed until an after-work photo has been captured.
+        complete_resp = worker_client.post(f"/api/v1/bookings/{booking_id}/complete/", format="json")
+        self.assertEqual(complete_resp.status_code, 409, complete_resp.data)
+        from apps.bookings.models import BookingWorkEvidence
+        BookingWorkEvidence.objects.create(
+            booking_id=booking_id,
+            worker=self.worker1_profile,
+            stage=BookingWorkEvidence.Stage.AFTER,
+            image_path="test/booking-completion.jpg",
+        )
+
         # First request issues the customer-shared completion OTP.
         complete_resp = worker_client.post(f"/api/v1/bookings/{booking_id}/complete/", format="json")
         self.assertEqual(complete_resp.status_code, 200, complete_resp.data)
@@ -2311,6 +2322,13 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
             worker_client, booking_id, self.customer
         )
         self.assertEqual(worker_client_response.status_code, 200, worker_client_response.data)
+        from apps.bookings.models import BookingWorkEvidence
+        BookingWorkEvidence.objects.create(
+            booking_id=booking_id,
+            worker=self.worker1_profile,
+            stage=BookingWorkEvidence.Stage.AFTER,
+            image_path="test/booking-completion.jpg",
+        )
         otp_response = worker_client.post(
             f"/api/v1/bookings/{booking_id}/complete/", format="json"
         )
