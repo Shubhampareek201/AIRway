@@ -308,6 +308,13 @@ class InspectionQuoteLifecycleTests(TestCase):
         self.assertEqual(started.status_code, 200, started.data)
         quote = BookingQuote.objects.get(booking=self.booking)
         self.assertIsNotNone(quote.repair_started_at)
+        from apps.bookings.models import BookingWorkEvidence
+        BookingWorkEvidence.objects.create(
+            booking=self.booking,
+            worker=self.worker,
+            stage=BookingWorkEvidence.Stage.AFTER,
+            image_path="test/quote-completion.jpg",
+        )
 
         completion = self.worker_client.post(
             f"/api/v1/workers/jobs/{self.assignment.id}/complete/",
