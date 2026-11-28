@@ -393,7 +393,7 @@ class BookingAdmin(ModelAdmin):
 
 @admin.register(BookingWorkEvidence)
 class BookingWorkEvidenceAdmin(ModelAdmin):
-    list_display = ("id", "booking", "worker", "stage", "created_at")
+    list_display = ("id", "booking", "worker", "stage", "created_at", "private_photo")
     list_filter = ("stage", "created_at")
     search_fields = ("booking__id", "booking__customer__phone", "worker__user__phone")
     readonly_fields = ("booking", "worker", "stage", "image_path", "note", "created_at", "updated_at", "private_photo")
