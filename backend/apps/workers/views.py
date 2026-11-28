@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django import forms
 from rest_framework import status, permissions, viewsets
 from rest_framework.decorators import action
@@ -2127,6 +2127,13 @@ class WorkerEarningsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        totals = WorkerEarning.objects.filter(worker=profile).aggregate(
+            available=Sum("net_amount", filter=Q(status=WorkerEarning.Status.AVAILABLE)),
+            pending=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PENDING)),
+            on_hold_gross=Sum("gross_amount", filter=Q(status=WorkerEarning.Status.ON_HOLD)),
+            paid=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PAID)),
+        )
+
         limit = 50
         earnings = list(
             WorkerEarning.objects.filter(worker=profile).select_related(
@@ -2191,6 +2198,12 @@ class WorkerEarningsView(APIView):
         return Response({
             "results": results,
             "next_offset": offset + limit if has_more else None,
+            "summary": {
+                "available": str(totals["available"] or Decimal("0.00")),
+                "pending": str(totals["pending"] or Decimal("0.00")),
+                "on_hold_gross": str(totals["on_hold_gross"] or Decimal("0.00")),
+                "paid": str(totals["paid"] or Decimal("0.00")),
+            },
         })
 
 
