@@ -227,13 +227,19 @@ class WorkerEarningLedgerTests(TestCase):
             BookingAssignment.objects.create(
                 booking=booking, worker=self.worker, completed_at=timezone.now(),
             )
+            status_for_row = (
+                WorkerEarning.Status.PENDING if index < 20 else
+                WorkerEarning.Status.ON_HOLD if index < 30 else
+                WorkerEarning.Status.PAID if index < 40 else
+                WorkerEarning.Status.AVAILABLE
+            )
             WorkerEarning.objects.create(
                 worker=self.worker, booking=booking,
                 gross_amount=Decimal("100.00"),
                 commission_rate=Decimal("20.00"),
                 commission_amount=Decimal("20.00"),
                 net_amount=Decimal("80.00"),
-                status=WorkerEarning.Status.AVAILABLE,
+                status=status_for_row,
             )
 
         client = APIClient()
@@ -252,6 +258,13 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertFalse(first_ids & second_ids)
         self.assertEqual(len(first_ids | second_ids), 52)
         self.assertTrue(all(row["earning_reference"] for row in first_page.data["results"] + second_page.data["results"]))
+        self.assertEqual(first_page.data["summary"], {
+            "available": "960.00",
+            "pending": "1600.00",
+            "on_hold_gross": "1000.00",
+            "paid": "800.00",
+        })
+        self.assertEqual(second_page.data["summary"], first_page.data["summary"])
 
     def test_worker_earning_history_rejects_negative_offset(self):
         client = APIClient()
