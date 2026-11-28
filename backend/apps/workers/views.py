@@ -839,6 +839,11 @@ class WorkerJobEvidenceView(APIView):
         stage = str(request.data.get("stage", "")).strip().lower()
         if stage not in (BookingWorkEvidence.Stage.BEFORE, BookingWorkEvidence.Stage.AFTER):
             return Response({"stage": ["Choose before or after."]}, status=status.HTTP_400_BAD_REQUEST)
+        if str(request.data.get("capture_source", "")).strip().lower() != "camera":
+            return Response(
+                {"capture_source": ["Work evidence must be captured using the AIRway in-app camera."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if stage == BookingWorkEvidence.Stage.AFTER and (
             booking.booking_mode == Booking.BookingMode.INSPECTION
             or booking.service.pricing_type == Service.PricingType.QUOTE
