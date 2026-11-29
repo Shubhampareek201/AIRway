@@ -5,7 +5,10 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
-from .services import (\n    IdempotencyConflict, InvalidJournal, calculate_cod_cash_allocation,\n    post_journal, record_payment_capture,\n)
+from .services import (
+    IdempotencyConflict, InvalidJournal, calculate_cod_cash_allocation,
+    post_journal, record_payment_capture,
+)
 
 
 class FinanceLedgerTests(TestCase):
