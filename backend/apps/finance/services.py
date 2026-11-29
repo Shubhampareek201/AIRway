@@ -154,6 +154,25 @@ def post_journal(
     return journal
 
 
+
+def calculate_cod_cash_allocation(*, cash_collected, worker_payout):
+    """Split worker-collected COD cash against the worker's fixed payout snapshot.
+
+    The worker retains cash only up to the amount they have earned. Any excess
+    is remittable to AIRway; any shortfall remains payable by AIRway to the
+    worker. This is a pure calculation and does not mark money as settled.
+    """
+    cash = _money(cash_collected)
+    payout = _money(worker_payout)
+    retained = min(cash, payout)
+    return {
+        "cash_collected": cash,
+        "worker_cash_retained": retained,
+        "airway_remittance_due": cash - retained,
+        "additional_worker_payout_due": payout - retained,
+    }
+
+
 def record_payment_capture(payment, *, source="payment"):
     """Record captured customer funds as a liability, not as AIRway revenue."""
     gateway_amount = _money(payment.amount)
