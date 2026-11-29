@@ -427,6 +427,11 @@ class WorkerWithdrawalRequest(TimeStampedModel):
                 condition=Q(amount__gt=0),
                 name="worker_withdrawal_amount_positive",
             ),
+            models.UniqueConstraint(
+                fields=("worker",),
+                condition=Q(status="pending"),
+                name="one_pending_worker_withdrawal",
+            ),
         ]
 
     def __str__(self):
