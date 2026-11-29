@@ -21,6 +21,7 @@ from .models import (
     WorkerEarning,
     WorkerPayoutSettlement,
     WorkerWithdrawalRequest,
+    WorkerWithdrawalRequestItem,
     WorkerRewardWallet,
     WorkerRewardTransaction,
     WorkerRewardWithdrawal,
@@ -637,8 +638,28 @@ class WorkerEarningAdmin(ModelAdmin):
         super().save_model(request, obj, form, change)
 
 
+class WorkerWithdrawalRequestItemInline(TabularInline):
+    model = WorkerWithdrawalRequestItem
+    extra = 0
+    can_delete = False
+    fields = ("earning", "amount", "created_at")
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+
 @admin.register(WorkerWithdrawalRequest)
 class WorkerWithdrawalRequestAdmin(ModelAdmin):
+    inlines = (WorkerWithdrawalRequestItemInline,)
+
     list_display = (
         "id", "worker", "amount", "status", "payout_destination",
         "payout_reference", "requested_at", "paid_at", "paid_by",
