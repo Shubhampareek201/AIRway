@@ -30,6 +30,8 @@ class FinanceLedgerTests(TestCase):
             description="Balanced test",
             lines=self.lines(),
         )
+        self.assertEqual(journal.status, FinanceJournal.Status.POSTED)
+        self.assertIsNotNone(journal.posted_at)
         entries = list(journal.entries.order_by("line_number"))
         self.assertEqual(len(entries), 2)
         self.assertEqual(sum((row.debit for row in entries), Decimal("0.00")), Decimal("125.50"))
@@ -85,6 +87,32 @@ class FinanceLedgerTests(TestCase):
                     {"account_code": "0000", "debit": "0", "credit": "10"},
                 ],
             )
+
+    def test_posted_journal_rejects_new_entries(self):
+        journal = post_journal(
+            idempotency_key="test:no-append:1",
+            source_type="test",
+            description="No append test",
+            lines=self.lines("10"),
+        )
+        with self.assertRaises(ValidationError):
+            FinanceJournalEntry.objects.create(
+                journal=journal,
+                account=FinanceAccount.objects.get(code="9991"),
+                line_number=3,
+                debit="1.00",
+                credit="0.00",
+            )
+        with self.assertRaises(ValidationError):
+            FinanceJournalEntry.objects.bulk_create([
+                FinanceJournalEntry(
+                    journal=journal,
+                    account=FinanceAccount.objects.get(code="9991"),
+                    line_number=3,
+                    debit="1.00",
+                    credit="0.00",
+                )
+            ])
 
     def test_posted_entries_cannot_be_edited_or_deleted(self):
         journal = post_journal(

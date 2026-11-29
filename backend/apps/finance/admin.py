@@ -31,7 +31,7 @@ class FinanceJournalEntryInline(admin.TabularInline):
 
 @admin.register(FinanceJournal)
 class FinanceJournalAdmin(ModelAdmin):
-    list_display = ("id", "effective_at", "source_type", "source_id", "description", "idempotency_key")
+    list_display = ("id", "status", "effective_at", "source_type", "source_id", "description", "idempotency_key")
     list_filter = ("source_type", "effective_at")
     search_fields = ("idempotency_key", "source_id", "description")
     readonly_fields = tuple(field.name for field in FinanceJournal._meta.fields)

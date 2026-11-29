@@ -1,6 +1,6 @@
 from decimal import Decimal, InvalidOperation
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
 from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
@@ -129,6 +129,17 @@ def post_journal(
                 )
                 for line in normalized
             ])
+            posted_at = timezone.now()
+            updated = models.QuerySet.update(
+                FinanceJournal.objects.filter(pk=journal.pk, status=FinanceJournal.Status.DRAFT),
+                status=FinanceJournal.Status.POSTED,
+                posted_at=posted_at,
+                updated_at=posted_at,
+            )
+            if updated != 1:
+                raise InvalidJournal("Journal could not be posted from its draft state.")
+            journal.status = FinanceJournal.Status.POSTED
+            journal.posted_at = posted_at
     except IntegrityError:
         # A concurrent webhook/retry may have won the unique idempotency-key race.
         existing = FinanceJournal.objects.filter(idempotency_key=str(idempotency_key)).first()

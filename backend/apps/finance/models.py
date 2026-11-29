@@ -15,6 +15,15 @@ class ImmutableLedgerQuerySet(models.QuerySet):
     def bulk_update(self, objs, fields, **kwargs):
         raise ValidationError("Posted finance records are immutable; create a reversal or adjustment.")
 
+    def bulk_create(self, objs, **kwargs):
+        if self.model.__name__ == "FinanceJournalEntry":
+            journal_ids = {obj.journal_id for obj in objs if obj.journal_id}
+            if FinanceJournal.objects.filter(pk__in=journal_ids).exclude(
+                status=FinanceJournal.Status.DRAFT
+            ).exists():
+                raise ValidationError("Entries cannot be appended to a posted finance journal.")
+        return super().bulk_create(objs, **kwargs)
+
 
 class FinanceAccount(TimeStampedModel):
     class AccountType(models.TextChoices):
@@ -44,6 +53,12 @@ class FinanceAccount(TimeStampedModel):
 class FinanceJournal(TimeStampedModel):
     """Immutable, idempotent header for one balanced accounting event."""
 
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        POSTED = "posted", "Posted"
+
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=160, unique=True)
     source_type = models.CharField(max_length=64, db_index=True)
     source_id = models.CharField(max_length=100, blank=True, db_index=True)
@@ -96,6 +111,10 @@ class FinanceJournalEntry(TimeStampedModel):
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise ValidationError("Posted finance entries are immutable; create a reversal or adjustment.")
+        if self.journal_id and FinanceJournal.objects.filter(pk=self.journal_id).exclude(
+            status=FinanceJournal.Status.DRAFT
+        ).exists():
+            raise ValidationError("Entries cannot be appended to a posted finance journal.")
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

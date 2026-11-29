@@ -57,6 +57,8 @@ class Migration(migrations.Migration):
                 ("description", models.CharField(max_length=255)),
                 ("effective_at", models.DateTimeField()),
                 ("metadata", models.JSONField(blank=True, default=dict)),
+                ("status", models.CharField(choices=[("draft", "Draft"), ("posted", "Posted")], db_index=True, default="draft", max_length=8)),
+                ("posted_at", models.DateTimeField(blank=True, null=True)),
             ],
             options={"ordering": ["-effective_at", "-pk"]},
         ),
