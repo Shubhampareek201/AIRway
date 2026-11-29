@@ -1,10 +1,11 @@
 from decimal import Decimal
+from types import SimpleNamespace
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
-from .services import IdempotencyConflict, InvalidJournal, post_journal
+from .services import IdempotencyConflict, InvalidJournal, post_journal, record_payment_capture
 
 
 class FinanceLedgerTests(TestCase):
@@ -21,6 +22,34 @@ class FinanceLedgerTests(TestCase):
             {"account_code": "9991", "debit": amount, "credit": "0"},
             {"account_code": "9992", "debit": "0", "credit": amount},
         ]
+
+
+    def test_zero_value_legacy_capture_does_not_create_empty_journal(self):
+        payment = SimpleNamespace(
+            pk=9001, amount=Decimal("0.00"), wallet_amount=Decimal("0.00"),
+            order_id=None, booking_id=77, stage="legacy", method="razorpay",
+            paid_at=None, gateway_fee_recorded_at=None,
+            gateway_fee_amount=None, gateway_fee_tax_amount=None,
+        )
+
+        self.assertIsNone(record_payment_capture(payment, source="webhook"))
+        self.assertFalse(FinanceJournal.objects.filter(source_id="9001").exists())
+
+    def test_wallet_only_capture_posts_customer_funds_liability(self):
+        payment = SimpleNamespace(
+            pk=9002, amount=Decimal("0.00"), wallet_amount=Decimal("125.00"),
+            order_id=88, booking_id=None, stage="advance", method="wallet",
+            paid_at=None, gateway_fee_recorded_at=None,
+            gateway_fee_amount=None, gateway_fee_tax_amount=None,
+        )
+
+        journal = record_payment_capture(payment, source="test")
+        entries = list(journal.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            [(entry.account.code, entry.debit, entry.credit) for entry in entries],
+            [("2020", Decimal("125.00"), Decimal("0.00")),
+             ("2030", Decimal("0.00"), Decimal("125.00"))],
+        )
 
     def test_posts_balanced_journal(self):
         journal = post_journal(

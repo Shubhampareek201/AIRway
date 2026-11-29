@@ -159,8 +159,11 @@ def record_payment_capture(payment, *, source="payment"):
     gateway_amount = _money(payment.amount)
     wallet_amount = _money(payment.wallet_amount)
     total = gateway_amount + wallet_amount
-    if total <= 0:
-        raise InvalidJournal("A captured payment must contain a positive gateway or wallet amount.")
+    # Legacy/free bookings can reach the paid state without transferring funds.
+    # Do not manufacture a zero-value journal; wallet-only captures still post
+    # because their wallet_amount keeps total positive.
+    if total == 0:
+        return None
     lines = []
     if gateway_amount > 0:
         lines.append({"account_code": "1010", "debit": gateway_amount, "credit": 0, "memo": "Gross Razorpay capture pending settlement"})
