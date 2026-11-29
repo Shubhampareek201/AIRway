@@ -56,7 +56,13 @@ class FinanceLedgerTests(TestCase):
     def test_worker_earning_payable_and_payout_are_journalled_once(self):
         from .services import record_worker_earning_payable, record_worker_earning_payout
 
-        payment = SimpleNamespace(method="razorpay", pk=9010)
+        payment = SimpleNamespace(
+            method="razorpay", pk=9010, amount=Decimal("100.00"),
+            wallet_amount=Decimal("0.00"), order_id=90, booking_id=None,
+            stage="balance", paid_at=None, gateway_fee_recorded_at=None,
+            gateway_fee_amount=None, gateway_fee_tax_amount=None,
+        )
+        record_payment_capture(payment, source="test")
         earning = SimpleNamespace(
             pk=9011, booking_id=91, worker_id=92, payment_id=9010,
             payment=payment, gross_amount=Decimal("100.00"),
