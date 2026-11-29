@@ -383,6 +383,18 @@ class WorkerApi {
     return Map<String, dynamic>.from(result);
   }
 
+  static Future<Map<String, dynamic>> requestEarningsWithdrawal() async {
+    final result = await _request(
+      '/api/v1/workers/earnings/',
+      method: 'POST',
+      data: const {},
+    );
+    if (result is! Map) {
+      throw const FormatException('Unexpected withdrawal response');
+    }
+    return Map<String, dynamic>.from(result);
+  }
+
   static Future<Map<String, dynamic>> getMissionWallet({
     int transactionOffset = 0,
     int withdrawalOffset = 0,
