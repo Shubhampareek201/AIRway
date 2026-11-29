@@ -166,7 +166,10 @@ def record_payment_capture(payment, *, source="payment"):
         return None
     lines = []
     if gateway_amount > 0:
-        lines.append({"account_code": "1010", "debit": gateway_amount, "credit": 0, "memo": "Gross Razorpay capture pending settlement"})
+        if payment.method == "cod":
+            lines.append({"account_code": "1020", "debit": gateway_amount, "credit": 0, "memo": "Cash collected and held by assigned worker; AIRway remittance pending"})
+        else:
+            lines.append({"account_code": "1010", "debit": gateway_amount, "credit": 0, "memo": "Gross Razorpay capture pending settlement"})
     if wallet_amount > 0:
         lines.append({"account_code": "2020", "debit": wallet_amount, "credit": 0, "memo": "Customer wallet liability consumed for booking payment"})
     lines.append({"account_code": "2030", "debit": 0, "credit": total, "memo": "Customer funds held pending service fulfilment and allocation"})

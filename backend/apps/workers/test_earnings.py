@@ -10,6 +10,7 @@ from apps.accounts.models import Address, User
 from apps.catalog.models import Category, Service
 from apps.bookings.models import AppointmentGroup, Booking, BookingAssignment, BookingExtraWork, Order, OrderItem
 from apps.payments.models import Payment, PaymentRefund
+from apps.finance.models import FinanceJournal
 from apps.workers.earnings import (
     calculate_worker_earning_net,
     create_weekly_worker_settlements,
@@ -101,6 +102,7 @@ class WorkerEarningLedgerTests(TestCase):
             customer=self.customer,
             stage=Payment.Stage.LEGACY,
             amount=Decimal("100.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID,
             paid_at=timezone.now(),
         )
@@ -137,6 +139,7 @@ class WorkerEarningLedgerTests(TestCase):
         second_payment = Payment.objects.create(
             booking=second_booking, customer=self.customer,
             stage=Payment.Stage.LEGACY, amount=Decimal("200.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
         second_earning = sync_worker_earning(second_booking.pk, second_payment.pk)
@@ -550,6 +553,7 @@ class WorkerEarningLedgerTests(TestCase):
             customer=self.customer,
             stage=Payment.Stage.BALANCE,
             amount=Decimal("118.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID,
             paid_at=timezone.now(),
         )
@@ -574,6 +578,7 @@ class WorkerEarningLedgerTests(TestCase):
             customer=self.customer,
             stage=Payment.Stage.EXTRA_WORK,
             amount=Decimal("25.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID,
             paid_at=timezone.now(),
         )
@@ -613,6 +618,7 @@ class WorkerEarningLedgerTests(TestCase):
         base_payment = Payment.objects.create(
             order=order, customer=self.customer,
             stage=Payment.Stage.BALANCE, amount=Decimal("1180.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
         proposal = BookingExtraWork.objects.create(
@@ -635,6 +641,7 @@ class WorkerEarningLedgerTests(TestCase):
         extra_payment = Payment.objects.create(
             order=order, extra_work=proposal, customer=self.customer,
             stage=Payment.Stage.EXTRA_WORK, amount=Decimal("250.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
 
@@ -667,6 +674,7 @@ class WorkerEarningLedgerTests(TestCase):
         base_payment = Payment.objects.create(
             order=order, customer=self.customer,
             stage=Payment.Stage.BALANCE, amount=Decimal("1180.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
         proposal = BookingExtraWork.objects.create(
@@ -683,6 +691,7 @@ class WorkerEarningLedgerTests(TestCase):
         extra_payment = Payment.objects.create(
             order=order, extra_work=proposal, customer=self.customer,
             stage=Payment.Stage.EXTRA_WORK, amount=Decimal("295.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
         PaymentRefund.objects.create(
@@ -733,6 +742,7 @@ class WorkerEarningLedgerTests(TestCase):
         Payment.objects.create(
             order=order, customer=self.customer,
             stage=Payment.Stage.ADVANCE, amount=Decimal("30.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
         BookingCompletionOTP.objects.create(
@@ -759,6 +769,19 @@ class WorkerEarningLedgerTests(TestCase):
             self.worker.pk,
         )
         self.assertEqual(response.data["payment_status"], Payment.Status.PAID)
+        cash_journal = FinanceJournal.objects.get(
+            idempotency_key=f"payment:{cash_payment.pk}:capture"
+        )
+        self.assertEqual(
+            list(cash_journal.entries.select_related("account").values_list(
+                "account__code", "debit", "credit"
+            )),
+            [("1020", Decimal("70.00"), Decimal("0.00")),
+             ("2030", Decimal("0.00"), Decimal("70.00"))],
+        )
+        cash_earning = WorkerEarning.objects.get(booking=self.booking)
+        self.assertEqual(cash_earning.status, WorkerEarning.Status.ON_HOLD)
+        self.assertIn("cash was collected", cash_earning.hold_reason.lower())
         order.refresh_from_db()
         self.assertEqual(order.status, Order.Status.PAID)
 
@@ -809,6 +832,7 @@ class WorkerEarningLedgerTests(TestCase):
         Payment.objects.create(
             order=order, customer=self.customer,
             stage=Payment.Stage.ADVANCE, amount=Decimal("60.00"),
+            method=Payment.Method.RAZORPAY,
             status=Payment.Status.PAID, paid_at=timezone.now(),
         )
 

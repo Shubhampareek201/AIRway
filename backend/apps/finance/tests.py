@@ -104,6 +104,25 @@ class FinanceLedgerTests(TestCase):
             earning, payout_reference="UTR-COD-9012"
         ))
 
+
+    def test_cod_capture_is_recorded_as_worker_cash_receivable_not_razorpay(self):
+        payment = SimpleNamespace(
+            pk=9013, amount=Decimal("70.00"), wallet_amount=Decimal("0.00"),
+            order_id=89, booking_id=None, stage="balance", method="cod",
+            paid_at=None, gateway_fee_recorded_at=None,
+            gateway_fee_amount=None, gateway_fee_tax_amount=None,
+        )
+        journal = record_payment_capture(payment, source="worker_cash_collection")
+        entries = list(journal.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            [(row.account.code, row.debit, row.credit) for row in entries],
+            [("1020", Decimal("70.00"), Decimal("0.00")),
+             ("2030", Decimal("0.00"), Decimal("70.00"))],
+        )
+        self.assertFalse(FinanceJournal.objects.filter(
+            source_type="gateway_fee", source_id="9013"
+        ).exists())
+
     def test_posts_balanced_journal(self):
         journal = post_journal(
             idempotency_key="test:balanced:1",

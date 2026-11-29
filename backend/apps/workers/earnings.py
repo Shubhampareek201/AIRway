@@ -80,6 +80,8 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
         hold_reason = "Commission rate / worker earning rate has not been configured for this legacy booking."
     elif refunds_exist:
         hold_reason = "A refund is pending or has been processed; finance reconciliation is required."
+    elif payment is not None and payment.method == Payment.Method.COD:
+        hold_reason = "Cash was collected by the worker; AIRway cash remittance and worker payout allocation require finance reconciliation."
 
     commission = None
     net = None
