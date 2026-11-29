@@ -55,6 +55,10 @@ class WorkerProfile(TimeStampedModel):
     landmark = models.CharField(max_length=255, blank=True)
 
     upi_id = models.CharField(max_length=100, blank=True)
+    withdrawal_locked = models.BooleanField(
+        default=False,
+        help_text="When enabled, the worker cannot submit another job-earnings withdrawal request until an admin unlocks it.",
+    )
     commission_rate = models.DecimalField(
         max_digits=5,
         decimal_places=2,
@@ -371,6 +375,64 @@ class WorkerLeaveHistory(TimeStampedModel):
         return f"Leave #{self.leave_id}: {self.to_status}"
 
 
+class WorkerWithdrawalRequest(TimeStampedModel):
+    """A worker-initiated request reserving all currently available job earnings."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Awaiting manual payment"
+        PAID = "paid", "Paid"
+        REJECTED = "rejected", "Rejected"
+
+    worker = models.ForeignKey(
+        WorkerProfile,
+        on_delete=models.PROTECT,
+        related_name="withdrawal_requests",
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payout_destination = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="UPI ID snapshot at request time; admin may coordinate another verified bank destination.",
+    )
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    payout_reference = models.CharField(max_length=120, blank=True)
+    admin_note = models.TextField(blank=True)
+    requested_at = models.DateTimeField(default=timezone.now, db_index=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_worker_withdrawals",
+    )
+    paid_at = models.DateTimeField(null=True, blank=True)
+    paid_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="paid_worker_withdrawals",
+    )
+
+    class Meta:
+        ordering = ["-requested_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="worker_withdrawal_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Worker #{self.worker_id} · Withdrawal #{self.pk} · ₹{self.amount} · {self.status}"
+
+
 class WorkerEarning(TimeStampedModel):
     """Per-booking earning calculation and payout state."""
 
@@ -378,6 +440,7 @@ class WorkerEarning(TimeStampedModel):
         PENDING = "pending", "Pending settlement"
         ON_HOLD = "on_hold", "On hold"
         AVAILABLE = "available", "Available for payout"
+        RESERVED = "reserved", "Reserved for withdrawal"
         PAID = "paid", "Paid"
 
     worker = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="earnings")
@@ -385,6 +448,13 @@ class WorkerEarning(TimeStampedModel):
     extra_work = models.ForeignKey("bookings.BookingExtraWork", on_delete=models.PROTECT, null=True, blank=True, related_name="worker_earnings")
     settlement_batch = models.ForeignKey(
         "workers.WorkerPayoutSettlement",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="earnings",
+    )
+    withdrawal_request = models.ForeignKey(
+        "workers.WorkerWithdrawalRequest",
         on_delete=models.PROTECT,
         null=True,
         blank=True,
