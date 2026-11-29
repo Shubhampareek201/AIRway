@@ -2141,7 +2141,7 @@ class WorkerEarningsView(APIView):
         totals = WorkerEarning.objects.filter(worker=profile).aggregate(
             earned=Sum("net_amount", filter=Q(net_amount__isnull=False)),
             available=Sum("net_amount", filter=Q(status=WorkerEarning.Status.AVAILABLE, settlement_batch__isnull=True, withdrawal_request__isnull=True)),
-            reserved=Sum("net_amount", filter=Q(status=WorkerEarning.Status.RESERVED)),
+            reserved=Sum("net_amount", filter=Q(withdrawal_request__status=WorkerWithdrawalRequest.Status.PENDING)),
             pending=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PENDING)),
             on_hold_gross=Sum("gross_amount", filter=Q(status=WorkerEarning.Status.ON_HOLD)),
             paid=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PAID)),
