@@ -13,7 +13,7 @@ from apps.bookings.models import (
     OrderItem,
 )
 from apps.payments.models import Payment, PaymentRefund
-from .models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile, WorkerWithdrawalRequest
+from .models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile, WorkerWithdrawalRequest, WorkerWithdrawalRequestItem
 
 
 REFUND_HOLD_STATUSES = (
@@ -399,6 +399,11 @@ def create_worker_withdrawal_request(worker_id):
         payout_destination=(worker.upi_id or "").strip(),
     )
     for earning in earnings:
+        WorkerWithdrawalRequestItem.objects.create(
+            withdrawal_request=withdrawal,
+            earning=earning,
+            amount=earning.net_amount,
+        )
         earning.status = WorkerEarning.Status.RESERVED
         earning.withdrawal_request = withdrawal
         earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
@@ -427,21 +432,24 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
     if withdrawal.status != WorkerWithdrawalRequest.Status.PENDING:
         raise ValidationError("Only a pending withdrawal request can be marked paid.")
 
-    earnings = list(
-        WorkerEarning.objects.select_for_update()
+    items = list(
+        WorkerWithdrawalRequestItem.objects.select_for_update()
+        .select_related("earning")
         .filter(withdrawal_request=withdrawal)
         .order_by("pk")
     )
-    if not earnings or any(
-        earning.status != WorkerEarning.Status.RESERVED
+    earnings = [item.earning for item in items]
+    if not items or any(
+        earning.withdrawal_request_id != withdrawal.pk
+        or earning.status != WorkerEarning.Status.RESERVED
         or earning.net_amount is None
-        or earning.net_amount <= 0
-        for earning in earnings
+        or earning.net_amount != item.amount
+        for item, earning in zip(items, earnings)
     ):
-        raise ValidationError("The reserved worker earnings are incomplete or no longer valid.")
-    actual_total = sum((earning.net_amount for earning in earnings), Decimal("0.00"))
+        raise ValidationError("The reserved worker earnings are incomplete, held, or changed since the request.")
+    actual_total = sum((item.amount for item in items), Decimal("0.00"))
     if actual_total != withdrawal.amount:
-        raise ValidationError("The withdrawal amount no longer matches its reserved earnings.")
+        raise ValidationError("The withdrawal amount no longer matches its earning snapshots.")
 
     paid_at = timezone.now()
     for earning in earnings:
@@ -483,18 +491,21 @@ def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
     if withdrawal.status != WorkerWithdrawalRequest.Status.PENDING:
         raise ValidationError("Only a pending withdrawal request can be rejected.")
 
-    earnings = list(
-        WorkerEarning.objects.select_for_update()
+    items = list(
+        WorkerWithdrawalRequestItem.objects.select_for_update()
+        .select_related("earning")
         .filter(withdrawal_request=withdrawal)
         .order_by("pk")
     )
+    earnings = [item.earning for item in items]
     allowed_statuses = {
         WorkerEarning.Status.RESERVED,
         WorkerEarning.Status.ON_HOLD,
         WorkerEarning.Status.AVAILABLE,
     }
-    if not earnings or any(
-        earning.status not in allowed_statuses
+    if not items or any(
+        earning.withdrawal_request_id != withdrawal.pk
+        or earning.status not in allowed_statuses
         for earning in earnings
     ):
         raise ValidationError("The withdrawal contains earnings that cannot be safely released.")
