@@ -196,3 +196,93 @@ def record_payment_capture(payment, *, source="payment"):
                 metadata={"payment_id": payment.pk, "gateway_fee": str(fee), "gateway_fee_tax": str(fee_tax), "source": source, "currency": "INR"},
             )
     return capture
+
+def record_worker_earning_payable(earning, *, funding_source="customer"):
+    """Move completed-service funds into the worker liability exactly once."""
+    amount = _money(earning.net_amount)
+    if amount <= 0:
+        return None
+    payment = getattr(earning, "payment", None)
+    if funding_source == "customer":
+        if payment is None or payment.method == "cod":
+            # Cash collected by a worker has a different settlement path. It
+            # must never be treated as money already held by AIRway.
+            return None
+        gross = _money(earning.gross_amount)
+        funded_from_customer = min(amount, gross)
+        lines = []
+        if funded_from_customer > 0:
+            lines.append({
+                "account_code": "2030", "debit": funded_from_customer,
+                "credit": 0, "memo": "Customer funds allocated to completed worker service",
+            })
+        subsidy = amount - funded_from_customer
+        if subsidy > 0:
+            lines.append({
+                "account_code": "5030", "debit": subsidy,
+                "credit": 0, "memo": "AIRway-funded worker payout above customer service allocation",
+            })
+        lines.append({
+            "account_code": "2000", "debit": 0, "credit": amount,
+            "memo": "Completed worker service payout payable",
+        })
+    elif funding_source == "rework":
+        lines = [
+            {"account_code": "5020", "debit": amount, "credit": 0, "memo": "AIRway-funded rework worker compensation"},
+            {"account_code": "2000", "debit": 0, "credit": amount, "memo": "Rework worker compensation payable"},
+        ]
+    else:
+        raise InvalidJournal("Unknown worker earning funding source.")
+
+    return post_journal(
+        idempotency_key=f"worker-earning:{earning.pk}:payable",
+        source_type="worker_earning_payable",
+        source_id=earning.pk,
+        description=f"Worker earning payable for earning #{earning.pk}",
+        lines=lines,
+        effective_at=getattr(earning, "available_at", None) or earning.updated_at,
+        metadata={
+            "earning_id": earning.pk,
+            "booking_id": earning.booking_id,
+            "worker_id": earning.worker_id,
+            "payment_id": getattr(earning, "payment_id", None),
+            "funding_source": funding_source,
+            "gross_amount": str(earning.gross_amount),
+            "worker_net_amount": str(amount),
+            "currency": "INR",
+        },
+    )
+
+
+def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
+    """Clear an existing worker payable only after an actual UPI/bank transfer is recorded."""
+    reference = str(payout_reference or "").strip()
+    if not reference:
+        raise InvalidJournal("A bank/UPI payout reference is required.")
+    payment = getattr(earning, "payment", None)
+    if payment is not None and payment.method == "cod":
+        # COD is settled through worker cash remittance, not a second bank payout.
+        return None
+    accrual_key = f"worker-earning:{earning.pk}:payable"
+    if not FinanceJournal.objects.filter(idempotency_key=accrual_key, status=FinanceJournal.Status.POSTED).exists():
+        raise InvalidJournal("Worker payout cannot be posted before its payable has been recorded.")
+    amount = _money(earning.net_amount)
+    if amount <= 0:
+        raise InvalidJournal("Worker payout amount must be positive.")
+    return post_journal(
+        idempotency_key=f"worker-earning:{earning.pk}:payout",
+        source_type="worker_earning_payout",
+        source_id=earning.pk,
+        description=f"Worker payout for earning #{earning.pk}",
+        lines=[
+            {"account_code": "2000", "debit": amount, "credit": 0, "memo": "Worker payable settled by manual transfer"},
+            {"account_code": "1000", "debit": 0, "credit": amount, "memo": f"Bank/UPI transfer reference {reference}"},
+        ],
+        effective_at=paid_at or earning.paid_at,
+        metadata={
+            "earning_id": earning.pk,
+            "worker_id": earning.worker_id,
+            "payout_reference": reference,
+            "currency": "INR",
+        },
+    )

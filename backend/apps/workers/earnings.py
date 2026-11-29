@@ -346,6 +346,8 @@ def mark_worker_payout_settlement_paid(settlement_id, payout_reference, paid_by)
         earning.save(update_fields=[
             "status", "payout_reference", "paid_at", "paid_by", "updated_at",
         ])
+        from apps.finance.services import record_worker_earning_payout
+        record_worker_earning_payout(earning, payout_reference=reference, paid_at=paid_at)
 
     batch.status = WorkerPayoutSettlement.Status.PAID
     batch.payout_reference = reference[:120]
@@ -460,6 +462,8 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
         earning.save(update_fields=[
             "status", "payout_reference", "paid_at", "paid_by", "updated_at",
         ])
+        from apps.finance.services import record_worker_earning_payout
+        record_worker_earning_payout(earning, payout_reference=reference, paid_at=paid_at)
 
     withdrawal.status = WorkerWithdrawalRequest.Status.PAID
     withdrawal.payout_reference = reference[:120]
@@ -589,13 +593,17 @@ def sync_worker_earning(booking_id, payment_id):
             or target_extra_work.payment_status != "paid"
         ):
             return None
-        return _upsert_worker_earning(
+        earning = _upsert_worker_earning(
             booking,
             worker,
             target_payment,
             Decimal(str(target_extra_work.subtotal)),
             extra_work=target_extra_work,
         )
+        if earning.status == WorkerEarning.Status.AVAILABLE:
+            from apps.finance.services import record_worker_earning_payable
+            record_worker_earning_payable(earning)
+        return earning
 
     if payment.pk != base_payment.pk:
         # The settlement webhook may be retried with an older paid stage.
@@ -623,6 +631,9 @@ def sync_worker_earning(booking_id, payment_id):
         gross,
         extra_work=None,
     )
+    if service_earning.status == WorkerEarning.Status.AVAILABLE:
+        from apps.finance.services import record_worker_earning_payable
+        record_worker_earning_payable(service_earning)
 
     paid_extra_work = BookingExtraWork.objects.filter(
         booking=booking,
@@ -635,13 +646,16 @@ def sync_worker_earning(booking_id, payment_id):
             status=Payment.Status.PAID,
         ).first()
         earning_payment = separate_payment or payment
-        _upsert_worker_earning(
+        extra_earning = _upsert_worker_earning(
             booking,
             worker,
             earning_payment,
             Decimal(str(proposal.subtotal)),
             extra_work=proposal,
         )
+        if extra_earning.status == WorkerEarning.Status.AVAILABLE:
+            from apps.finance.services import record_worker_earning_payable
+            record_worker_earning_payable(extra_earning)
 
     return service_earning
 
@@ -672,13 +686,17 @@ def sync_rework_worker_earning(booking_id):
         gross = Decimal(str(snapshot.get("subtotal", snapshot.get("total", "0.00"))))
     if not gross.is_finite() or gross <= 0:
         return None
-    return _upsert_worker_earning(
+    earning = _upsert_worker_earning(
         booking,
         assignment.worker,
         None,
         gross,
         extra_work=None,
     )
+    if earning.status == WorkerEarning.Status.AVAILABLE:
+        from apps.finance.services import record_worker_earning_payable
+        record_worker_earning_payable(earning, funding_source="rework")
+    return earning
 
 
 def refresh_worker_earnings_for_profile(worker_id):

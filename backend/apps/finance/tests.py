@@ -51,6 +51,59 @@ class FinanceLedgerTests(TestCase):
              ("2030", Decimal("0.00"), Decimal("125.00"))],
         )
 
+
+
+    def test_worker_earning_payable_and_payout_are_journalled_once(self):
+        from .services import record_worker_earning_payable, record_worker_earning_payout
+
+        payment = SimpleNamespace(method="razorpay", pk=9010)
+        earning = SimpleNamespace(
+            pk=9011, booking_id=91, worker_id=92, payment_id=9010,
+            payment=payment, gross_amount=Decimal("100.00"),
+            net_amount=Decimal("120.00"), available_at=None,
+            updated_at=None, paid_at=None,
+        )
+        accrual = record_worker_earning_payable(earning)
+        entries = list(accrual.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            [(row.account.code, row.debit, row.credit) for row in entries],
+            [("2030", Decimal("100.00"), Decimal("0.00")),
+             ("5030", Decimal("20.00"), Decimal("0.00")),
+             ("2000", Decimal("0.00"), Decimal("120.00"))],
+        )
+        self.assertEqual(record_worker_earning_payable(earning).pk, accrual.pk)
+
+        earning.paid_at = None
+        payout = record_worker_earning_payout(
+            earning, payout_reference="UTR-FINANCE-9011"
+        )
+        payout_entries = list(payout.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            [(row.account.code, row.debit, row.credit) for row in payout_entries],
+            [("2000", Decimal("120.00"), Decimal("0.00")),
+             ("1000", Decimal("0.00"), Decimal("120.00"))],
+        )
+        self.assertEqual(
+            record_worker_earning_payout(
+                earning, payout_reference="UTR-FINANCE-9011"
+            ).pk,
+            payout.pk,
+        )
+
+    def test_cod_worker_earning_is_not_mistaken_for_airway_held_cash(self):
+        from .services import record_worker_earning_payable, record_worker_earning_payout
+
+        earning = SimpleNamespace(
+            pk=9012, booking_id=93, worker_id=94, payment_id=9012,
+            payment=SimpleNamespace(method="cod"), gross_amount=Decimal("200.00"),
+            net_amount=Decimal("150.00"), available_at=None, updated_at=None,
+            paid_at=None,
+        )
+        self.assertIsNone(record_worker_earning_payable(earning))
+        self.assertIsNone(record_worker_earning_payout(
+            earning, payout_reference="UTR-COD-9012"
+        ))
+
     def test_posts_balanced_journal(self):
         journal = post_journal(
             idempotency_key="test:balanced:1",
