@@ -101,7 +101,11 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
     state = (
         WorkerEarning.Status.ON_HOLD
         if hold_reason
-        else WorkerEarning.Status.AVAILABLE
+        else (
+            WorkerEarning.Status.RESERVED
+            if existing is not None and existing.withdrawal_request_id
+            else WorkerEarning.Status.AVAILABLE
+        )
     )
     values = {
         "worker": worker,
@@ -484,17 +488,21 @@ def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
         .filter(withdrawal_request=withdrawal)
         .order_by("pk")
     )
+    allowed_statuses = {
+        WorkerEarning.Status.RESERVED,
+        WorkerEarning.Status.ON_HOLD,
+        WorkerEarning.Status.AVAILABLE,
+    }
     if not earnings or any(
-        earning.status != WorkerEarning.Status.RESERVED
+        earning.status not in allowed_statuses
         for earning in earnings
     ):
-        raise ValidationError("The reserved worker earnings are incomplete or no longer valid.")
-    actual_total = sum((earning.net_amount or Decimal("0.00") for earning in earnings), Decimal("0.00"))
-    if actual_total != withdrawal.amount:
-        raise ValidationError("The withdrawal amount no longer matches its reserved earnings.")
+        raise ValidationError("The withdrawal contains earnings that cannot be safely released.")
 
     for earning in earnings:
-        earning.status = WorkerEarning.Status.AVAILABLE
+        # A refund/finance hold must remain held after the request is rejected.
+        if earning.status == WorkerEarning.Status.RESERVED:
+            earning.status = WorkerEarning.Status.AVAILABLE
         earning.withdrawal_request = None
         earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
 
