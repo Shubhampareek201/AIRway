@@ -173,6 +173,61 @@ def calculate_cod_cash_allocation(*, cash_collected, worker_payout):
     }
 
 
+
+def allocate_cod_cash_across_earnings(*, cash_collected, earnings):
+    """Allocate one appointment's worker-collected cash across its earning snapshots.
+
+    A COD balance payment may cover several bookings in one appointment group.
+    The same assigned worker collects that shared amount, so apply cash against
+    each fixed earning in stable earning-id order. Any excess is remittable to
+    AIRway; any shortfall remains payable to the worker. This does not settle
+    either balance or mutate earning records.
+    """
+    cash = _money(cash_collected)
+    rows = list(earnings or [])
+    if not rows:
+        raise InvalidJournal("COD cash cannot be allocated without linked worker earnings.")
+
+    normalized = []
+    seen_ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("earning_id") in (None, ""):
+            raise InvalidJournal("Every COD earning allocation requires an earning_id.")
+        earning_id = str(row["earning_id"])
+        if earning_id in seen_ids:
+            raise InvalidJournal("A worker earning can appear only once in a COD allocation.")
+        seen_ids.add(earning_id)
+        normalized.append({
+            "earning_id": row["earning_id"],
+            "worker_payout": _money(row.get("worker_payout")),
+        })
+    normalized.sort(key=lambda row: int(row["earning_id"]))
+
+    remaining_cash = cash
+    allocations = []
+    total_payout = Decimal("0.00")
+    total_retained = Decimal("0.00")
+    for row in normalized:
+        payout = row["worker_payout"]
+        retained = min(remaining_cash, payout)
+        remaining_cash -= retained
+        total_payout += payout
+        total_retained += retained
+        allocations.append({
+            "earning_id": row["earning_id"],
+            "worker_payout": payout,
+            "worker_cash_retained": retained,
+            "additional_worker_payout_due": payout - retained,
+        })
+
+    return {
+        "cash_collected": cash,
+        "worker_cash_retained": total_retained,
+        "airway_remittance_due": cash - total_retained,
+        "additional_worker_payout_due": total_payout - total_retained,
+        "earning_allocations": allocations,
+    }
+
 def record_payment_capture(payment, *, source="payment"):
     """Record captured customer funds as a liability, not as AIRway revenue."""
     gateway_amount = _money(payment.amount)
