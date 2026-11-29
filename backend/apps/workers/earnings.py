@@ -13,7 +13,7 @@ from apps.bookings.models import (
     OrderItem,
 )
 from apps.payments.models import Payment, PaymentRefund
-from .models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile
+from .models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile, WorkerWithdrawalRequest
 
 
 REFUND_HOLD_STATUSES = (
@@ -351,6 +351,163 @@ def mark_worker_payout_settlement_paid(settlement_id, payout_reference, paid_by)
         "status", "payout_reference", "paid_at", "paid_by", "updated_at",
     ])
     return batch
+
+
+
+MINIMUM_WORKER_WITHDRAWAL = Decimal("500.00")
+
+
+@transaction.atomic
+def create_worker_withdrawal_request(worker_id):
+    """Reserve every currently available job earning in one worker-initiated request."""
+    worker = WorkerProfile.objects.select_for_update().get(pk=worker_id)
+    if worker.withdrawal_locked:
+        raise ValidationError("Withdrawal is locked. Please wait for AIRway Admin to unlock your account.")
+    if WorkerWithdrawalRequest.objects.filter(
+        worker=worker,
+        status=WorkerWithdrawalRequest.Status.PENDING,
+    ).exists():
+        raise ValidationError("A withdrawal request is already awaiting admin payment.")
+
+    earnings = list(
+        WorkerEarning.objects.select_for_update()
+        .filter(
+            worker=worker,
+            status=WorkerEarning.Status.AVAILABLE,
+            settlement_batch__isnull=True,
+            withdrawal_request__isnull=True,
+            net_amount__gt=0,
+        )
+        .order_by("pk")
+    )
+    amount = sum((earning.net_amount for earning in earnings), Decimal("0.00"))
+    if amount < MINIMUM_WORKER_WITHDRAWAL:
+        raise ValidationError(
+            f"Minimum withdrawal balance is ₹{MINIMUM_WORKER_WITHDRAWAL:.2f}. "
+            f"Your available balance is ₹{amount:.2f}."
+        )
+    if not earnings:
+        raise ValidationError("There are no available job earnings to withdraw.")
+
+    withdrawal = WorkerWithdrawalRequest.objects.create(
+        worker=worker,
+        amount=amount,
+        payout_destination=(worker.upi_id or "").strip(),
+    )
+    for earning in earnings:
+        earning.status = WorkerEarning.Status.RESERVED
+        earning.withdrawal_request = withdrawal
+        earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
+
+    worker.withdrawal_locked = True
+    worker.save(update_fields=["withdrawal_locked", "updated_at"])
+    return withdrawal
+
+
+@transaction.atomic
+def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
+    """Record a manual bank/UPI transfer and settle the reserved earnings atomically."""
+    reference = str(payout_reference or "").strip()
+    if not reference:
+        raise ValidationError("A bank/UPI UTR or payment reference is required.")
+
+    worker_id = WorkerWithdrawalRequest.objects.filter(
+        pk=withdrawal_id
+    ).values_list("worker_id", flat=True).get()
+    WorkerProfile.objects.select_for_update().get(pk=worker_id)
+    withdrawal = WorkerWithdrawalRequest.objects.select_for_update().get(pk=withdrawal_id)
+    if withdrawal.status == WorkerWithdrawalRequest.Status.PAID:
+        if withdrawal.payout_reference == reference:
+            return withdrawal
+        raise ValidationError("This withdrawal was already marked paid with a different reference.")
+    if withdrawal.status != WorkerWithdrawalRequest.Status.PENDING:
+        raise ValidationError("Only a pending withdrawal request can be marked paid.")
+
+    earnings = list(
+        WorkerEarning.objects.select_for_update()
+        .filter(withdrawal_request=withdrawal)
+        .order_by("pk")
+    )
+    if not earnings or any(
+        earning.status != WorkerEarning.Status.RESERVED
+        or earning.net_amount is None
+        or earning.net_amount <= 0
+        for earning in earnings
+    ):
+        raise ValidationError("The reserved worker earnings are incomplete or no longer valid.")
+    actual_total = sum((earning.net_amount for earning in earnings), Decimal("0.00"))
+    if actual_total != withdrawal.amount:
+        raise ValidationError("The withdrawal amount no longer matches its reserved earnings.")
+
+    paid_at = timezone.now()
+    for earning in earnings:
+        earning.status = WorkerEarning.Status.PAID
+        earning.payout_reference = reference[:100]
+        earning.paid_at = paid_at
+        earning.paid_by = paid_by
+        earning.save(update_fields=[
+            "status", "payout_reference", "paid_at", "paid_by", "updated_at",
+        ])
+
+    withdrawal.status = WorkerWithdrawalRequest.Status.PAID
+    withdrawal.payout_reference = reference[:120]
+    withdrawal.paid_at = paid_at
+    withdrawal.paid_by = paid_by
+    withdrawal.reviewed_at = paid_at
+    withdrawal.reviewed_by = paid_by
+    withdrawal.save(update_fields=[
+        "status", "payout_reference", "paid_at", "paid_by",
+        "reviewed_at", "reviewed_by", "updated_at",
+    ])
+    return withdrawal
+
+
+@transaction.atomic
+def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
+    """Return reserved earnings after rejection, but keep the worker locked until manual unlock."""
+    note = str(admin_note or "").strip()
+    if not note:
+        raise ValidationError("An admin reason is required when rejecting a withdrawal.")
+
+    worker_id = WorkerWithdrawalRequest.objects.filter(
+        pk=withdrawal_id
+    ).values_list("worker_id", flat=True).get()
+    WorkerProfile.objects.select_for_update().get(pk=worker_id)
+    withdrawal = WorkerWithdrawalRequest.objects.select_for_update().get(pk=withdrawal_id)
+    if withdrawal.status == WorkerWithdrawalRequest.Status.REJECTED:
+        return withdrawal
+    if withdrawal.status != WorkerWithdrawalRequest.Status.PENDING:
+        raise ValidationError("Only a pending withdrawal request can be rejected.")
+
+    earnings = list(
+        WorkerEarning.objects.select_for_update()
+        .filter(withdrawal_request=withdrawal)
+        .order_by("pk")
+    )
+    if not earnings or any(
+        earning.status != WorkerEarning.Status.RESERVED
+        for earning in earnings
+    ):
+        raise ValidationError("The reserved worker earnings are incomplete or no longer valid.")
+    actual_total = sum((earning.net_amount or Decimal("0.00") for earning in earnings), Decimal("0.00"))
+    if actual_total != withdrawal.amount:
+        raise ValidationError("The withdrawal amount no longer matches its reserved earnings.")
+
+    for earning in earnings:
+        earning.status = WorkerEarning.Status.AVAILABLE
+        earning.withdrawal_request = None
+        earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
+
+    now = timezone.now()
+    withdrawal.status = WorkerWithdrawalRequest.Status.REJECTED
+    withdrawal.admin_note = note
+    withdrawal.reviewed_at = now
+    withdrawal.reviewed_by = reviewed_by
+    withdrawal.save(update_fields=[
+        "status", "admin_note", "reviewed_at", "reviewed_by", "updated_at",
+    ])
+    # Deliberately leave worker.withdrawal_locked=True. Admin must unlock it manually.
+    return withdrawal
 
 
 def _get_paid_base_payment(booking):
