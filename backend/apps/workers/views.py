@@ -2244,8 +2244,12 @@ class WorkerEarningsView(APIView):
             },
             "withdrawal": {
                 "minimum_amount": "500.00",
-                "locked": profile.withdrawal_locked,
-                "can_request": not profile.withdrawal_locked and available >= Decimal("500.00"),
+                "locked": profile.withdrawal_locked or pending_withdrawal_total > 0,
+                "can_request": (
+                    not profile.withdrawal_locked
+                    and pending_withdrawal_total <= 0
+                    and available >= Decimal("500.00")
+                ),
                 "latest_request": latest_data,
             },
         })
