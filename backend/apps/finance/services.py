@@ -201,7 +201,19 @@ def record_payment_capture(payment, *, source="payment"):
     return capture
 
 def record_worker_earning_payable(earning, *, funding_source="customer"):
-    """Move completed-service funds into the worker liability exactly once."""
+    """Move completed-service funds into the worker liability exactly once.
+
+    The earning's initial payable is an immutable financial snapshot. Later
+    edits to its manual adjustment fields must be posted as separate finance
+    adjustments, not by rewriting this original journal on an idempotent sync.
+    """
+    existing = FinanceJournal.objects.filter(
+        idempotency_key=f"worker-earning:{earning.pk}:payable",
+        status=FinanceJournal.Status.POSTED,
+    ).first()
+    if existing is not None:
+        return existing
+
     amount = _money(earning.net_amount)
     if amount <= 0:
         return None
