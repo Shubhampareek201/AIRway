@@ -293,6 +293,7 @@ class WorkerEarningLedgerTests(TestCase):
         )
 
     def _add_withdrawable_balance(self):
+        sync_worker_earning(self.booking.pk, self.payment.pk)
         self._add_available_earning(Decimal("100.00"))
         self._add_available_earning(Decimal("100.00"))
         self._add_available_earning(Decimal("100.00"))
@@ -345,6 +346,48 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(wallet.data["summary"]["reserved"], "580.00")
         self.assertTrue(wallet.data["withdrawal"]["locked"])
         self.assertFalse(wallet.data["withdrawal"]["can_request"])
+
+    def test_payment_sync_preserves_pending_withdrawal_reservation(self):
+        self._add_withdrawable_balance()
+        withdrawal = create_worker_withdrawal_request(self.worker.pk)
+
+        earning = sync_worker_earning(self.booking.pk, self.payment.pk)
+
+        self.assertEqual(earning.status, WorkerEarning.Status.RESERVED)
+        self.assertEqual(earning.withdrawal_request_id, withdrawal.pk)
+        self.assertEqual(withdrawal.amount, Decimal("580.00"))
+
+    def test_refund_during_withdrawal_blocks_payment_and_rejection_keeps_earning_on_hold(self):
+        self._add_withdrawable_balance()
+        withdrawal = create_worker_withdrawal_request(self.worker.pk)
+        PaymentRefund.objects.create(
+            payment=self.payment,
+            booking=self.booking,
+            amount=Decimal("10.00"),
+            wallet_amount=Decimal("10.00"),
+            gateway_amount=Decimal("0.00"),
+            reason=PaymentRefund.Reason.ADMIN_ADJUSTMENT,
+            status=PaymentRefund.Status.PENDING,
+        )
+
+        held_earning = sync_worker_earning(self.booking.pk, self.payment.pk)
+        self.assertEqual(held_earning.status, WorkerEarning.Status.ON_HOLD)
+        self.assertEqual(held_earning.withdrawal_request_id, withdrawal.pk)
+        with self.assertRaises(ValidationError):
+            mark_worker_withdrawal_paid(withdrawal.pk, "UTR-SHOULD-BLOCK", self.admin_user)
+
+        reject_worker_withdrawal_request(
+            withdrawal.pk, "Refund needs finance reconciliation.", self.admin_user,
+        )
+        held_earning.refresh_from_db()
+        self.assertEqual(held_earning.status, WorkerEarning.Status.ON_HOLD)
+        self.assertIsNone(held_earning.withdrawal_request_id)
+        self.assertEqual(
+            WorkerEarning.objects.filter(worker=self.worker, status=WorkerEarning.Status.AVAILABLE).count(),
+            5,
+        )
+        self.worker.refresh_from_db()
+        self.assertTrue(self.worker.withdrawal_locked)
 
     def test_admin_paid_withdrawal_marks_reserved_earnings_paid_and_is_idempotent(self):
         self._add_withdrawable_balance()
