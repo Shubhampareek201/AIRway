@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -370,7 +371,7 @@ class WorkerEarningLedgerTests(TestCase):
         )
         self.worker.refresh_from_db()
         self.assertTrue(self.worker.withdrawal_locked)
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValidationError):
             mark_worker_withdrawal_paid(withdrawal.pk, "DIFFERENT-UTR", self.admin_user)
 
     def test_rejected_withdrawal_restores_balance_but_stays_locked_until_admin_unlocks(self):
@@ -392,7 +393,7 @@ class WorkerEarningLedgerTests(TestCase):
         )
         self.worker.refresh_from_db()
         self.assertTrue(self.worker.withdrawal_locked)
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValidationError):
             create_worker_withdrawal_request(self.worker.pk)
 
         self.worker.withdrawal_locked = False
