@@ -514,6 +514,38 @@ class WorkerEarning(TimeStampedModel):
         return f"Worker earning #{self.pk} - booking #{self.booking_id} - {self.status}"
 
 
+class WorkerWithdrawalRequestItem(TimeStampedModel):
+    """Immutable snapshot of one earning included in a worker withdrawal request."""
+
+    withdrawal_request = models.ForeignKey(
+        WorkerWithdrawalRequest,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    earning = models.ForeignKey(
+        WorkerEarning,
+        on_delete=models.PROTECT,
+        related_name="withdrawal_history",
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("withdrawal_request", "earning"),
+                name="unique_earning_per_worker_withdrawal",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="worker_withdrawal_item_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Withdrawal #{self.withdrawal_request_id} · earning #{self.earning_id} · ₹{self.amount}"
+
+
 class WorkerPayoutSettlement(TimeStampedModel):
     """Weekly worker payout batch with an auditable bank/UPI settlement reference."""
 
