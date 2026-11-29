@@ -2211,6 +2211,10 @@ class WorkerEarningsView(APIView):
                 "created_at": earning.created_at.isoformat() if earning.created_at else "",
             })
 
+        pending_withdrawal_total = WorkerWithdrawalRequest.objects.filter(
+            worker=profile,
+            status=WorkerWithdrawalRequest.Status.PENDING,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         latest_withdrawal = WorkerWithdrawalRequest.objects.filter(
             worker=profile
         ).order_by("-requested_at", "-pk").first()
@@ -2233,7 +2237,7 @@ class WorkerEarningsView(APIView):
             "summary": {
                 "earned": format(totals["earned"] or Decimal("0.00"), ".2f"),
                 "available": format(available, ".2f"),
-                "reserved": format(totals["reserved"] or Decimal("0.00"), ".2f"),
+                "reserved": format(pending_withdrawal_total, ".2f"),
                 "pending": format(totals["pending"] or Decimal("0.00"), ".2f"),
                 "on_hold_gross": format(totals["on_hold_gross"] or Decimal("0.00"), ".2f"),
                 "paid": format(totals["paid"] or Decimal("0.00"), ".2f"),
