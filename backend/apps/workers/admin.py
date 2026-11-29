@@ -593,6 +593,8 @@ class WorkerEarningAdmin(ModelAdmin):
         fields = list(super().get_readonly_fields(request, obj))
         if obj is None:
             fields.extend(["status", "payout_reference", "adjustment_amount", "adjustment_note"])
+        elif obj.withdrawal_request_id:
+            fields.extend(["status", "payout_reference", "adjustment_amount", "adjustment_note"])
         elif obj.settlement_batch_id:
             fields.extend(["status", "payout_reference", "adjustment_amount", "adjustment_note"])
         elif obj.status == WorkerEarning.Status.AVAILABLE:
@@ -607,6 +609,8 @@ class WorkerEarningAdmin(ModelAdmin):
         if not change:
             raise ValidationError("Worker earning records are created by verified settlement only.")
         previous = WorkerEarning.objects.get(pk=obj.pk)
+        if previous.withdrawal_request_id:
+            raise ValidationError("This earning is controlled by its pending or completed withdrawal request.")
         if previous.settlement_batch_id and obj.status != previous.status:
             raise ValidationError("This earning is controlled by its weekly settlement batch.")
         if previous.status == WorkerEarning.Status.PAID:
