@@ -12,10 +12,13 @@ from apps.payments.models import Payment, PaymentRefund
 from apps.workers.earnings import (
     calculate_worker_earning_net,
     create_weekly_worker_settlements,
+    create_worker_withdrawal_request,
     mark_worker_payout_settlement_paid,
+    mark_worker_withdrawal_paid,
+    reject_worker_withdrawal_request,
     sync_worker_earning,
 )
-from apps.workers.models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile
+from apps.workers.models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile, WorkerWithdrawalRequest
 from apps.wallet.models import Wallet, WalletTransaction
 
 
@@ -259,12 +262,143 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(len(first_ids | second_ids), 52)
         self.assertTrue(all(row["earning_reference"] for row in first_page.data["results"] + second_page.data["results"]))
         self.assertEqual(first_page.data["summary"], {
+            "earned": "4160.00",
             "available": "960.00",
+            "reserved": "0.00",
             "pending": "1600.00",
             "on_hold_gross": "1000.00",
             "paid": "800.00",
         })
         self.assertEqual(second_page.data["summary"], first_page.data["summary"])
+
+    def _add_available_earning(self, amount):
+        booking = Booking.objects.create(
+            customer=self.customer,
+            address=self.booking.address,
+            service=self.booking.service,
+            booking_mode=Booking.BookingMode.SCHEDULED,
+            scheduled_at=timezone.now() + timedelta(days=2),
+            status=Booking.Status.COMPLETED,
+            pricing_snapshot={"total": str(amount)},
+            completed_at=timezone.now(),
+        )
+        return WorkerEarning.objects.create(
+            worker=self.worker,
+            booking=booking,
+            gross_amount=amount,
+            commission_amount=Decimal("0.00"),
+            net_amount=amount,
+            status=WorkerEarning.Status.AVAILABLE,
+        )
+
+    def _add_withdrawable_balance(self):
+        self._add_available_earning(Decimal("100.00"))
+        self._add_available_earning(Decimal("100.00"))
+        self._add_available_earning(Decimal("100.00"))
+        self._add_available_earning(Decimal("100.00"))
+        self._add_available_earning(Decimal("100.00"))
+        return Decimal("580.00")
+
+    def test_worker_withdrawal_requires_five_hundred_available(self):
+        earning = sync_worker_earning(self.booking.pk, self.payment.pk)
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+
+        response = client.post("/api/v1/workers/earnings/", {}, format="json")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Minimum withdrawal balance", response.data["detail"])
+        earning.refresh_from_db()
+        self.worker.refresh_from_db()
+        self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
+        self.assertFalse(self.worker.withdrawal_locked)
+
+    def test_worker_withdrawal_reserves_entire_balance_and_locks_repeat_request(self):
+        self._add_withdrawable_balance()
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+
+        response = client.post("/api/v1/workers/earnings/", {}, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        withdrawal = WorkerWithdrawalRequest.objects.get(pk=response.data["withdrawal"]["id"])
+        self.assertEqual(withdrawal.amount, Decimal("580.00"))
+        self.assertEqual(withdrawal.status, WorkerWithdrawalRequest.Status.PENDING)
+        self.assertEqual(withdrawal.payout_destination, self.worker.upi_id)
+        self.assertEqual(withdrawal.earnings.count(), 6)
+        self.assertEqual(
+            WorkerEarning.objects.filter(
+                withdrawal_request=withdrawal,
+                status=WorkerEarning.Status.RESERVED,
+            ).count(),
+            6,
+        )
+        self.worker.refresh_from_db()
+        self.assertTrue(self.worker.withdrawal_locked)
+
+        second_request = client.post("/api/v1/workers/earnings/", {}, format="json")
+        self.assertEqual(second_request.status_code, 409)
+
+        wallet = client.get("/api/v1/workers/earnings/")
+        self.assertEqual(wallet.data["summary"]["available"], "0.00")
+        self.assertEqual(wallet.data["summary"]["reserved"], "580.00")
+        self.assertTrue(wallet.data["withdrawal"]["locked"])
+        self.assertFalse(wallet.data["withdrawal"]["can_request"])
+
+    def test_admin_paid_withdrawal_marks_reserved_earnings_paid_and_is_idempotent(self):
+        self._add_withdrawable_balance()
+        withdrawal = create_worker_withdrawal_request(self.worker.pk)
+
+        paid = mark_worker_withdrawal_paid(
+            withdrawal.pk, "UTR-AIRWAY-001", self.admin_user,
+        )
+        paid_again = mark_worker_withdrawal_paid(
+            withdrawal.pk, "UTR-AIRWAY-001", self.admin_user,
+        )
+
+        self.assertEqual(paid.pk, paid_again.pk)
+        self.assertEqual(paid.status, WorkerWithdrawalRequest.Status.PAID)
+        self.assertEqual(paid.payout_reference, "UTR-AIRWAY-001")
+        self.assertIsNotNone(paid.paid_at)
+        self.assertEqual(
+            WorkerEarning.objects.filter(
+                withdrawal_request=withdrawal,
+                status=WorkerEarning.Status.PAID,
+                payout_reference="UTR-AIRWAY-001",
+            ).count(),
+            6,
+        )
+        self.worker.refresh_from_db()
+        self.assertTrue(self.worker.withdrawal_locked)
+        with self.assertRaises(Exception):
+            mark_worker_withdrawal_paid(withdrawal.pk, "DIFFERENT-UTR", self.admin_user)
+
+    def test_rejected_withdrawal_restores_balance_but_stays_locked_until_admin_unlocks(self):
+        self._add_withdrawable_balance()
+        withdrawal = create_worker_withdrawal_request(self.worker.pk)
+
+        rejected = reject_worker_withdrawal_request(
+            withdrawal.pk, "Bank details need verification.", self.admin_user,
+        )
+
+        self.assertEqual(rejected.status, WorkerWithdrawalRequest.Status.REJECTED)
+        self.assertEqual(
+            WorkerEarning.objects.filter(
+                status=WorkerEarning.Status.AVAILABLE,
+                withdrawal_request__isnull=True,
+                worker=self.worker,
+            ).count(),
+            6,
+        )
+        self.worker.refresh_from_db()
+        self.assertTrue(self.worker.withdrawal_locked)
+        with self.assertRaises(Exception):
+            create_worker_withdrawal_request(self.worker.pk)
+
+        self.worker.withdrawal_locked = False
+        self.worker.save(update_fields=["withdrawal_locked", "updated_at"])
+        next_request = create_worker_withdrawal_request(self.worker.pk)
+        self.assertEqual(next_request.amount, Decimal("580.00"))
 
     def test_worker_earning_history_rejects_negative_offset(self):
         client = APIClient()
