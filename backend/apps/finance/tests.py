@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
-from .services import IdempotencyConflict, InvalidJournal, post_journal, record_payment_capture
+from .services import (\n    IdempotencyConflict, InvalidJournal, calculate_cod_cash_allocation,\n    post_journal, record_payment_capture,\n)
 
 
 class FinanceLedgerTests(TestCase):
@@ -109,6 +109,46 @@ class FinanceLedgerTests(TestCase):
         self.assertIsNone(record_worker_earning_payout(
             earning, payout_reference="UTR-COD-9012"
         ))
+
+
+
+    def test_cod_cash_allocation_when_worker_payout_exceeds_collected_cash(self):
+        split = calculate_cod_cash_allocation(
+            cash_collected="70.00", worker_payout="150.00",
+        )
+        self.assertEqual(split, {
+            "cash_collected": Decimal("70.00"),
+            "worker_cash_retained": Decimal("70.00"),
+            "airway_remittance_due": Decimal("0.00"),
+            "additional_worker_payout_due": Decimal("80.00"),
+        })
+
+    def test_cod_cash_allocation_when_collected_cash_exceeds_worker_payout(self):
+        split = calculate_cod_cash_allocation(
+            cash_collected="200.00", worker_payout="150.00",
+        )
+        self.assertEqual(split, {
+            "cash_collected": Decimal("200.00"),
+            "worker_cash_retained": Decimal("150.00"),
+            "airway_remittance_due": Decimal("50.00"),
+            "additional_worker_payout_due": Decimal("0.00"),
+        })
+
+    def test_cod_cash_allocation_exact_match_and_invalid_amounts(self):
+        split = calculate_cod_cash_allocation(
+            cash_collected="150.00", worker_payout="150.00",
+        )
+        self.assertEqual(split["worker_cash_retained"], Decimal("150.00"))
+        self.assertEqual(split["airway_remittance_due"], Decimal("0.00"))
+        self.assertEqual(split["additional_worker_payout_due"], Decimal("0.00"))
+        with self.assertRaises(InvalidJournal):
+            calculate_cod_cash_allocation(
+                cash_collected="-1.00", worker_payout="150.00",
+            )
+        with self.assertRaises(InvalidJournal):
+            calculate_cod_cash_allocation(
+                cash_collected="70.00", worker_payout="NaN",
+            )
 
 
     def test_cod_capture_is_recorded_as_worker_cash_receivable_not_razorpay(self):
