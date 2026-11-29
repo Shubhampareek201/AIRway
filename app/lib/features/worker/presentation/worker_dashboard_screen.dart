@@ -44,6 +44,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   List<WorkerOffer> _offers = [];
   List<Map<String, dynamic>> _earnings = [];
   Map<String, dynamic> _earningsSummary = {};
+  Map<String, dynamic> _withdrawalSummary = {};
+  bool _earningsWithdrawalSubmitting = false;
   int? _earningsNextOffset;
   bool _earningsHistoryLoadingMore = false;
   Map<String, dynamic>? _missionWallet;
@@ -456,6 +458,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               .toList();
           _earningsSummary = earningsPage['summary'] is Map
               ? Map<String, dynamic>.from(earningsPage['summary'] as Map)
+              : {};
+          _withdrawalSummary = earningsPage['withdrawal'] is Map
+              ? Map<String, dynamic>.from(earningsPage['withdrawal'] as Map)
               : {};
           _earningsNextOffset = int.tryParse(
             '${earningsPage['next_offset'] ?? ''}',
@@ -890,6 +895,50 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
   }
 
+  Future<void> _requestEarningsWithdrawal() async {
+    final available = double.tryParse('${_earningsSummary['available'] ?? '0'}') ?? 0;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Request earnings withdrawal?'),
+        content: Text(
+          'AIRway will reserve your full available job-earnings balance of ₹${available.toStringAsFixed(2)} immediately. You will not be able to submit another request until Admin pays and manually unlocks your account.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Request full amount'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _earningsWithdrawalSubmitting = true);
+    try {
+      final result = await WorkerApi.requestEarningsWithdrawal();
+      if (!mounted) return;
+      final amount = (result['withdrawal'] as Map?)?['amount']?.toString() ?? available.toStringAsFixed(2);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Withdrawal request for ₹$amount submitted. Amount reserved from your available balance.')),
+      );
+      await _refresh();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not submit withdrawal request: $error')),
+        );
+        await _refresh();
+      }
+    } finally {
+      if (mounted) setState(() => _earningsWithdrawalSubmitting = false);
+    }
+  }
+
   Future<void> _loadMoreMissionHistory() async {
     if (_missionHistoryLoadingMore || _missionWallet == null) return;
     final current = _missionWallet!;
@@ -1205,10 +1254,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   Widget _buildEarningsTab() {
     double summaryTotal(String key) =>
         double.tryParse('${_earningsSummary[key] ?? '0'}') ?? 0;
+    final earned = summaryTotal('earned');
     final available = summaryTotal('available');
+    final reserved = summaryTotal('reserved');
     final pending = summaryTotal('pending');
     final onHold = summaryTotal('on_hold_gross');
     final paid = summaryTotal('paid');
+    final withdrawalLocked = _withdrawalSummary['locked'] == true;
+    final canRequestWithdrawal = _withdrawalSummary['can_request'] == true;
+    final latestWithdrawal = _withdrawalSummary['latest_request'] is Map
+        ? Map<String, dynamic>.from(_withdrawalSummary['latest_request'] as Map)
+        : null;
     String money(double value) => NumberFormat.currency(
       locale: 'en_IN', symbol: '₹', decimalDigits: 0,
     ).format(value);
@@ -1246,6 +1302,76 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ],
         ),
       ),
+      const SizedBox(height: 10),
+      _earningSummaryCard('Total earned', earned, Icons.trending_up_rounded, const Color(0xFF6C4AE3)),
+      if (reserved > 0) ...[
+        const SizedBox(height: 10),
+        _earningSummaryCard('Pending withdrawal', reserved, Icons.lock_clock_outlined, const Color(0xFFB7791F)),
+      ],
+      const SizedBox(height: 10),
+      if (canRequestWithdrawal)
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: _earningsWithdrawalSubmitting ? null : _requestEarningsWithdrawal,
+            icon: _earningsWithdrawalSubmitting
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.account_balance_wallet_outlined),
+            label: Text(_earningsWithdrawalSubmitting ? 'Submitting request…' : 'Withdraw full available balance'),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+          ),
+        )
+      else
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: withdrawalLocked ? const Color(0xFFFFF7ED) : const Color(0xFFF7F5FC),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: withdrawalLocked ? const Color(0xFFF4D3AE) : const Color(0xFFE8E2F5)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(withdrawalLocked ? Icons.lock_outline_rounded : Icons.info_outline_rounded,
+                  color: withdrawalLocked ? const Color(0xFFB45309) : AirwayColors.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  withdrawalLocked
+                      ? 'Withdrawal is locked. AIRway Admin will update your request after manual payment and unlock your account when ready.'
+                      : 'Withdrawal unlocks when your available job earnings reach ₹500. You can then request the full available balance.',
+                  style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12, height: 1.35),
+                ),
+              ),
+            ],
+          ),
+        ),
+      if (latestWithdrawal != null) ...[
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFBFAFF),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFE8E2F5)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Latest withdrawal #${latestWithdrawal['id']}', style: const TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text('₹${latestWithdrawal['amount'] ?? '0.00'} • ${(latestWithdrawal['status'] ?? 'pending').toString().toUpperCase()}',
+                  style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+              if ((latestWithdrawal['payout_reference']?.toString() ?? '').isNotEmpty)
+                Text('UTR: ${latestWithdrawal['payout_reference']}', style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+              if ((latestWithdrawal['admin_note']?.toString() ?? '').isNotEmpty)
+                Text('Admin note: ${latestWithdrawal['admin_note']}', style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+            ],
+          ),
+        ),
+      ],
       const SizedBox(height: 12),
       Row(children: [
         Expanded(child: _earningSummaryCard('Pending', pending, Icons.hourglass_top_rounded, const Color(0xFFB7791F))),
@@ -1855,12 +1981,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final statusLabel = switch (status) {
       'available' => item['settlement_batch_id'] != null ? 'In weekly settlement' : 'Available',
       'paid' => 'Paid',
+      'reserved' => 'Withdrawal requested',
       'on_hold' => 'On hold',
       _ => 'Pending settlement',
     };
     final statusColor = switch (status) {
       'available' || 'paid' => AirwayColors.success,
-      'on_hold' => const Color(0xFFB45309),
+      'reserved' || 'on_hold' => const Color(0xFFB45309),
       _ => const Color(0xFF8A641B),
     };
     final title = item['service_title']?.toString().trim();
