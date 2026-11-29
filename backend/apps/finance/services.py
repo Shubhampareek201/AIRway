@@ -211,24 +211,42 @@ def record_worker_earning_payable(earning, *, funding_source="customer"):
             # Cash collected by a worker has a different settlement path. It
             # must never be treated as money already held by AIRway.
             return None
-        gross = _money(earning.gross_amount)
-        funded_from_customer = min(amount, gross)
+        capture_exists = FinanceJournal.objects.filter(
+            idempotency_key=f"payment:{payment.pk}:capture",
+            status=FinanceJournal.Status.POSTED,
+        ).exists()
         lines = []
-        if funded_from_customer > 0:
+        if capture_exists:
+            gross = _money(earning.gross_amount)
+            funded_from_customer = min(amount, gross)
+            if funded_from_customer > 0:
+                lines.append({
+                    "account_code": "2030", "debit": funded_from_customer,
+                    "credit": 0, "memo": "Customer funds allocated to completed worker service",
+                })
+            subsidy = amount - funded_from_customer
+            if subsidy > 0:
+                lines.append({
+                    "account_code": "5030", "debit": subsidy,
+                    "credit": 0, "memo": "AIRway-funded worker payout above customer service allocation",
+                })
+        else:
+            # Payments captured before the finance ledger existed have no
+            # customer-funds journal to release. Keep their opening payable
+            # traceable instead of inventing a bank or settlement balance.
             lines.append({
-                "account_code": "2030", "debit": funded_from_customer,
-                "credit": 0, "memo": "Customer funds allocated to completed worker service",
-            })
-        subsidy = amount - funded_from_customer
-        if subsidy > 0:
-            lines.append({
-                "account_code": "5030", "debit": subsidy,
-                "credit": 0, "memo": "AIRway-funded worker payout above customer service allocation",
+                "account_code": "5030", "debit": amount,
+                "credit": 0, "memo": "Legacy worker payable brought into the finance ledger",
             })
         lines.append({
             "account_code": "2000", "debit": 0, "credit": amount,
             "memo": "Completed worker service payout payable",
         })
+    elif funding_source == "legacy":
+        lines = [
+            {"account_code": "5030", "debit": amount, "credit": 0, "memo": "Legacy worker payable brought into the finance ledger"},
+            {"account_code": "2000", "debit": 0, "credit": amount, "memo": "Legacy worker earning payable"},
+        ]
     elif funding_source == "rework":
         lines = [
             {"account_code": "5020", "debit": amount, "credit": 0, "memo": "AIRway-funded rework worker compensation"},
@@ -268,7 +286,7 @@ def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
         return None
     accrual_key = f"worker-earning:{earning.pk}:payable"
     if not FinanceJournal.objects.filter(idempotency_key=accrual_key, status=FinanceJournal.Status.POSTED).exists():
-        raise InvalidJournal("Worker payout cannot be posted before its payable has been recorded.")
+        record_worker_earning_payable(earning, funding_source="legacy")
     amount = _money(earning.net_amount)
     if amount <= 0:
         raise InvalidJournal("Worker payout amount must be positive.")
