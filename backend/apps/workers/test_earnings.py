@@ -328,6 +328,7 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(withdrawal.status, WorkerWithdrawalRequest.Status.PENDING)
         self.assertEqual(withdrawal.payout_destination, self.worker.upi_id)
         self.assertEqual(withdrawal.earnings.count(), 6)
+        self.assertEqual(withdrawal.items.count(), 6)
         self.assertEqual(
             WorkerEarning.objects.filter(
                 withdrawal_request=withdrawal,
@@ -426,6 +427,8 @@ class WorkerEarningLedgerTests(TestCase):
         )
 
         self.assertEqual(rejected.status, WorkerWithdrawalRequest.Status.REJECTED)
+        self.assertEqual(withdrawal.items.count(), 6)
+        self.assertEqual(withdrawal.earnings.count(), 0)
         self.assertEqual(
             WorkerEarning.objects.filter(
                 status=WorkerEarning.Status.AVAILABLE,
