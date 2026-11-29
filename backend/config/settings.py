@@ -67,6 +67,7 @@ INSTALLED_APPS = [
     "apps.bookings",
     "apps.notifications",
     "apps.payments",
+    "apps.finance.apps.FinanceConfig",
     "apps.wallet.apps.WalletConfig",
     "apps.ratings.apps.RatingsConfig",
 ]
