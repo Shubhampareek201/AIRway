@@ -193,15 +193,20 @@ def allocate_cod_cash_across_earnings(*, cash_collected, earnings):
     for row in rows:
         if not isinstance(row, dict) or row.get("earning_id") in (None, ""):
             raise InvalidJournal("Every COD earning allocation requires an earning_id.")
-        earning_id = str(row["earning_id"])
+        try:
+            earning_id = int(row["earning_id"])
+        except (TypeError, ValueError, OverflowError):
+            raise InvalidJournal("Every COD earning allocation requires a valid earning id.")
+        if earning_id <= 0:
+            raise InvalidJournal("COD earning ids must be positive.")
         if earning_id in seen_ids:
             raise InvalidJournal("A worker earning can appear only once in a COD allocation.")
         seen_ids.add(earning_id)
         normalized.append({
-            "earning_id": row["earning_id"],
+            "earning_id": earning_id,
             "worker_payout": _money(row.get("worker_payout")),
         })
-    normalized.sort(key=lambda row: int(row["earning_id"]))
+    normalized.sort(key=lambda row: row["earning_id"])
 
     remaining_cash = cash
     allocations = []
