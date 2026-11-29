@@ -58,6 +58,8 @@ from .models import (
     WorkerRewardWithdrawal,
     WorkerMonthlyMissionProgress,
     WorkerReferralSettings,
+    WorkerEarning,
+    WorkerWithdrawalRequest,
 )
 from .serializers import (
     WorkerProfileSerializer,
@@ -2115,13 +2117,17 @@ class WorkerCashReceivedView(APIView):
 class WorkerEarningsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request):
+    def _profile(self, request):
         try:
-            profile = request.user.worker_profile
+            return request.user.worker_profile
         except WorkerProfile.DoesNotExist:
+            return None
+
+    def get(self, request):
+        profile = self._profile(request)
+        if profile is None:
             return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
 
-        from .models import WorkerEarning
         try:
             offset = int(request.query_params.get("offset", "0"))
             if offset < 0:
@@ -2133,7 +2139,9 @@ class WorkerEarningsView(APIView):
             )
 
         totals = WorkerEarning.objects.filter(worker=profile).aggregate(
+            earned=Sum("net_amount", filter=Q(net_amount__isnull=False)),
             available=Sum("net_amount", filter=Q(status=WorkerEarning.Status.AVAILABLE)),
+            reserved=Sum("net_amount", filter=Q(status=WorkerEarning.Status.RESERVED)),
             pending=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PENDING)),
             on_hold_gross=Sum("gross_amount", filter=Q(status=WorkerEarning.Status.ON_HOLD)),
             paid=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PAID)),
@@ -2142,7 +2150,8 @@ class WorkerEarningsView(APIView):
         limit = 50
         earnings = list(
             WorkerEarning.objects.filter(worker=profile).select_related(
-                "booking__service", "booking__rework_source", "payment", "extra_work", "settlement_batch"
+                "booking__service", "booking__rework_source", "payment",
+                "extra_work", "settlement_batch", "withdrawal_request",
             ).order_by("-created_at", "-pk")[offset:offset + limit + 1]
         )
         has_more = len(earnings) > limit
@@ -2186,6 +2195,7 @@ class WorkerEarningsView(APIView):
                     earning.settlement_batch.status
                     if earning.settlement_batch_id else None
                 ),
+                "withdrawal_request_id": earning.withdrawal_request_id,
                 "available_at": earning.available_at.isoformat() if earning.available_at else None,
                 "gross_amount": str(earning.gross_amount),
                 "commission_rate": str(earning.commission_rate) if earning.commission_rate is not None else None,
@@ -2200,16 +2210,63 @@ class WorkerEarningsView(APIView):
                 "paid_at": earning.paid_at.isoformat() if earning.paid_at else None,
                 "created_at": earning.created_at.isoformat() if earning.created_at else "",
             })
+
+        latest_withdrawal = WorkerWithdrawalRequest.objects.filter(
+            worker=profile
+        ).order_by("-requested_at", "-pk").first()
+        available = totals["available"] or Decimal("0.00")
+        latest_data = None
+        if latest_withdrawal:
+            latest_data = {
+                "id": latest_withdrawal.pk,
+                "amount": format(latest_withdrawal.amount, ".2f"),
+                "status": latest_withdrawal.status,
+                "requested_at": latest_withdrawal.requested_at.isoformat(),
+                "payout_reference": latest_withdrawal.payout_reference,
+                "paid_at": latest_withdrawal.paid_at.isoformat() if latest_withdrawal.paid_at else None,
+                "admin_note": latest_withdrawal.admin_note,
+            }
+
         return Response({
             "results": results,
             "next_offset": offset + limit if has_more else None,
             "summary": {
-                "available": format(totals["available"] or Decimal("0.00"), ".2f"),
+                "earned": format(totals["earned"] or Decimal("0.00"), ".2f"),
+                "available": format(available, ".2f"),
+                "reserved": format(totals["reserved"] or Decimal("0.00"), ".2f"),
                 "pending": format(totals["pending"] or Decimal("0.00"), ".2f"),
                 "on_hold_gross": format(totals["on_hold_gross"] or Decimal("0.00"), ".2f"),
                 "paid": format(totals["paid"] or Decimal("0.00"), ".2f"),
             },
+            "withdrawal": {
+                "minimum_amount": "500.00",
+                "locked": profile.withdrawal_locked,
+                "can_request": not profile.withdrawal_locked and available >= Decimal("500.00"),
+                "latest_request": latest_data,
+            },
         })
+
+    def post(self, request):
+        profile = self._profile(request)
+        if profile is None:
+            return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
+        from .earnings import create_worker_withdrawal_request
+        try:
+            withdrawal = create_worker_withdrawal_request(profile.pk)
+        except DjangoValidationError as exc:
+            detail = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
+            return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
+
+        return Response({
+            "detail": "Withdrawal request submitted. The requested amount has been reserved from your available wallet balance.",
+            "withdrawal": {
+                "id": withdrawal.pk,
+                "amount": format(withdrawal.amount, ".2f"),
+                "status": withdrawal.status,
+                "requested_at": withdrawal.requested_at.isoformat(),
+            },
+            "locked": True,
+        }, status=status.HTTP_201_CREATED)
 
 
 class WorkerStreaksView(APIView):
