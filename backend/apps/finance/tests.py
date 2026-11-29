@@ -281,3 +281,63 @@ class FinanceLedgerTests(TestCase):
             journal.delete()
         with self.assertRaises(ValidationError):
             entry.delete()
+
+
+    def test_cod_cash_is_allocated_deterministically_across_appointment_earnings(self):
+        from .services import allocate_cod_cash_across_earnings
+
+        split = allocate_cod_cash_across_earnings(
+            cash_collected="170.00",
+            earnings=[
+                {"earning_id": 22, "worker_payout": "100.00"},
+                {"earning_id": 11, "worker_payout": "100.00"},
+            ],
+        )
+        self.assertEqual(split["worker_cash_retained"], Decimal("170.00"))
+        self.assertEqual(split["airway_remittance_due"], Decimal("0.00"))
+        self.assertEqual(split["additional_worker_payout_due"], Decimal("30.00"))
+        self.assertEqual(
+            split["earning_allocations"],
+            [
+                {
+                    "earning_id": 11,
+                    "worker_payout": Decimal("100.00"),
+                    "worker_cash_retained": Decimal("100.00"),
+                    "additional_worker_payout_due": Decimal("0.00"),
+                },
+                {
+                    "earning_id": 22,
+                    "worker_payout": Decimal("100.00"),
+                    "worker_cash_retained": Decimal("70.00"),
+                    "additional_worker_payout_due": Decimal("30.00"),
+                },
+            ],
+        )
+
+    def test_cod_cash_allocation_reports_excess_remittance_across_earnings(self):
+        from .services import allocate_cod_cash_across_earnings
+
+        split = allocate_cod_cash_across_earnings(
+            cash_collected="250.00",
+            earnings=[
+                {"earning_id": 11, "worker_payout": "100.00"},
+                {"earning_id": 22, "worker_payout": "100.00"},
+            ],
+        )
+        self.assertEqual(split["worker_cash_retained"], Decimal("200.00"))
+        self.assertEqual(split["airway_remittance_due"], Decimal("50.00"))
+        self.assertEqual(split["additional_worker_payout_due"], Decimal("0.00"))
+
+    def test_cod_cash_allocation_rejects_duplicate_or_missing_earning_links(self):
+        from .services import allocate_cod_cash_across_earnings
+
+        with self.assertRaises(InvalidJournal):
+            allocate_cod_cash_across_earnings(cash_collected="10", earnings=[])
+        with self.assertRaises(InvalidJournal):
+            allocate_cod_cash_across_earnings(
+                cash_collected="10",
+                earnings=[
+                    {"earning_id": 1, "worker_payout": "5"},
+                    {"earning_id": 1, "worker_payout": "5"},
+                ],
+            )
