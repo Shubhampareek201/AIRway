@@ -57,6 +57,9 @@ def _process_verified_payment(
                 "gateway_fee_amount", "gateway_fee_tax_amount",
                 "gateway_fee_recorded_at", "updated_at",
             ])
+        if payment.status == Payment.Status.PAID:
+            from apps.finance.services import record_payment_capture
+            record_payment_capture(payment, source=source)
         logger.info(
             "Payment %s already settled with status %s; skipping re-process",
             payment.id, payment.status,
@@ -75,6 +78,9 @@ def _process_verified_payment(
                     "gateway_fee_amount", "gateway_fee_tax_amount",
                     "gateway_fee_recorded_at", "updated_at",
                 ])
+            if payment.status == Payment.Status.PAID:
+                from apps.finance.services import record_payment_capture
+                record_payment_capture(payment, source=source)
             return Response({
                 "detail": "Payment already settled.",
                 "status": payment.status,
@@ -448,6 +454,9 @@ def _process_verified_payment(
             "source": source,
         }
         payment.save()
+
+        from apps.finance.services import record_payment_capture
+        record_payment_capture(payment, source=source)
 
         if payment.extra_work_id:
             extra_work = payment.extra_work
@@ -1070,6 +1079,8 @@ class PaymentWebhookView(APIView):
                         "gateway_fee_amount", "gateway_fee_tax_amount",
                         "gateway_fee_recorded_at", "updated_at",
                     ])
+                from apps.finance.services import record_payment_capture
+                record_payment_capture(payment, source="webhook_replay")
                 logger.info(f"Webhook: payment {payment.id} already processed (PAID)")
                 return Response({"status": "ok"})
 

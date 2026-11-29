@@ -15,6 +15,8 @@ def seed_accounts(apps, schema_editor):
         ("2000", "Worker Earnings Payable", "liability", "credit"),
         ("2010", "Customer Refunds Payable", "liability", "credit"),
         ("2020", "Customer Wallet Liability", "liability", "credit"),
+        ("1030", "Input GST Credit on Gateway Fees", "asset", "debit"),
+        ("2030", "Customer Advance and Unearned Service Funds", "liability", "credit"),
         ("4000", "Service Revenue", "revenue", "credit"),
         ("4010", "AIRway Platform Revenue", "revenue", "credit"),
         ("5000", "Payment Gateway Fees", "expense", "debit"),

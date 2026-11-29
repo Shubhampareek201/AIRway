@@ -152,3 +152,44 @@ def post_journal(
             raise IdempotencyConflict("This idempotency key already belongs to a different journal.")
         raise
     return journal
+
+
+def record_payment_capture(payment, *, source="payment"):
+    """Record captured customer funds as a liability, not as AIRway revenue."""
+    gateway_amount = _money(payment.amount)
+    wallet_amount = _money(payment.wallet_amount)
+    total = gateway_amount + wallet_amount
+    if total <= 0:
+        raise InvalidJournal("A captured payment must contain a positive gateway or wallet amount.")
+    lines = []
+    if gateway_amount > 0:
+        lines.append({"account_code": "1010", "debit": gateway_amount, "credit": 0, "memo": "Gross Razorpay capture pending settlement"})
+    if wallet_amount > 0:
+        lines.append({"account_code": "2020", "debit": wallet_amount, "credit": 0, "memo": "Customer wallet liability consumed for booking payment"})
+    lines.append({"account_code": "2030", "debit": 0, "credit": total, "memo": "Customer funds held pending service fulfilment and allocation"})
+    capture = post_journal(
+        idempotency_key=f"payment:{payment.pk}:capture",
+        source_type="payment_capture", source_id=payment.pk,
+        description=f"Customer payment captured for payment #{payment.pk}",
+        lines=lines, effective_at=payment.paid_at,
+        metadata={"payment_id": payment.pk, "order_id": payment.order_id, "booking_id": payment.booking_id, "stage": payment.stage, "method": payment.method, "source": source, "gateway_amount": str(gateway_amount), "wallet_amount": str(wallet_amount), "currency": "INR"},
+    )
+    if payment.gateway_fee_recorded_at is not None:
+        fee = _money(payment.gateway_fee_amount or 0)
+        fee_tax = _money(payment.gateway_fee_tax_amount or 0)
+        fee_total = fee + fee_tax
+        if fee_total > 0:
+            fee_lines = []
+            if fee > 0:
+                fee_lines.append({"account_code": "5000", "debit": fee, "credit": 0, "memo": "Razorpay processing fee excluding GST"})
+            if fee_tax > 0:
+                fee_lines.append({"account_code": "1030", "debit": fee_tax, "credit": 0, "memo": "GST on Razorpay processing fee; subject to tax reconciliation"})
+            fee_lines.append({"account_code": "1010", "debit": 0, "credit": fee_total, "memo": "Deduct gateway fee and GST from expected Razorpay settlement"})
+            post_journal(
+                idempotency_key=f"payment:{payment.pk}:gateway-fee",
+                source_type="gateway_fee", source_id=payment.pk,
+                description=f"Razorpay fee recorded for payment #{payment.pk}",
+                lines=fee_lines, effective_at=payment.gateway_fee_recorded_at,
+                metadata={"payment_id": payment.pk, "gateway_fee": str(fee), "gateway_fee_tax": str(fee_tax), "source": source, "currency": "INR"},
+            )
+    return capture

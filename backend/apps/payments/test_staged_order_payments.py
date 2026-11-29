@@ -244,6 +244,26 @@ class StagedOrderPaymentServiceTests(TestCase):
         self.assertEqual(redemption.status, CampaignRedemption.Status.REDEEMED)
         dispatch_order.assert_called_once()
 
+        from apps.finance.models import FinanceJournal
+        capture_journal = FinanceJournal.objects.get(idempotency_key=f"payment:{payment.pk}:capture")
+        capture_lines = {row.account.code: (row.debit, row.credit) for row in capture_journal.entries.select_related("account")}
+        self.assertEqual(capture_lines["1010"], (Decimal("285.00"), Decimal("0.00")))
+        self.assertEqual(capture_lines["2030"], (Decimal("0.00"), Decimal("285.00")))
+        fee_journal = FinanceJournal.objects.get(idempotency_key=f"payment:{payment.pk}:gateway-fee")
+        fee_lines = {row.account.code: (row.debit, row.credit) for row in fee_journal.entries.select_related("account")}
+        self.assertEqual(fee_lines["5000"], (Decimal("5.90"), Decimal("0.00")))
+        self.assertEqual(fee_lines["1030"], (Decimal("1.06"), Decimal("0.00")))
+        self.assertEqual(fee_lines["1010"], (Decimal("0.00"), Decimal("6.96")))
+
+        duplicate_response = api_client.post(
+            "/api/v1/payments/verify/",
+            {"razorpay_order_id": "order_checkout_advance_950", "razorpay_payment_id": "pay_checkout_advance_950", "razorpay_signature": signature},
+            format="json",
+        )
+        self.assertEqual(duplicate_response.status_code, 200)
+        self.assertEqual(FinanceJournal.objects.filter(idempotency_key=f"payment:{payment.pk}:capture").count(), 1)
+        self.assertEqual(FinanceJournal.objects.filter(idempotency_key=f"payment:{payment.pk}:gateway-fee").count(), 1)
+
     @patch("apps.payments.views.client.order.create")
     @patch("apps.bookings.dispatcher.DispatcherService.dispatch_order")
     def test_advance_payment_redeems_campaign_reservation(self, dispatch_order, create_gateway_order):
