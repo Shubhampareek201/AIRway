@@ -1,7 +1,7 @@
 from django.contrib import admin
 from unfold.admin import ModelAdmin
 
-from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
+from .models import (\n    CODCashAllocation, CODCashAllocationItem, FinanceAccount, FinanceJournal, FinanceJournalEntry,\n)
 
 
 @admin.register(FinanceAccount)
@@ -36,6 +36,40 @@ class FinanceJournalAdmin(ModelAdmin):
     search_fields = ("idempotency_key", "source_id", "description")
     readonly_fields = tuple(field.name for field in FinanceJournal._meta.fields)
     inlines = (FinanceJournalEntryInline,)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+
+class CODCashAllocationItemInline(admin.TabularInline):
+    model = CODCashAllocationItem
+    extra = 0
+    can_delete = False
+    fields = (
+        "earning", "worker_payout", "worker_cash_retained",
+        "additional_worker_payout_due",
+    )
+    readonly_fields = fields
+
+
+@admin.register(CODCashAllocation)
+class CODCashAllocationAdmin(ModelAdmin):
+    list_display = (
+        "id", "payment", "worker", "cash_collected", "worker_cash_retained",
+        "airway_remittance_due", "additional_worker_payout_due", "status",
+        "cash_received_at",
+    )
+    list_filter = ("status", "cash_received_at")
+    search_fields = ("payment__id", "worker__user__phone")
+    readonly_fields = tuple(field.name for field in CODCashAllocation._meta.fields)
+    inlines = (CODCashAllocationItemInline,)
 
     def has_add_permission(self, request):
         return False
