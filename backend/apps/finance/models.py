@@ -123,3 +123,83 @@ class FinanceJournalEntry(TimeStampedModel):
     def __str__(self):
         side = f"Dr ₹{self.debit}" if self.debit else f"Cr ₹{self.credit}"
         return f"{self.account.code} · {side}"
+
+
+class CODCashAllocation(TimeStampedModel):
+    """Immutable appointment-level snapshot of cash collected by one worker."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending reconciliation"
+        PARTIALLY_REMITTED = "partially_remitted", "Partially remitted"
+        REMITTED = "remitted", "Remitted to AIRway"
+        RECONCILED = "reconciled", "Fully reconciled"
+
+    payment = models.OneToOneField(
+        "payments.Payment",
+        on_delete=models.PROTECT,
+        related_name="cod_cash_allocation",
+    )
+    worker = models.ForeignKey(
+        "workers.WorkerProfile",
+        on_delete=models.PROTECT,
+        related_name="cod_cash_allocations",
+    )
+    cash_collected = models.DecimalField(max_digits=12, decimal_places=2)
+    worker_cash_retained = models.DecimalField(max_digits=12, decimal_places=2)
+    airway_remittance_due = models.DecimalField(max_digits=12, decimal_places=2)
+    additional_worker_payout_due = models.DecimalField(max_digits=12, decimal_places=2)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True,
+    )
+    cash_received_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-cash_received_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(cash_collected__gt=0), name="cod_alloc_cash_positive"),
+            models.CheckConstraint(
+                condition=Q(worker_cash_retained__gte=0)
+                & Q(airway_remittance_due__gte=0)
+                & Q(additional_worker_payout_due__gte=0),
+                name="cod_alloc_amounts_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=Q(cash_collected= models.F("worker_cash_retained") + models.F("airway_remittance_due")),
+                name="cod_alloc_cash_balances",
+            ),
+        ]
+
+    def __str__(self):
+        return f"COD allocation for payment #{self.payment_id} · ₹{self.cash_collected}"
+
+
+class CODCashAllocationItem(TimeStampedModel):
+    """Fixed worker payout and cash-retention snapshot for one earning."""
+
+    allocation = models.ForeignKey(
+        CODCashAllocation, on_delete=models.PROTECT, related_name="items",
+    )
+    earning = models.ForeignKey(
+        "workers.WorkerEarning", on_delete=models.PROTECT, related_name="cod_allocations",
+    )
+    worker_payout = models.DecimalField(max_digits=12, decimal_places=2)
+    worker_cash_retained = models.DecimalField(max_digits=12, decimal_places=2)
+    additional_worker_payout_due = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        ordering = ["earning_id", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["allocation", "earning"], name="unique_cod_allocation_earning"),
+            models.CheckConstraint(condition=Q(worker_payout__gte=0), name="cod_item_payout_nonnegative"),
+            models.CheckConstraint(
+                condition=Q(worker_cash_retained__gte=0) & Q(additional_worker_payout_due__gte=0),
+                name="cod_item_split_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=Q(worker_payout=models.F("worker_cash_retained") + models.F("additional_worker_payout_due")),
+                name="cod_item_payout_balances",
+            ),
+        ]
+
+    def __str__(self):
+        return f"COD allocation #{self.allocation_id} · earning #{self.earning_id}"
