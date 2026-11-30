@@ -1,7 +1,13 @@
 from django.contrib import admin
 from unfold.admin import ModelAdmin
 
-from .models import (\n    CODCashAllocation, CODCashAllocationItem, FinanceAccount, FinanceJournal, FinanceJournalEntry,\n)
+from .models import (
+    CODCashAllocation,
+    CODCashAllocationItem,
+    FinanceAccount,
+    FinanceJournal,
+    FinanceJournalEntry,
+)
 
 
 @admin.register(FinanceAccount)
