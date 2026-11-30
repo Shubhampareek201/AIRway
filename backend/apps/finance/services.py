@@ -233,6 +233,115 @@ def allocate_cod_cash_across_earnings(*, cash_collected, earnings):
         "earning_allocations": allocations,
     }
 
+
+@transaction.atomic
+def record_cod_cash_allocation(*, payment, worker, earnings):
+    """Persist one immutable COD cash split for a paid appointment balance.
+
+    This records who holds the physical cash and the remaining worker payable;
+    it deliberately does not release earnings, clear the cash receivable, or
+    mark any remittance/bank payout as settled.
+    """
+    from apps.bookings.models import BookingAssignment
+    from apps.payments.models import Payment
+    from apps.workers.models import WorkerEarning
+
+    locked_payment = Payment.objects.select_for_update().get(pk=payment.pk)
+    if (
+        locked_payment.status != Payment.Status.PAID
+        or locked_payment.method != Payment.Method.COD
+        or locked_payment.stage != Payment.Stage.BALANCE
+    ):
+        raise InvalidJournal("COD allocation requires a paid COD balance payment.")
+
+    cash = _money(locked_payment.amount)
+    if cash <= 0:
+        raise InvalidJournal("COD cash collected must be greater than zero.")
+
+    earning_ids = sorted({int(row.pk) for row in (earnings or [])})
+    if not earning_ids:
+        raise InvalidJournal("COD allocation requires at least one linked worker earning.")
+    locked_earnings = list(
+        WorkerEarning.objects.select_for_update()
+        .filter(pk__in=earning_ids)
+        .order_by("pk")
+    )
+    if len(locked_earnings) != len(earning_ids):
+        raise InvalidJournal("One or more COD worker earnings could not be found.")
+    if any(
+        row.payment_id != locked_payment.pk
+        or row.worker_id != worker.pk
+        or row.net_amount is None
+        or _money(row.net_amount) <= 0
+        for row in locked_earnings
+    ):
+        raise InvalidJournal("COD earnings must belong to this payment and its assigned worker, with positive payout snapshots.")
+
+    assigned_worker_ids = set(
+        BookingAssignment.objects.filter(
+            booking_id__in={row.booking_id for row in locked_earnings}
+        ).values_list("worker_id", flat=True)
+    )
+    if assigned_worker_ids != {worker.pk}:
+        raise InvalidJournal("All COD earning bookings must be assigned to the same collecting worker.")
+
+    split = allocate_cod_cash_across_earnings(
+        cash_collected=cash,
+        earnings=[
+            {"earning_id": row.pk, "worker_payout": row.net_amount}
+            for row in locked_earnings
+        ],
+    )
+
+    from .models import CODCashAllocation, CODCashAllocationItem
+    existing = CODCashAllocation.objects.filter(payment=locked_payment).first()
+    if existing is not None:
+        existing_items = list(
+            existing.items.order_by("earning_id").values_list(
+                "earning_id", "worker_payout", "worker_cash_retained",
+                "additional_worker_payout_due",
+            )
+        )
+        expected_items = [
+            (
+                row["earning_id"], row["worker_payout"],
+                row["worker_cash_retained"], row["additional_worker_payout_due"],
+            )
+            for row in split["earning_allocations"]
+        ]
+        if (
+            existing.worker_id != worker.pk
+            or existing.cash_collected != split["cash_collected"]
+            or existing.worker_cash_retained != split["worker_cash_retained"]
+            or existing.airway_remittance_due != split["airway_remittance_due"]
+            or existing.additional_worker_payout_due != split["additional_worker_payout_due"]
+            or existing_items != expected_items
+        ):
+            raise IdempotencyConflict("This COD payment already has a different immutable cash allocation.")
+        return existing
+
+    allocation = CODCashAllocation.objects.create(
+        payment=locked_payment,
+        worker=worker,
+        cash_collected=split["cash_collected"],
+        worker_cash_retained=split["worker_cash_retained"],
+        airway_remittance_due=split["airway_remittance_due"],
+        additional_worker_payout_due=split["additional_worker_payout_due"],
+        cash_received_at=locked_payment.paid_at or timezone.now(),
+    )
+    CODCashAllocationItem.objects.bulk_create([
+        CODCashAllocationItem(
+            allocation=allocation,
+            earning_id=row["earning_id"],
+            worker_payout=row["worker_payout"],
+            worker_cash_retained=row["worker_cash_retained"],
+            additional_worker_payout_due=row["additional_worker_payout_due"],
+        )
+        for row in split["earning_allocations"]
+    ])
+    return allocation
+
+
 def record_payment_capture(payment, *, source="payment"):
     """Record captured customer funds as a liability, not as AIRway revenue."""
     gateway_amount = _money(payment.amount)
