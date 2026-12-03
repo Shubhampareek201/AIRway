@@ -439,7 +439,7 @@ def settle_cod_cash_allocation(*, allocation):
 
 @transaction.atomic
 def apply_worker_cod_remittance_offsets(*, earning):
-    """Use a future eligible customer-funded earning to clear older COD cash due.
+    """Use a future eligible worker earning to clear older COD cash due.
 
     The original earning payable journal is the immutable gross liability.
     This service posts a separate Dr worker-payable / Cr worker-cash-receivable
@@ -559,7 +559,7 @@ def apply_worker_cod_remittance_offsets(*, earning):
         if allocation_offsets + allocation_remittances + amount >= allocation.airway_remittance_due:
             allocation.status = (
                 CODCashAllocation.Status.REMITTED
-                if allocation_remittances + amount >= allocation.airway_remittance_due and allocation_offsets == 0
+                if allocation_remittances >= allocation.airway_remittance_due and allocation_offsets + amount == 0
                 else CODCashAllocation.Status.RECONCILED
             )
             allocation.save(update_fields=["status", "updated_at"])
