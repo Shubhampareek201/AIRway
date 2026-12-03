@@ -2138,6 +2138,8 @@ class WorkerEarningsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        from apps.finance.models import CODCashAllocationItem
+
         totals = WorkerEarning.objects.filter(worker=profile).aggregate(
             earned=Sum("net_amount", filter=Q(net_amount__isnull=False)),
             available=Sum("net_amount", filter=Q(status=WorkerEarning.Status.AVAILABLE, settlement_batch__isnull=True, withdrawal_request__isnull=True)),
@@ -2146,18 +2148,26 @@ class WorkerEarningsView(APIView):
             on_hold_gross=Sum("gross_amount", filter=Q(status=WorkerEarning.Status.ON_HOLD)),
             paid=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PAID)),
         )
+        cod_retained_total = CODCashAllocationItem.objects.filter(
+            earning__worker=profile,
+        ).aggregate(total=Sum("worker_cash_retained"))["total"] or Decimal("0.00")
+        # COD cash retained by the worker is already-earned and already-paid;
+        # it remains visible in lifetime totals but never becomes withdrawable.
+        totals["earned"] = (totals["earned"] or Decimal("0.00")) + cod_retained_total
+        totals["paid"] = (totals["paid"] or Decimal("0.00")) + cod_retained_total
 
         limit = 50
         earnings = list(
             WorkerEarning.objects.filter(worker=profile).select_related(
                 "booking__service", "booking__rework_source", "payment",
                 "extra_work", "settlement_batch", "withdrawal_request",
-            ).order_by("-created_at", "-pk")[offset:offset + limit + 1]
+            ).prefetch_related("cod_allocations__allocation").order_by("-created_at", "-pk")[offset:offset + limit + 1]
         )
         has_more = len(earnings) > limit
         earnings = earnings[:limit]
         results = []
         for earning in earnings:
+            cod_item = next(iter(earning.cod_allocations.all()), None)
             results.append({
                 "id": earning.pk,
                 "earning_reference": f"worker-earning:{earning.pk}",
@@ -2204,6 +2214,10 @@ class WorkerEarningsView(APIView):
                 "adjustment_note": earning.adjustment_note,
                 "net_amount": str(earning.net_amount) if earning.net_amount is not None else None,
                 "amount": str(earning.net_amount) if earning.net_amount is not None else "0.00",
+                "cod_cash_retained_amount": str(cod_item.worker_cash_retained) if cod_item else "0.00",
+                "cod_original_worker_payout": str(cod_item.worker_payout) if cod_item else None,
+                "cod_additional_payout_due": str(cod_item.additional_worker_payout_due) if cod_item else None,
+                "cod_remittance_due": str(cod_item.allocation.airway_remittance_due) if cod_item else None,
                 "status": earning.status,
                 "hold_reason": earning.hold_reason if earning.status == WorkerEarning.Status.ON_HOLD else "",
                 "payout_reference": earning.payout_reference,
