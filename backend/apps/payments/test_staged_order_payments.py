@@ -707,6 +707,10 @@ class StagedOrderPaymentServiceTests(TestCase):
         replay.refresh_from_db()
         self.assertEqual(replay.net_amount, Decimal("0.00"))
         self.assertEqual(replay.status, WorkerEarning.Status.PAID)
+        replayed_allocation = record_cod_cash_allocation(
+            payment=future_payment, worker=self.worker, earnings=[replay],
+        )
+        self.assertEqual(replayed_allocation.pk, new_allocation.pk)
         self.assertEqual(
             CODCashRemittanceOffset.objects.filter(
                 allocation=old_allocation, earning=future_earning,
