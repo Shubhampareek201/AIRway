@@ -86,6 +86,7 @@ class StagedOrderPaymentServiceTests(TestCase):
             is_online=True,
             commission_rate=Decimal("20.00"),
         )
+        self.worker = worker
         WorkerService.objects.create(worker=worker, service=self.service)
         WorkerZone.objects.create(worker=worker, zone=zone)
         # This shared fixture covers bookings on any weekday; each test can
@@ -100,6 +101,97 @@ class StagedOrderPaymentServiceTests(TestCase):
             )
             for weekday in range(7)
         ])
+
+    def test_cod_balance_offsets_cash_retained_and_leaves_only_remaining_payout_withdrawable(self):
+        from apps.bookings.models import BookingAssignment
+        from apps.finance.models import FinanceJournal
+        from apps.finance.services import (
+            record_cod_cash_allocation,
+            record_payment_capture,
+            record_worker_earning_payout,
+            settle_cod_cash_allocation,
+        )
+        from apps.workers.models import WorkerEarning
+
+        now = timezone.now()
+        self.booking.status = Booking.Status.COMPLETED
+        self.booking.completed_at = now
+        self.booking.save(update_fields=["status", "completed_at", "updated_at"])
+        BookingAssignment.objects.create(
+            booking=self.booking,
+            worker=self.worker,
+            accepted_at=now,
+        )
+        Payment.objects.create(
+            order=self.order,
+            customer=self.customer,
+            stage=Payment.Stage.ADVANCE,
+            amount=Decimal("300.00"),
+            method=Payment.Method.RAZORPAY,
+            status=Payment.Status.PAID,
+            paid_at=now,
+        )
+        cod_payment = Payment.objects.create(
+            order=self.order,
+            customer=self.customer,
+            stage=Payment.Stage.BALANCE,
+            amount=Decimal("100.00"),
+            method=Payment.Method.COD,
+            status=Payment.Status.PAID,
+            paid_at=now,
+        )
+        record_payment_capture(cod_payment, source="worker_cash_collection")
+        earning = WorkerEarning.objects.create(
+            worker=self.worker,
+            booking=self.booking,
+            payment=cod_payment,
+            gross_amount=Decimal("1000.00"),
+            net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.ON_HOLD,
+            hold_reason="COD cash requires allocation.",
+        )
+
+        allocation = record_cod_cash_allocation(
+            payment=cod_payment,
+            worker=self.worker,
+            earnings=[earning],
+        )
+        self.assertEqual(allocation.worker_cash_retained, Decimal("100.00"))
+        self.assertEqual(allocation.airway_remittance_due, Decimal("0.00"))
+        self.assertEqual(allocation.additional_worker_payout_due, Decimal("100.00"))
+
+        settlement = settle_cod_cash_allocation(allocation=allocation)
+        earning.refresh_from_db()
+        self.assertEqual(earning.net_amount, Decimal("100.00"))
+        self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
+        self.assertEqual(earning.hold_reason, "")
+        self.assertEqual(
+            settle_cod_cash_allocation(allocation=allocation).pk,
+            settlement.pk,
+        )
+
+        entries = list(settlement.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            sum((row.debit for row in entries), Decimal("0.00")),
+            sum((row.credit for row in entries), Decimal("0.00")),
+        )
+        payout = record_worker_earning_payout(
+            earning,
+            payout_reference="UTR-COD-REMAINDER-1",
+            paid_at=now,
+        )
+        self.assertIsNotNone(payout)
+        self.assertEqual(
+            FinanceJournal.objects.filter(
+                idempotency_key=f"worker-earning:{earning.pk}:payout"
+            ).count(),
+            1,
+        )
+        # A replay after the earning is paid must not reapply its COD offset.
+        self.assertEqual(
+            settle_cod_cash_allocation(allocation=allocation).pk,
+            settlement.pk,
+        )
 
     @patch("apps.payments.views.client.order.create")
     def test_advance_is_30_percent_and_balance_is_locked_until_advance_and_completion(self, create_gateway_order):
