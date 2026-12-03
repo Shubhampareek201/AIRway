@@ -446,7 +446,7 @@ def apply_worker_cod_remittance_offsets(*, earning):
     journal and reduces only the earning's remaining withdrawable amount.
     Caller must hold the worker row lock before invoking this function.
     """
-    from .models import CODCashAllocation, CODCashRemittanceOffset
+    from .models import CODCashAllocation, CODCashRemittance, CODCashRemittanceOffset
     from apps.workers.models import WorkerEarning, WorkerProfile
 
     WorkerProfile.objects.select_for_update().get(pk=earning.worker_id)
@@ -509,11 +509,18 @@ def apply_worker_cod_remittance_offsets(*, earning):
             .values_list("amount", flat=True),
             Decimal("0.00"),
         )
-        outstanding = allocation.airway_remittance_due - allocation_offsets
+        allocation_remittances = sum(
+            CODCashRemittance.objects.filter(allocation=allocation)
+            .values_list("amount", flat=True),
+            Decimal("0.00"),
+        )
+        outstanding = allocation.airway_remittance_due - allocation_offsets - allocation_remittances
         if outstanding <= 0:
-            if allocation.status != CODCashAllocation.Status.RECONCILED:
+            if allocation_remittances >= allocation.airway_remittance_due and allocation_offsets == 0:
+                allocation.status = CODCashAllocation.Status.REMITTED
+            else:
                 allocation.status = CODCashAllocation.Status.RECONCILED
-                allocation.save(update_fields=["status", "updated_at"])
+            allocation.save(update_fields=["status", "updated_at"])
             continue
 
         amount = min(remaining_payable, outstanding).quantize(Decimal("0.01"))
@@ -549,8 +556,12 @@ def apply_worker_cod_remittance_offsets(*, earning):
         remaining_payable -= amount
         last_allocation_id = allocation.pk
 
-        if allocation_offsets + amount >= allocation.airway_remittance_due:
-            allocation.status = CODCashAllocation.Status.RECONCILED
+        if allocation_offsets + allocation_remittances + amount >= allocation.airway_remittance_due:
+            allocation.status = (
+                CODCashAllocation.Status.REMITTED
+                if allocation_remittances + amount >= allocation.airway_remittance_due and allocation_offsets == 0
+                else CODCashAllocation.Status.RECONCILED
+            )
             allocation.save(update_fields=["status", "updated_at"])
         else:
             allocation.status = CODCashAllocation.Status.PARTIALLY_REMITTED
@@ -573,8 +584,8 @@ def apply_worker_cod_remittance_offsets(*, earning):
 
 
 def get_worker_cod_remittance_due(*, worker_id):
-    """Return the worker's outstanding COD cash receivable after earning offsets."""
-    from .models import CODCashAllocation, CODCashRemittanceOffset
+    """Return the worker's outstanding COD cash receivable after all settlements."""
+    from .models import CODCashAllocation, CODCashRemittance, CODCashRemittanceOffset
 
     due = CODCashAllocation.objects.filter(
         worker_id=worker_id,
@@ -583,7 +594,97 @@ def get_worker_cod_remittance_due(*, worker_id):
     offsets = CODCashRemittanceOffset.objects.filter(
         allocation__worker_id=worker_id,
     ).aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
-    return max(due - offsets, Decimal("0.00"))
+    remittances = CODCashRemittance.objects.filter(
+        allocation__worker_id=worker_id,
+    ).aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    return max(due - offsets - remittances, Decimal("0.00"))
+
+
+@transaction.atomic
+def record_cod_cash_remittance(*, allocation, amount, reference, recorded_by, received_at=None, note=""):
+    """Record a verified manual UPI/bank receipt from a worker against COD cash due."""
+    from .models import CODCashAllocation, CODCashRemittance, CODCashRemittanceOffset
+    from apps.workers.models import WorkerProfile
+
+    value = _money(amount)
+    normalized_reference = str(reference or "").strip().upper()
+    if value <= 0:
+        raise InvalidJournal("COD cash remittance amount must be greater than zero.")
+    if not normalized_reference or len(normalized_reference) > 120:
+        raise InvalidJournal("A UTR/bank reference of 1 to 120 characters is required.")
+    if not getattr(recorded_by, "is_staff", False):
+        raise InvalidJournal("Only an authorized Admin can record a COD cash remittance.")
+
+    worker_id = CODCashAllocation.objects.filter(pk=allocation.pk).values_list("worker_id", flat=True).get()
+    WorkerProfile.objects.select_for_update().get(pk=worker_id)
+    locked = CODCashAllocation.objects.select_for_update().get(pk=allocation.pk)
+
+    existing = CODCashRemittance.objects.filter(reference=normalized_reference).first()
+    if existing is not None:
+        if existing.allocation_id == locked.pk and existing.amount == value:
+            return existing
+        raise IdempotencyConflict("This UTR/reference is already recorded for a different COD remittance.")
+
+    prior_remittances = sum(
+        CODCashRemittance.objects.filter(allocation=locked).values_list("amount", flat=True),
+        Decimal("0.00"),
+    )
+    prior_offsets = sum(
+        CODCashRemittanceOffset.objects.filter(allocation=locked).values_list("amount", flat=True),
+        Decimal("0.00"),
+    )
+    outstanding = locked.airway_remittance_due - prior_remittances - prior_offsets
+    if outstanding <= 0:
+        raise InvalidJournal("This COD allocation has no outstanding AIRway remittance due.")
+    if value > outstanding:
+        raise InvalidJournal(f"Remittance exceeds the outstanding COD due of ₹{outstanding:.2f}.")
+
+    received_at = received_at or timezone.now()
+    journal = post_journal(
+        idempotency_key=f"cod-cash-remittance:{locked.pk}:{normalized_reference}",
+        source_type="cod_cash_remittance",
+        source_id=locked.pk,
+        description=f"Worker COD cash remittance for allocation #{locked.pk}",
+        lines=[
+            {"account_code": "1000", "debit": value, "credit": 0,
+             "memo": f"Worker COD remittance received · {normalized_reference}"},
+            {"account_code": "1020", "debit": 0, "credit": value,
+             "memo": "Clear worker-held COD cash receivable"},
+        ],
+        effective_at=received_at,
+        metadata={
+            "allocation_id": locked.pk,
+            "worker_id": locked.worker_id,
+            "reference": normalized_reference,
+            "recorded_by_id": recorded_by.pk,
+            "amount": str(value),
+            "currency": "INR",
+        },
+    )
+    try:
+        with transaction.atomic():
+            remittance = CODCashRemittance.objects.create(
+                allocation=locked, amount=value, reference=normalized_reference,
+                received_at=received_at, recorded_by=recorded_by,
+                note=str(note or "").strip(), journal=journal,
+            )
+    except IntegrityError:
+        existing = CODCashRemittance.objects.filter(reference=normalized_reference).first()
+        if existing and existing.allocation_id == locked.pk and existing.amount == value:
+            return existing
+        raise IdempotencyConflict("This UTR/reference was recorded concurrently; refresh the COD allocation.")
+
+    settled_total = prior_remittances + prior_offsets + value
+    if settled_total >= locked.airway_remittance_due:
+        locked.status = (
+            CODCashAllocation.Status.REMITTED
+            if prior_offsets == 0
+            else CODCashAllocation.Status.RECONCILED
+        )
+    else:
+        locked.status = CODCashAllocation.Status.PARTIALLY_REMITTED
+    locked.save(update_fields=["status", "updated_at"])
+    return remittance
 
 
 def record_payment_capture(payment, *, source="payment"):

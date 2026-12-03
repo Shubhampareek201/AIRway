@@ -2138,7 +2138,7 @@ class WorkerEarningsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from apps.finance.models import CODCashAllocation, CODCashAllocationItem, CODCashRemittanceOffset
+        from apps.finance.models import CODCashAllocation, CODCashAllocationItem, CODCashRemittance, CODCashRemittanceOffset
 
         totals = WorkerEarning.objects.filter(worker=profile).aggregate(
             earned=Sum("net_amount", filter=Q(net_amount__isnull=False)),
@@ -2156,6 +2156,9 @@ class WorkerEarningsView(APIView):
             airway_remittance_due__gt=0,
         ).aggregate(total=Sum("airway_remittance_due"))["total"] or Decimal("0.00")
         cod_remittance_adjusted_total = CODCashRemittanceOffset.objects.filter(
+            allocation__worker=profile,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        cod_cash_remitted_total = CODCashRemittance.objects.filter(
             allocation__worker=profile,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         from apps.finance.services import get_worker_cod_remittance_due
@@ -2288,6 +2291,7 @@ class WorkerEarningsView(APIView):
                 "paid": format(totals["paid"] or Decimal("0.00"), ".2f"),
                 "cod_remittance_due": format(cod_remittance_due_total, ".2f"),
                 "cod_remittance_adjusted": format(cod_remittance_adjusted_total, ".2f"),
+                "cod_cash_remitted": format(cod_cash_remitted_total, ".2f"),
             },
             "withdrawal": {
                 "minimum_amount": "500.00",

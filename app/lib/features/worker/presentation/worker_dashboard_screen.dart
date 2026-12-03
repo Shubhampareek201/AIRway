@@ -1262,6 +1262,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final paid = summaryTotal('paid');
     final codDue = summaryTotal('cod_remittance_due');
     final codAdjusted = summaryTotal('cod_remittance_adjusted');
+    final codRemitted = summaryTotal('cod_cash_remitted');
     final withdrawalLocked = _withdrawalSummary['locked'] == true;
     final canRequestWithdrawal = _withdrawalSummary['can_request'] == true;
     final latestWithdrawal = _withdrawalSummary['latest_request'] is Map
@@ -1306,7 +1307,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       ),
       const SizedBox(height: 10),
       _earningSummaryCard('Total earned', earned, Icons.trending_up_rounded, const Color(0xFF6C4AE3)),
-      if (codDue > 0 || codAdjusted > 0) ...[
+      if (codDue > 0 || codAdjusted > 0 || codRemitted > 0) ...[
         const SizedBox(height: 10),
         Container(
           width: double.infinity,
@@ -1334,6 +1335,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 Text(AirwayText.tr('Adjusted from future earnings', 'आने वाली कमाई से एडजस्ट'),
                     style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
                 Text(money(codAdjusted), style: const TextStyle(fontWeight: FontWeight.w800)),
+              ]),
+              const SizedBox(height: 6),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(AirwayText.tr('Cash remitted to AIRway', 'AIRway को जमा नकद'),
+                    style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                Text(money(codRemitted), style: const TextStyle(fontWeight: FontWeight.w800)),
               ]),
               if (codDue > 0) ...[
                 const SizedBox(height: 8),
@@ -1385,7 +1392,10 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 child: Text(
                   withdrawalLocked
                       ? (codDue > 0
-                          ? '₹${money(codDue)} COD cash is due to AIRway. It will be adjusted from future eligible earnings before withdrawal unlocks.'
+                          ? AirwayText.tr(
+                              '₹${money(codDue)} COD cash is due to AIRway. It will be adjusted from future eligible earnings before withdrawal unlocks.',
+                              '₹${money(codDue)} COD नकद AIRway को देना बाकी है। निकासी खुलने से पहले यह आने वाली योग्य कमाई से एडजस्ट होगा।',
+                            )
                           : 'Withdrawal is locked. AIRway Admin will update your request after manual payment and unlock your account when ready.')
                       : 'Withdrawal unlocks when your available job earnings reach ₹500. You can then request the full available balance.',
                   style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12, height: 1.35),
@@ -2090,9 +2100,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         ] else
           _earningAmountLine('Fixed worker payout', codOriginalPayout),
         if (codRetained > 0)
-          _earningAmountLine('COD cash already received', -codRetained),
+          _earningAmountLine(AirwayText.tr('COD cash already received', 'COD नकद पहले ही मिला'), -codRetained),
         if (codOffset > 0)
-          _earningAmountLine('Adjusted against earlier COD due', -codOffset),
+          _earningAmountLine(AirwayText.tr('Adjusted against earlier COD due', 'पुराने COD बकाये में एडजस्ट'), -codOffset),
         if ((double.tryParse('${item['adjustment_amount'] ?? '0'}') ?? 0) != 0)
           _earningAmountLine(
             'Finance adjustment',

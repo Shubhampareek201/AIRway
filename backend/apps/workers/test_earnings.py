@@ -274,6 +274,7 @@ class WorkerEarningLedgerTests(TestCase):
             "paid": "800.00",
             "cod_remittance_due": "0.00",
             "cod_remittance_adjusted": "0.00",
+            "cod_cash_remitted": "0.00",
         })
         self.assertEqual(second_page.data["summary"], first_page.data["summary"])
 

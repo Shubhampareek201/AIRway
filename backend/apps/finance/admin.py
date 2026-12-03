@@ -1,9 +1,11 @@
 from django.contrib import admin
+from django.core.exceptions import ValidationError
 from unfold.admin import ModelAdmin
 
 from .models import (
     CODCashAllocation,
     CODCashAllocationItem,
+    CODCashRemittance,
     CODCashRemittanceOffset,
     FinanceAccount,
     FinanceJournal,
@@ -78,6 +80,52 @@ class CODCashRemittanceOffsetInline(admin.TabularInline):
         return False
 
 
+
+class CODCashRemittanceInline(admin.TabularInline):
+    model = CODCashRemittance
+    extra = 0
+    can_delete = False
+    fields = ("amount", "reference", "received_at", "recorded_by", "journal")
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(CODCashRemittance)
+class CODCashRemittanceAdmin(ModelAdmin):
+    list_display = ("id", "allocation", "amount", "reference", "received_at", "recorded_by", "journal")
+    list_filter = ("received_at",)
+    search_fields = ("reference", "allocation__payment__id", "allocation__worker__user__phone")
+    fields = ("allocation", "amount", "reference", "received_at", "note", "recorded_by", "journal")
+    readonly_fields = ("recorded_by", "journal")
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            raise ValidationError("COD cash remittance records are immutable.")
+        from .services import IdempotencyConflict, InvalidJournal, record_cod_cash_remittance
+        try:
+            record = record_cod_cash_remittance(
+                allocation=obj.allocation, amount=obj.amount, reference=obj.reference,
+                received_at=obj.received_at, recorded_by=request.user, note=obj.note,
+            )
+        except (IdempotencyConflict, InvalidJournal) as exc:
+            raise ValidationError(str(exc))
+        obj.pk = record.pk
+        obj._state.adding = False
+        obj._state.db = record._state.db
+        obj.recorded_by = record.recorded_by
+        obj.journal = record.journal
+        obj.created_at = record.created_at
+        obj.updated_at = record.updated_at
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(CODCashRemittanceOffset)
 class CODCashRemittanceOffsetAdmin(ModelAdmin):
     list_display = ("id", "allocation", "earning", "amount", "journal", "created_at")
@@ -105,7 +153,7 @@ class CODCashAllocationAdmin(ModelAdmin):
     list_filter = ("status", "cash_received_at")
     search_fields = ("payment__id", "worker__user__phone")
     readonly_fields = tuple(field.name for field in CODCashAllocation._meta.fields)
-    inlines = (CODCashAllocationItemInline, CODCashRemittanceOffsetInline)
+    inlines = (CODCashAllocationItemInline, CODCashRemittanceOffsetInline, CODCashRemittanceInline)
 
     def has_add_permission(self, request):
         return False

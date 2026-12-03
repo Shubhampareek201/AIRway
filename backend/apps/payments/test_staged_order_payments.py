@@ -734,6 +734,92 @@ class StagedOrderPaymentServiceTests(TestCase):
             1,
         )
 
+    def test_admin_cod_cash_remittance_supports_partial_full_and_idempotent_receipts(self):
+        from apps.bookings.models import BookingAssignment
+        from apps.finance.models import CODCashAllocation, CODCashRemittance, FinanceJournal
+        from apps.finance.services import (
+            IdempotencyConflict, InvalidJournal, get_worker_cod_remittance_due,
+            record_cod_cash_allocation, record_cod_cash_remittance,
+            record_payment_capture, settle_cod_cash_allocation,
+        )
+        from apps.workers.models import WorkerEarning
+
+        now = timezone.now()
+        self.booking.status = Booking.Status.COMPLETED
+        self.booking.completed_at = now
+        self.booking.save(update_fields=["status", "completed_at", "updated_at"])
+        BookingAssignment.objects.create(booking=self.booking, worker=self.worker, accepted_at=now)
+        cod_payment = Payment.objects.create(
+            order=self.order, customer=self.customer, stage=Payment.Stage.BALANCE,
+            amount=Decimal("250.00"), method=Payment.Method.COD,
+            status=Payment.Status.PAID, paid_at=now,
+        )
+        earning = WorkerEarning.objects.create(
+            worker=self.worker, booking=self.booking, payment=cod_payment,
+            gross_amount=Decimal("1000.00"), net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.ON_HOLD, hold_reason="Awaiting COD allocation",
+        )
+        record_payment_capture(cod_payment, source="worker_cash_collection")
+        allocation = record_cod_cash_allocation(
+            payment=cod_payment, worker=self.worker, earnings=[earning],
+        )
+        settle_cod_cash_allocation(allocation=allocation)
+        allocation.refresh_from_db()
+        self.assertEqual(allocation.airway_remittance_due, Decimal("50.00"))
+        self.assertEqual(get_worker_cod_remittance_due(worker_id=self.worker.pk), Decimal("50.00"))
+
+        admin_user = User.objects.create_user(
+            phone="+919876543299", password="password123", is_staff=True,
+        )
+        first = record_cod_cash_remittance(
+            allocation=allocation, amount="20.00", reference="utr-cod-remit-001",
+            recorded_by=admin_user, received_at=now, note="First partial transfer",
+        )
+        self.assertEqual(first.reference, "UTR-COD-REMIT-001")
+        self.assertEqual(get_worker_cod_remittance_due(worker_id=self.worker.pk), Decimal("30.00"))
+        allocation.refresh_from_db()
+        self.assertEqual(allocation.status, CODCashAllocation.Status.PARTIALLY_REMITTED)
+
+        replay = record_cod_cash_remittance(
+            allocation=allocation, amount="20.00", reference="UTR-COD-REMIT-001",
+            recorded_by=admin_user, received_at=now, note="Replay",
+        )
+        self.assertEqual(replay.pk, first.pk)
+        self.assertEqual(CODCashRemittance.objects.filter(allocation=allocation).count(), 1)
+        with self.assertRaises(InvalidJournal):
+            record_cod_cash_remittance(
+                allocation=allocation, amount="31.00", reference="UTR-COD-REMIT-OVER",
+                recorded_by=admin_user,
+            )
+
+        second = record_cod_cash_remittance(
+            allocation=allocation, amount="30.00", reference="UTR-COD-REMIT-002",
+            recorded_by=admin_user, received_at=now + timedelta(minutes=5),
+            note="Final settlement",
+        )
+        allocation.refresh_from_db()
+        self.assertEqual(allocation.status, CODCashAllocation.Status.REMITTED)
+        self.assertEqual(get_worker_cod_remittance_due(worker_id=self.worker.pk), Decimal("0.00"))
+        self.assertEqual(CODCashRemittance.objects.filter(allocation=allocation).count(), 2)
+        self.assertEqual(
+            list(second.journal.entries.select_related("account").order_by("line_number").values_list(
+                "account__code", "debit", "credit"
+            )),
+            [("1000", Decimal("30.00"), Decimal("0.00")),
+             ("1020", Decimal("0.00"), Decimal("30.00"))],
+        )
+        self.assertEqual(
+            FinanceJournal.objects.filter(
+                idempotency_key=f"cod-cash-remittance:{allocation.pk}:UTR-COD-REMIT-002"
+            ).count(),
+            1,
+        )
+        with self.assertRaises(IdempotencyConflict):
+            record_cod_cash_remittance(
+                allocation=allocation, amount="19.00", reference="UTR-COD-REMIT-001",
+                recorded_by=admin_user,
+            )
+
 
 class GatewayFeeSnapshotTests(TestCase):
     def test_records_confirmed_gateway_fee_and_fee_gst_in_rupees(self):

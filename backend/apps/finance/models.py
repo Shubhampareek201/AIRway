@@ -1,5 +1,7 @@
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 from django.db.models import Q
 
 from apps.core.models import TimeStampedModel
@@ -130,7 +132,7 @@ class CODCashAllocation(TimeStampedModel):
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending reconciliation"
-        PARTIALLY_REMITTED = "partially_remitted", "Partially remitted"
+        PARTIALLY_REMITTED = "partially_remitted", "Partially settled"
         REMITTED = "remitted", "Remitted to AIRway"
         RECONCILED = "reconciled", "Fully reconciled"
 
@@ -250,3 +252,41 @@ class CODCashRemittanceOffset(TimeStampedModel):
 
     def __str__(self):
         return f"COD offset #{self.pk} · allocation #{self.allocation_id} · earning #{self.earning_id} · ₹{self.amount}"
+
+
+class CODCashRemittance(TimeStampedModel):
+    """Immutable admin-recorded bank/UPI receipt of COD cash from a worker."""
+
+    allocation = models.ForeignKey(
+        CODCashAllocation, on_delete=models.PROTECT, related_name="remittances",
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    reference = models.CharField(max_length=120, unique=True)
+    received_at = models.DateTimeField(default=timezone.now)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="recorded_cod_cash_remittances",
+    )
+    note = models.TextField(blank=True)
+    journal = models.OneToOneField(
+        FinanceJournal, on_delete=models.PROTECT, related_name="cod_cash_remittance",
+    )
+
+    objects = ImmutableLedgerQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-received_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="cod_cash_remittance_positive"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("COD cash remittances are immutable; create a reversal or adjustment.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("COD cash remittances cannot be deleted.")
+
+    def __str__(self):
+        return f"COD remittance #{self.pk} · {self.reference} · ₹{self.amount}"
