@@ -670,6 +670,44 @@ def _process_verified_payment(
                 from apps.workers.earnings import sync_worker_earning
                 for booking_id in settled_booking_ids:
                     sync_worker_earning(booking_id, payment.pk)
+
+                # A worker-collected COD balance must be snapshotted against the
+                # fixed earning records before it can be reconciled or paid again.
+                # Keep these earnings held until the allocation is available to
+                # Finance; never treat the COD cash as money already in AIRway's bank.
+                if payment.stage == Payment.Stage.BALANCE and payment.method == Payment.Method.COD:
+                    from apps.finance.services import (
+                        InvalidJournal,
+                        record_cod_cash_allocation,
+                    )
+                    from apps.workers.models import WorkerEarning
+
+                    cod_earnings = list(
+                        WorkerEarning.objects.select_related("worker")
+                        .filter(
+                            payment=payment,
+                            booking_id__in=settled_booking_ids,
+                        )
+                        .order_by("pk")
+                    )
+                    worker_ids = {row.worker_id for row in cod_earnings}
+                    if (
+                        cod_earnings
+                        and len(worker_ids) == 1
+                        and all(row.net_amount is not None and row.net_amount > 0 for row in cod_earnings)
+                    ):
+                        collecting_worker = cod_earnings[0].worker
+                        record_cod_cash_allocation(
+                            payment=payment,
+                            worker=collecting_worker,
+                            earnings=cod_earnings,
+                        )
+                    else:
+                        logger.error(
+                            "COD payment %s was captured but could not be allocated to complete, "
+                            "positive worker earning snapshots; Finance reconciliation is required.",
+                            payment.pk,
+                        )
             Notification.objects.create(
                 user=payment.customer,
                 type=Notification.Type.PAYMENT_SUCCESS,
