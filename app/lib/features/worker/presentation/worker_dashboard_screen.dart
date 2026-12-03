@@ -1436,7 +1436,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         Expanded(child: _earningSummaryCard('Gross on hold', onHold, Icons.pause_circle_outline_rounded, const Color(0xFFB45309))),
       ]),
       const SizedBox(height: 10),
-      _earningSummaryCard('Already received', paid, Icons.check_circle_outline_rounded, AirwayColors.success),
+      _earningSummaryCard(AirwayText.tr('Already received', 'पहले से प्राप्त'), paid, Icons.check_circle_outline_rounded, AirwayColors.success),
       const SizedBox(height: 10),
       Container(
         padding: const EdgeInsets.all(13),
@@ -2041,7 +2041,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final status = item['status']?.toString() ?? 'pending';
     final statusLabel = switch (status) {
       'available' => item['settlement_batch_id'] != null ? 'In weekly settlement' : 'Available',
-      'paid' => payoutReference.startsWith('COD-OFFSET-') ? 'Adjusted against COD due' : 'Paid',
+      'paid' => payoutReference.startsWith('COD-OFFSET-')
+          ? AirwayText.tr('Adjusted against COD due', 'COD बकाये में एडजस्ट')
+          : 'Paid',
       'reserved' => 'Withdrawal requested',
       'on_hold' => 'On hold',
       _ => 'Pending settlement',
@@ -2098,7 +2100,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               -commission,
             ),
         ] else
-          _earningAmountLine('Fixed worker payout', codOriginalPayout),
+          _earningAmountLine(AirwayText.tr('Fixed worker payout', 'निश्चित वर्कर पेआउट'), codOriginalPayout),
         if (codRetained > 0)
           _earningAmountLine(AirwayText.tr('COD cash already received', 'COD नकद पहले ही मिला'), -codRetained),
         if (codOffset > 0)
@@ -2112,7 +2114,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           Text(
             codOriginalPayout != null || codRetained > 0 || codOffset > 0
-                ? 'Remaining payable'
+                ? AirwayText.tr('Remaining payable', 'बाकी भुगतान')
                 : 'Your earning',
             style: const TextStyle(fontWeight: FontWeight.w800),
           ),
