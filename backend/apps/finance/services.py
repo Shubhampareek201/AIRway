@@ -444,7 +444,7 @@ def apply_worker_cod_remittance_offsets(*, earning):
     The original earning payable journal is the immutable gross liability.
     This service posts a separate Dr worker-payable / Cr worker-cash-receivable
     journal and reduces only the earning's remaining withdrawable amount.
-    Caller must hold the worker row lock before invoking this function.
+    The service acquires the worker row lock before its earning/allocation locks.
     """
     from .models import CODCashAllocation, CODCashRemittance, CODCashRemittanceOffset
     from apps.workers.models import WorkerEarning, WorkerProfile

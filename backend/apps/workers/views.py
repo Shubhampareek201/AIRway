@@ -2178,6 +2178,7 @@ class WorkerEarningsView(APIView):
                 "extra_work", "settlement_batch", "withdrawal_request",
             ).prefetch_related(
                 "cod_allocations__allocation__remittance_offsets",
+                "cod_allocations__allocation__remittances",
                 "cod_remittance_offsets",
             ).order_by("-created_at", "-pk")[offset:offset + limit + 1]
         )
@@ -2193,6 +2194,12 @@ class WorkerEarningsView(APIView):
             allocation_cod_offset_total = (
                 sum(
                     (row.amount for row in cod_item.allocation.remittance_offsets.all()),
+                    Decimal("0.00"),
+                ) if cod_item else Decimal("0.00")
+            )
+            allocation_cod_remitted_total = (
+                sum(
+                    (row.amount for row in cod_item.allocation.remittances.all()),
                     Decimal("0.00"),
                 ) if cod_item else Decimal("0.00")
             )
@@ -2247,7 +2254,8 @@ class WorkerEarningsView(APIView):
                 "cod_additional_payout_due": str(cod_item.additional_worker_payout_due) if cod_item else None,
                 "cod_remittance_due": (
                     str(max(
-                        cod_item.allocation.airway_remittance_due - allocation_cod_offset_total,
+                        cod_item.allocation.airway_remittance_due
+                        - allocation_cod_offset_total - allocation_cod_remitted_total,
                         Decimal("0.00"),
                     )) if cod_item else None
                 ),

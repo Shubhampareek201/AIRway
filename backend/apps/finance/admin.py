@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib import admin
 from django.core.exceptions import ValidationError
 from unfold.admin import ModelAdmin
@@ -95,6 +97,7 @@ class CODCashRemittanceInline(admin.TabularInline):
 @admin.register(CODCashRemittance)
 class CODCashRemittanceAdmin(ModelAdmin):
     list_display = ("id", "allocation", "amount", "reference", "received_at", "recorded_by", "journal")
+    autocomplete_fields = ("allocation",)
     list_filter = ("received_at",)
     search_fields = ("reference", "allocation__payment__id", "allocation__worker__user__phone")
     fields = ("allocation", "amount", "reference", "received_at", "note", "recorded_by", "journal")
@@ -147,13 +150,19 @@ class CODCashRemittanceOffsetAdmin(ModelAdmin):
 class CODCashAllocationAdmin(ModelAdmin):
     list_display = (
         "id", "payment", "worker", "cash_collected", "worker_cash_retained",
-        "airway_remittance_due", "additional_worker_payout_due", "status",
+        "airway_remittance_due", "outstanding_due", "additional_worker_payout_due", "status",
         "cash_received_at",
     )
     list_filter = ("status", "cash_received_at")
     search_fields = ("payment__id", "worker__user__phone")
     readonly_fields = tuple(field.name for field in CODCashAllocation._meta.fields)
     inlines = (CODCashAllocationItemInline, CODCashRemittanceOffsetInline, CODCashRemittanceInline)
+
+    @admin.display(description="Outstanding due")
+    def outstanding_due(self, obj):
+        remitted = sum(obj.remittances.values_list("amount", flat=True), Decimal("0.00"))
+        adjusted = sum(obj.remittance_offsets.values_list("amount", flat=True), Decimal("0.00"))
+        return max(obj.airway_remittance_due - remitted - adjusted, Decimal("0.00"))
 
     def has_add_permission(self, request):
         return False
