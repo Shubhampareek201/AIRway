@@ -573,11 +573,21 @@ def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
         raise InvalidJournal("A bank/UPI payout reference is required.")
     payment = getattr(earning, "payment", None)
     if payment is not None and payment.method == "cod":
-        # COD is settled through worker cash remittance, not a second bank payout.
-        return None
-    accrual_key = f"worker-earning:{earning.pk}:payable"
-    if not FinanceJournal.objects.filter(idempotency_key=accrual_key, status=FinanceJournal.Status.POSTED).exists():
-        record_worker_earning_payable(earning, funding_source="legacy")
+        # Only the unpaid remainder of a finalized COD allocation can be paid
+        # through a later worker withdrawal. The cash-retained portion has
+        # already been settled against the worker payable in the allocation journal.
+        from .models import CODCashAllocationItem
+        cod_payable_exists = CODCashAllocationItem.objects.filter(
+            earning_id=earning.pk,
+            additional_worker_payout_due__gt=0,
+            allocation__payment_id=payment.pk,
+        ).exists()
+        if not cod_payable_exists:
+            return None
+    else:
+        accrual_key = f"worker-earning:{earning.pk}:payable"
+        if not FinanceJournal.objects.filter(idempotency_key=accrual_key, status=FinanceJournal.Status.POSTED).exists():
+            record_worker_earning_payable(earning, funding_source="legacy")
     amount = _money(earning.net_amount)
     if amount <= 0:
         raise InvalidJournal("Worker payout amount must be positive.")
