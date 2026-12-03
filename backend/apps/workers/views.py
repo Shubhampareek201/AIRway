@@ -2164,7 +2164,9 @@ class WorkerEarningsView(APIView):
         # already-settled value. Keep both in lifetime totals, never withdrawable.
         settled_cod_value = cod_retained_total + cod_remittance_adjusted_total
         totals["earned"] = (totals["earned"] or Decimal("0.00")) + settled_cod_value
-        totals["paid"] = (totals["paid"] or Decimal("0.00")) + settled_cod_value
+        # COD cash retained is already in the worker's hands; offsets clear a
+        # receivable and are shown separately, not as money paid to the worker.
+        totals["paid"] = (totals["paid"] or Decimal("0.00")) + cod_retained_total
 
         limit = 50
         earnings = list(

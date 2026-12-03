@@ -621,6 +621,17 @@ class StagedOrderPaymentServiceTests(TestCase):
             1,
         )
 
+        from rest_framework.test import APIClient
+        client = APIClient()
+        client.force_authenticate(user=self.worker.user)
+        earnings_response = client.get("/api/v1/workers/earnings/")
+        self.assertEqual(earnings_response.status_code, 200)
+        self.assertEqual(earnings_response.data["summary"]["earned"], "700.00")
+        self.assertEqual(earnings_response.data["summary"]["available"], "400.00")
+        self.assertEqual(earnings_response.data["summary"]["paid"], "200.00")
+        self.assertEqual(earnings_response.data["summary"]["cod_remittance_due"], "0.00")
+        self.assertEqual(earnings_response.data["summary"]["cod_remittance_adjusted"], "100.00")
+
     def test_future_cod_worker_payout_also_clears_older_cod_due_without_becoming_withdrawable(self):
         from apps.bookings.models import BookingAssignment
         from apps.finance.models import CODCashAllocation, CODCashRemittanceOffset
