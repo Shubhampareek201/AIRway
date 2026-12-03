@@ -582,6 +582,11 @@ class StagedOrderPaymentServiceTests(TestCase):
             status=WorkerEarning.Status.AVAILABLE,
             available_at=now + timedelta(days=2),
         )
+        from django.core.exceptions import ValidationError
+        from apps.workers.earnings import create_worker_withdrawal_request
+        with self.assertRaises(ValidationError):
+            create_worker_withdrawal_request(self.worker.pk)
+
         record_payment_capture(online_payment, source="test")
         record_worker_earning_payable(future_earning)
         apply_worker_cod_remittance_offsets(earning=future_earning)
