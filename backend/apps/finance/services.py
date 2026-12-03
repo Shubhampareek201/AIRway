@@ -459,7 +459,10 @@ def apply_worker_cod_remittance_offsets(*, earning):
     Caller must hold the worker row lock before invoking this function.
     """
     from .models import CODCashAllocation, CODCashRemittanceOffset
+    from apps.workers.models import WorkerEarning, WorkerProfile
 
+    WorkerProfile.objects.select_for_update().get(pk=earning.worker_id)
+    earning = WorkerEarning.objects.select_for_update().get(pk=earning.pk)
     if earning.status != WorkerEarning.Status.AVAILABLE:
         return earning
     payment = getattr(earning, "payment", None)
@@ -557,7 +560,7 @@ def apply_worker_cod_remittance_offsets(*, earning):
             allocation.status = CODCashAllocation.Status.PARTIALLY_REMITTED
             allocation.save(update_fields=["status", "updated_at"])
 
-    final_payable = original_payable - already_offset - (original_payable - already_offset - remaining_payable)
+    final_payable = remaining_payable
     if final_payable < 0:
         raise InvalidJournal("COD remittance offsets cannot make a worker earning negative.")
     earning.net_amount = final_payable
