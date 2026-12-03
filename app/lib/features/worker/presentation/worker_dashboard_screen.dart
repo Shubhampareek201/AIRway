@@ -1260,6 +1260,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final pending = summaryTotal('pending');
     final onHold = summaryTotal('on_hold_gross');
     final paid = summaryTotal('paid');
+    final codDue = summaryTotal('cod_remittance_due');
+    final codAdjusted = summaryTotal('cod_remittance_adjusted');
     final withdrawalLocked = _withdrawalSummary['locked'] == true;
     final canRequestWithdrawal = _withdrawalSummary['can_request'] == true;
     final latestWithdrawal = _withdrawalSummary['latest_request'] is Map
@@ -1304,6 +1306,49 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       ),
       const SizedBox(height: 10),
       _earningSummaryCard('Total earned', earned, Icons.trending_up_rounded, const Color(0xFF6C4AE3)),
+      if (codDue > 0 || codAdjusted > 0) ...[
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFFBF4),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFF0DFC3)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                AirwayText.tr('COD cash settlement', 'COD नकद सेटलमेंट'),
+                style: const TextStyle(fontWeight: FontWeight.w900, color: AirwayColors.text),
+              ),
+              const SizedBox(height: 9),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(AirwayText.tr('Outstanding COD due', 'बाकी COD बकाया'),
+                    style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                Text(money(codDue), style: const TextStyle(fontWeight: FontWeight.w900)),
+              ]),
+              const SizedBox(height: 6),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(AirwayText.tr('Adjusted from future earnings', 'आने वाली कमाई से एडजस्ट'),
+                    style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                Text(money(codAdjusted), style: const TextStyle(fontWeight: FontWeight.w800)),
+              ]),
+              if (codDue > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  AirwayText.tr(
+                    'This due will be adjusted automatically from your future eligible earnings. Withdrawal unlocks after it is cleared.',
+                    'यह बकाया आपकी आने वाली योग्य कमाई से अपने-आप एडजस्ट होगा। इसके क्लियर होने के बाद निकासी खुलेगी।',
+                  ),
+                  style: TextStyle(color: AirwayColors.textSecondary, fontSize: 11, height: 1.35),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
       if (reserved > 0) ...[
         const SizedBox(height: 10),
         _earningSummaryCard('Pending withdrawal', reserved, Icons.lock_clock_outlined, const Color(0xFFB7791F)),
@@ -1339,7 +1384,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               Expanded(
                 child: Text(
                   withdrawalLocked
-                      ? 'Withdrawal is locked. AIRway Admin will update your request after manual payment and unlock your account when ready.'
+                      ? (codDue > 0
+                          ? '₹${money(codDue)} COD cash is due to AIRway. It will be adjusted from future eligible earnings before withdrawal unlocks.'
+                          : 'Withdrawal is locked. AIRway Admin will update your request after manual payment and unlock your account when ready.')
                       : 'Withdrawal unlocks when your available job earnings reach ₹500. You can then request the full available balance.',
                   style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12, height: 1.35),
                 ),
@@ -1379,7 +1426,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         Expanded(child: _earningSummaryCard('Gross on hold', onHold, Icons.pause_circle_outline_rounded, const Color(0xFFB45309))),
       ]),
       const SizedBox(height: 10),
-      _earningSummaryCard('Paid out', paid, Icons.check_circle_outline_rounded, AirwayColors.success),
+      _earningSummaryCard('Already received', paid, Icons.check_circle_outline_rounded, AirwayColors.success),
       const SizedBox(height: 10),
       Container(
         padding: const EdgeInsets.all(13),
@@ -1977,10 +2024,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final gross = double.tryParse('${item['gross_amount']}') ?? 0;
     final commission = double.tryParse('${item['commission_amount']}') ?? 0;
     final net = double.tryParse('${item['net_amount']}') ?? 0;
+    final codRetained = double.tryParse('${item['cod_cash_retained_amount']}') ?? 0;
+    final codOffset = double.tryParse('${item['cod_remittance_offset_amount']}') ?? 0;
+    final codOriginalPayout = double.tryParse('${item['cod_original_worker_payout']}');
+    final payoutReference = item['payout_reference']?.toString() ?? '';
     final status = item['status']?.toString() ?? 'pending';
     final statusLabel = switch (status) {
       'available' => item['settlement_batch_id'] != null ? 'In weekly settlement' : 'Available',
-      'paid' => 'Paid',
+      'paid' => payoutReference.startsWith('COD-OFFSET-') ? 'Adjusted against COD due' : 'Paid',
       'reserved' => 'Withdrawal requested',
       'on_hold' => 'On hold',
       _ => 'Pending settlement',
@@ -2024,17 +2075,24 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             ),
           ),
         const Divider(height: 18),
-        _earningAmountLine(
-          item['extra_work_id'] != null ? 'Approved extra-work amount' : 'Service amount',
-          gross,
-        ),
-        if (item['commission_amount'] != null)
+        if (codOriginalPayout == null) ...[
           _earningAmountLine(
-            item['commission_rate'] == null
-                ? 'AIRway price–payout difference'
-                : 'AIRway commission (${item['commission_rate']}%)',
-            -commission,
+            item['extra_work_id'] != null ? 'Approved extra-work amount' : 'Service amount',
+            gross,
           ),
+          if (item['commission_amount'] != null)
+            _earningAmountLine(
+              item['commission_rate'] == null
+                  ? 'AIRway price–payout difference'
+                  : 'AIRway commission (${item['commission_rate']}%)',
+              -commission,
+            ),
+        ] else
+          _earningAmountLine('Fixed worker payout', codOriginalPayout),
+        if (codRetained > 0)
+          _earningAmountLine('COD cash already received', -codRetained),
+        if (codOffset > 0)
+          _earningAmountLine('Adjusted against earlier COD due', -codOffset),
         if ((double.tryParse('${item['adjustment_amount'] ?? '0'}') ?? 0) != 0)
           _earningAmountLine(
             'Finance adjustment',
@@ -2042,7 +2100,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ),
         const SizedBox(height: 5),
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          const Text('Your earning', style: TextStyle(fontWeight: FontWeight.w800)),
+          Text(
+            codOriginalPayout != null || codRetained > 0 || codOffset > 0
+                ? 'Remaining payable'
+                : 'Your earning',
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
           Text(
             item['net_amount'] == null ? 'Awaiting rate' : '₹${net.toStringAsFixed(2)}',
             style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF6C4AE3), fontSize: 16),
