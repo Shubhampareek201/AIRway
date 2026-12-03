@@ -355,6 +355,14 @@ def settle_cod_cash_allocation(*, allocation):
     from apps.workers.models import WorkerEarning
 
     locked = CODCashAllocation.objects.select_for_update().get(pk=allocation.pk)
+    settlement_key = f"cod-allocation:{locked.pk}:settlement"
+    existing_journal = FinanceJournal.objects.filter(
+        idempotency_key=settlement_key,
+        status=FinanceJournal.Status.POSTED,
+    ).first()
+    if existing_journal is not None:
+        return existing_journal
+
     items = list(
         CODCashAllocationItem.objects.select_for_update()
         .select_related("earning")
@@ -376,7 +384,7 @@ def settle_cod_cash_allocation(*, allocation):
         raise InvalidJournal("COD allocation snapshots do not reconcile to the captured cash and worker payout.")
 
     journal = post_journal(
-        idempotency_key=f"cod-allocation:{locked.pk}:settlement",
+        idempotency_key=settlement_key,
         source_type="cod_cash_allocation",
         source_id=locked.pk,
         description=f"COD cash allocation settlement for payment #{locked.payment_id}",
