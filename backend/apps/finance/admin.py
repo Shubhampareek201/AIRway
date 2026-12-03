@@ -74,6 +74,9 @@ class CODCashRemittanceOffsetInline(admin.TabularInline):
     fields = ("earning", "amount", "journal", "created_at")
     readonly_fields = fields
 
+    def has_add_permission(self, request, obj=None):
+        return False
+
 
 @admin.register(CODCashRemittanceOffset)
 class CODCashRemittanceOffsetAdmin(ModelAdmin):

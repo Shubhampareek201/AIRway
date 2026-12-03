@@ -2160,10 +2160,11 @@ class WorkerEarningsView(APIView):
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         from apps.finance.services import get_worker_cod_remittance_due
         cod_remittance_due_total = get_worker_cod_remittance_due(worker_id=profile.pk)
-        # COD cash retained by the worker is already-earned and already-paid;
-        # it remains visible in lifetime totals but never becomes withdrawable.
-        totals["earned"] = (totals["earned"] or Decimal("0.00")) + cod_retained_total
-        totals["paid"] = (totals["paid"] or Decimal("0.00")) + cod_retained_total
+        # COD cash retained and future earnings offset against older COD dues are
+        # already-settled value. Keep both in lifetime totals, never withdrawable.
+        settled_cod_value = cod_retained_total + cod_remittance_adjusted_total
+        totals["earned"] = (totals["earned"] or Decimal("0.00")) + settled_cod_value
+        totals["paid"] = (totals["paid"] or Decimal("0.00")) + settled_cod_value
 
         limit = 50
         earnings = list(

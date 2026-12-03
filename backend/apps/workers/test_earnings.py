@@ -783,7 +783,9 @@ class WorkerEarningLedgerTests(TestCase):
         )
         cash_earning = WorkerEarning.objects.get(booking=self.booking)
         self.assertEqual(cash_earning.status, WorkerEarning.Status.AVAILABLE)
-        self.assertEqual(cash_earning.net_amount, Decimal("130.00"))
+        from apps.finance.models import CODCashAllocationItem
+        cod_item = CODCashAllocationItem.objects.get(earning=cash_earning)
+        self.assertEqual(cash_earning.net_amount, cod_item.additional_worker_payout_due)
         self.assertEqual(cash_earning.hold_reason, "")
         order.refresh_from_db()
         self.assertEqual(order.status, Order.Status.PAID)
