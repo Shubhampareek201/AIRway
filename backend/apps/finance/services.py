@@ -437,6 +437,7 @@ def settle_cod_cash_allocation(*, allocation):
             earning.save(update_fields=[
                 "net_amount", "status", "hold_reason", "available_at", "updated_at",
             ])
+            apply_worker_cod_remittance_offsets(earning=earning)
         else:
             earning.status = WorkerEarning.Status.PAID
             earning.payout_reference = f"COD-CASH-{locked.pk}"[:100]
@@ -466,21 +467,29 @@ def apply_worker_cod_remittance_offsets(*, earning):
     if earning.status != WorkerEarning.Status.AVAILABLE:
         return earning
     payment = getattr(earning, "payment", None)
-    if payment is None or payment.method == "cod":
+    if payment is None:
         return earning
-
-    payable = FinanceJournal.objects.filter(
-        idempotency_key=f"worker-earning:{earning.pk}:payable",
-        status=FinanceJournal.Status.POSTED,
-    ).first()
-    if payable is None:
-        return earning
-    original_payable = sum(
-        (row for row in FinanceJournalEntry.objects.filter(
-            journal=payable, account__code="2000"
-        ).values_list("credit", flat=True)),
-        Decimal("0.00"),
-    )
+    if payment.method == "cod":
+        from .models import CODCashAllocationItem
+        original_payable = sum(
+            CODCashAllocationItem.objects.filter(
+                earning=earning, additional_worker_payout_due__gt=0,
+            ).values_list("additional_worker_payout_due", flat=True),
+            Decimal("0.00"),
+        )
+    else:
+        payable = FinanceJournal.objects.filter(
+            idempotency_key=f"worker-earning:{earning.pk}:payable",
+            status=FinanceJournal.Status.POSTED,
+        ).first()
+        if payable is None:
+            return earning
+        original_payable = sum(
+            FinanceJournalEntry.objects.filter(
+                journal=payable, account__code="2000"
+            ).values_list("credit", flat=True),
+            Decimal("0.00"),
+        )
     if original_payable <= 0:
         return earning
 

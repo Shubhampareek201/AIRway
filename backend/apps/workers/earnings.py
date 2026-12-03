@@ -43,6 +43,17 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
     )
     refunds_exist = refunds.exists()
 
+    # Once a COD allocation has finalized an earning, its reduced net amount
+    # is authoritative. A webhook replay must not restore the pre-COD payout.
+    if existing is not None and payment is not None and payment.method == Payment.Method.COD:
+        from apps.finance.models import CODCashAllocationItem
+        if CODCashAllocationItem.objects.filter(earning=existing).exists():
+            if refunds_exist:
+                existing.status = WorkerEarning.Status.ON_HOLD
+                existing.hold_reason = "A refund is pending or has been processed; finance reconciliation is required."
+                existing.save(update_fields=["status", "hold_reason", "updated_at"])
+            return existing
+
     payout_snapshot = booking.worker_payout_snapshot or {}
     fixed_model = payout_snapshot.get("pricing_model") in (
         "fixed_service_payout_v1",

@@ -2161,11 +2161,10 @@ class WorkerEarningsView(APIView):
         cod_remittance_due_total = max(
             cod_remittance_due_total - cod_remittance_adjusted_total, Decimal("0.00")
         )
-        # COD cash retained and future earnings offset against old COD dues are
-        # already settled value. Show them in lifetime totals, never as withdrawable.
-        settled_cod_value = cod_retained_total + cod_remittance_adjusted_total
-        totals["earned"] = (totals["earned"] or Decimal("0.00")) + settled_cod_value
-        totals["paid"] = (totals["paid"] or Decimal("0.00")) + settled_cod_value
+        # COD cash retained by the worker is already-earned and already-paid;
+        # it remains visible in lifetime totals but never becomes withdrawable.
+        totals["earned"] = (totals["earned"] or Decimal("0.00")) + cod_retained_total
+        totals["paid"] = (totals["paid"] or Decimal("0.00")) + cod_retained_total
 
         limit = 50
         earnings = list(
