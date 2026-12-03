@@ -416,6 +416,10 @@ def settle_cod_cash_allocation(*, allocation):
         },
     )
 
+    if locked.airway_remittance_due == 0:
+        locked.status = CODCashAllocation.Status.RECONCILED
+        locked.save(update_fields=["status", "updated_at"])
+
     for item in items:
         earning = WorkerEarning.objects.select_for_update().get(pk=item.earning_id)
         if earning.payment_id != locked.payment_id or earning.worker_id != locked.worker_id:
