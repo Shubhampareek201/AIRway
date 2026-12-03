@@ -777,6 +777,31 @@ class StagedOrderPaymentServiceTests(TestCase):
         )
         self.assertEqual(first.reference, "UTR-COD-REMIT-001")
         self.assertEqual(get_worker_cod_remittance_due(worker_id=self.worker.pk), Decimal("30.00"))
+
+        from rest_framework.test import APIClient
+        client = APIClient()
+        client.force_authenticate(user=self.worker.user)
+        earnings_response = client.get("/api/v1/workers/earnings/")
+        self.assertEqual(earnings_response.status_code, 200)
+        self.assertEqual(earnings_response.data["summary"]["cod_remittance_due"], "30.00")
+        self.assertEqual(earnings_response.data["summary"]["cod_cash_remitted"], "20.00")
+
+        from django.core.exceptions import ValidationError
+        first.note = "Tampered note"
+        with self.assertRaises(ValidationError):
+            first.save()
+        with self.assertRaises(ValidationError):
+            CODCashRemittance.objects.filter(pk=first.pk).update(note="Tampered")
+        with self.assertRaises(ValidationError):
+            first.delete()
+
+        non_staff = User.objects.create_user(phone="+919876543298", password="password123")
+        with self.assertRaises(InvalidJournal):
+            record_cod_cash_remittance(
+                allocation=allocation, amount="1.00", reference="UTR-NON-STAFF",
+                recorded_by=non_staff,
+            )
+
         allocation.refresh_from_db()
         self.assertEqual(allocation.status, CODCashAllocation.Status.PARTIALLY_REMITTED)
 
