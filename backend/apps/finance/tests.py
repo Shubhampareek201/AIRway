@@ -104,7 +104,7 @@ class FinanceLedgerTests(TestCase):
 
         earning = SimpleNamespace(
             pk=9012, booking_id=93, worker_id=94, payment_id=9012,
-            payment=SimpleNamespace(method="cod"), gross_amount=Decimal("200.00"),
+            payment=SimpleNamespace(pk=9012, method="cod"), gross_amount=Decimal("200.00"),
             net_amount=Decimal("150.00"), available_at=None, updated_at=None,
             paid_at=None,
         )

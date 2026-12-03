@@ -244,9 +244,10 @@ def record_cod_cash_allocation(*, payment, worker, earnings):
     """
     from apps.bookings.models import BookingAssignment
     from apps.payments.models import Payment
-    from apps.workers.models import WorkerEarning
+    from apps.workers.models import WorkerEarning, WorkerProfile
 
     locked_payment = Payment.objects.select_for_update().get(pk=payment.pk)
+    worker = WorkerProfile.objects.select_for_update().get(pk=worker.pk)
     if (
         locked_payment.status != Payment.Status.PAID
         or locked_payment.method != Payment.Method.COD
@@ -352,8 +353,10 @@ def settle_cod_cash_allocation(*, allocation):
     retained at the customer's premises.
     """
     from .models import CODCashAllocation, CODCashAllocationItem
-    from apps.workers.models import WorkerEarning
+    from apps.workers.models import WorkerEarning, WorkerProfile
 
+    worker_id = CODCashAllocation.objects.filter(pk=allocation.pk).values_list("worker_id", flat=True).get()
+    WorkerProfile.objects.select_for_update().get(pk=worker_id)
     locked = CODCashAllocation.objects.select_for_update().get(pk=allocation.pk)
     settlement_key = f"cod-allocation:{locked.pk}:settlement"
     existing_journal = FinanceJournal.objects.filter(
@@ -444,6 +447,130 @@ def settle_cod_cash_allocation(*, allocation):
             ])
     return journal
 
+
+
+@transaction.atomic
+def apply_worker_cod_remittance_offsets(*, earning):
+    """Use a future eligible customer-funded earning to clear older COD cash due.
+
+    The original earning payable journal is the immutable gross liability.
+    This service posts a separate Dr worker-payable / Cr worker-cash-receivable
+    journal and reduces only the earning's remaining withdrawable amount.
+    Caller must hold the worker row lock before invoking this function.
+    """
+    from .models import CODCashAllocation, CODCashRemittanceOffset
+
+    if earning.status != WorkerEarning.Status.AVAILABLE:
+        return earning
+    payment = getattr(earning, "payment", None)
+    if payment is None or payment.method == "cod":
+        return earning
+
+    payable = FinanceJournal.objects.filter(
+        idempotency_key=f"worker-earning:{earning.pk}:payable",
+        status=FinanceJournal.Status.POSTED,
+    ).first()
+    if payable is None:
+        return earning
+    original_payable = sum(
+        (row for row in FinanceJournalEntry.objects.filter(
+            journal=payable, account__code="2000"
+        ).values_list("credit", flat=True)),
+        Decimal("0.00"),
+    )
+    if original_payable <= 0:
+        return earning
+
+    existing_offsets = list(
+        CODCashRemittanceOffset.objects.select_for_update()
+        .filter(earning=earning)
+        .order_by("allocation__cash_received_at", "allocation_id")
+    )
+    already_offset = sum((row.amount for row in existing_offsets), Decimal("0.00"))
+    if already_offset > original_payable:
+        raise InvalidJournal("Recorded COD offsets exceed the original worker earning payable.")
+    remaining_payable = original_payable - already_offset
+
+    allocations = list(
+        CODCashAllocation.objects.select_for_update()
+        .filter(
+            worker_id=earning.worker_id,
+            airway_remittance_due__gt=0,
+            cash_received_at__lte=earning.available_at or timezone.now(),
+        )
+        .exclude(status=CODCashAllocation.Status.RECONCILED)
+        .order_by("cash_received_at", "pk")
+    )
+    last_allocation_id = None
+    for allocation in allocations:
+        if remaining_payable <= 0:
+            break
+        allocation_offsets = sum(
+            CODCashRemittanceOffset.objects.filter(allocation=allocation)
+            .values_list("amount", flat=True),
+            Decimal("0.00"),
+        )
+        outstanding = allocation.airway_remittance_due - allocation_offsets
+        if outstanding <= 0:
+            if allocation.status != CODCashAllocation.Status.RECONCILED:
+                allocation.status = CODCashAllocation.Status.RECONCILED
+                allocation.save(update_fields=["status", "updated_at"])
+            continue
+
+        amount = min(remaining_payable, outstanding).quantize(Decimal("0.01"))
+        if amount <= 0:
+            continue
+        key = f"cod-remittance-offset:{allocation.pk}:earning:{earning.pk}"
+        journal = post_journal(
+            idempotency_key=key,
+            source_type="cod_remittance_offset",
+            source_id=f"{allocation.pk}:{earning.pk}",
+            description=f"Offset worker COD remittance due from earning #{earning.pk}",
+            lines=[
+                {"account_code": "2000", "debit": amount, "credit": 0,
+                 "memo": "Offset future worker earning against prior COD cash due"},
+                {"account_code": "1020", "debit": 0, "credit": amount,
+                 "memo": "Clear worker-held COD cash receivable"},
+            ],
+            effective_at=earning.available_at or timezone.now(),
+            metadata={
+                "allocation_id": allocation.pk,
+                "earning_id": earning.pk,
+                "worker_id": earning.worker_id,
+                "amount": str(amount),
+                "currency": "INR",
+            },
+        )
+        CODCashRemittanceOffset.objects.create(
+            allocation=allocation,
+            earning=earning,
+            amount=amount,
+            journal=journal,
+        )
+        remaining_payable -= amount
+        last_allocation_id = allocation.pk
+
+        if allocation_offsets + amount >= allocation.airway_remittance_due:
+            allocation.status = CODCashAllocation.Status.RECONCILED
+            allocation.save(update_fields=["status", "updated_at"])
+        else:
+            allocation.status = CODCashAllocation.Status.PARTIALLY_REMITTED
+            allocation.save(update_fields=["status", "updated_at"])
+
+    final_payable = original_payable - already_offset - (original_payable - already_offset - remaining_payable)
+    if final_payable < 0:
+        raise InvalidJournal("COD remittance offsets cannot make a worker earning negative.")
+    earning.net_amount = final_payable
+    if final_payable == 0:
+        earning.status = WorkerEarning.Status.PAID
+        earning.payout_reference = f"COD-OFFSET-{last_allocation_id or 'SETTLED'}"[:100]
+        earning.paid_at = earning.available_at or timezone.now()
+        earning.save(update_fields=[
+            "net_amount", "status", "payout_reference", "paid_at", "updated_at",
+        ])
+    else:
+        earning.save(update_fields=["net_amount", "updated_at"])
+    return earning
 
 def record_payment_capture(payment, *, source="payment"):
     """Record captured customer funds as a liability, not as AIRway revenue."""
@@ -585,6 +712,8 @@ def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
         raise InvalidJournal("A bank/UPI payout reference is required.")
     payment = getattr(earning, "payment", None)
     if payment is not None and payment.method == "cod":
+        if not getattr(payment, "pk", None):
+            return None
         # Only the unpaid remainder of a finalized COD allocation can be paid
         # through a later worker withdrawal. The cash-retained portion has
         # already been settled against the worker payable in the allocation journal.

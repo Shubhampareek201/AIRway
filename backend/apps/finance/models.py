@@ -203,3 +203,50 @@ class CODCashAllocationItem(TimeStampedModel):
 
     def __str__(self):
         return f"COD allocation #{self.allocation_id} · earning #{self.earning_id}"
+
+
+class CODCashRemittanceOffset(TimeStampedModel):
+    """Immutable offset of a worker's future earning against an older COD cash receivable."""
+
+    allocation = models.ForeignKey(
+        CODCashAllocation,
+        on_delete=models.PROTECT,
+        related_name="remittance_offsets",
+    )
+    earning = models.ForeignKey(
+        "workers.WorkerEarning",
+        on_delete=models.PROTECT,
+        related_name="cod_remittance_offsets",
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    journal = models.OneToOneField(
+        FinanceJournal,
+        on_delete=models.PROTECT,
+        related_name="cod_cash_remittance_offset",
+    )
+
+    objects = ImmutableLedgerQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["allocation", "earning"],
+                name="unique_cod_remittance_offset_pair",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="cod_remittance_offset_positive",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("COD remittance offsets are immutable; create a reversal or adjustment.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("COD remittance offsets cannot be deleted.")
+
+    def __str__(self):
+        return f"COD offset #{self.pk} · allocation #{self.allocation_id} · earning #{self.earning_id} · ₹{self.amount}"

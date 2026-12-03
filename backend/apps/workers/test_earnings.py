@@ -780,8 +780,9 @@ class WorkerEarningLedgerTests(TestCase):
              ("2030", Decimal("0.00"), Decimal("70.00"))],
         )
         cash_earning = WorkerEarning.objects.get(booking=self.booking)
-        self.assertEqual(cash_earning.status, WorkerEarning.Status.ON_HOLD)
-        self.assertIn("cash was collected", cash_earning.hold_reason.lower())
+        self.assertEqual(cash_earning.status, WorkerEarning.Status.AVAILABLE)
+        self.assertEqual(cash_earning.net_amount, Decimal("130.00"))
+        self.assertEqual(cash_earning.hold_reason, "")
         order.refresh_from_db()
         self.assertEqual(order.status, Order.Status.PAID)
 

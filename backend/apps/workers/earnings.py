@@ -579,7 +579,7 @@ def sync_worker_earning(booking_id, payment_id):
     ).first()
     if assignment is None:
         return None
-    worker = assignment.worker
+    worker = WorkerProfile.objects.select_for_update().get(pk=assignment.worker_id)
 
     base_payment, order_item = _get_paid_base_payment(booking)
     if base_payment is None:
@@ -603,8 +603,9 @@ def sync_worker_earning(booking_id, payment_id):
             extra_work=target_extra_work,
         )
         if earning.status == WorkerEarning.Status.AVAILABLE:
-            from apps.finance.services import record_worker_earning_payable
+            from apps.finance.services import record_worker_earning_payable, apply_worker_cod_remittance_offsets
             record_worker_earning_payable(earning)
+            apply_worker_cod_remittance_offsets(earning=earning)
         return earning
 
     if payment.pk != base_payment.pk:
@@ -634,8 +635,9 @@ def sync_worker_earning(booking_id, payment_id):
         extra_work=None,
     )
     if service_earning.status == WorkerEarning.Status.AVAILABLE:
-        from apps.finance.services import record_worker_earning_payable
+        from apps.finance.services import record_worker_earning_payable, apply_worker_cod_remittance_offsets
         record_worker_earning_payable(service_earning)
+        apply_worker_cod_remittance_offsets(earning=service_earning)
 
     paid_extra_work = BookingExtraWork.objects.filter(
         booking=booking,
@@ -656,8 +658,9 @@ def sync_worker_earning(booking_id, payment_id):
             extra_work=proposal,
         )
         if extra_earning.status == WorkerEarning.Status.AVAILABLE:
-            from apps.finance.services import record_worker_earning_payable
+            from apps.finance.services import record_worker_earning_payable, apply_worker_cod_remittance_offsets
             record_worker_earning_payable(extra_earning)
+            apply_worker_cod_remittance_offsets(earning=extra_earning)
 
     return service_earning
 

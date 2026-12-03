@@ -504,6 +504,118 @@ class StagedOrderPaymentServiceTests(TestCase):
                 stage=Payment.Stage.BALANCE,
             )
 
+    def test_future_online_earning_offsets_prior_cod_cash_due_before_withdrawable_balance(self):
+        from apps.bookings.models import BookingAssignment
+        from apps.finance.models import CODCashAllocation, CODCashRemittanceOffset, FinanceJournal
+        from apps.finance.services import (
+            apply_worker_cod_remittance_offsets,
+            record_cod_cash_allocation,
+            record_payment_capture,
+            record_worker_earning_payable,
+            settle_cod_cash_allocation,
+        )
+        from apps.workers.models import WorkerEarning
+
+        now = timezone.now()
+        self.booking.status = Booking.Status.COMPLETED
+        self.booking.completed_at = now
+        self.booking.save(update_fields=["status", "completed_at", "updated_at"])
+        BookingAssignment.objects.create(booking=self.booking, worker=self.worker, accepted_at=now)
+        cod_payment = Payment.objects.create(
+            order=self.order,
+            customer=self.customer,
+            stage=Payment.Stage.BALANCE,
+            amount=Decimal("300.00"),
+            method=Payment.Method.COD,
+            status=Payment.Status.PAID,
+            paid_at=now,
+        )
+        cod_earning = WorkerEarning.objects.create(
+            worker=self.worker,
+            booking=self.booking,
+            payment=cod_payment,
+            gross_amount=Decimal("1000.00"),
+            net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.ON_HOLD,
+            hold_reason="Awaiting COD allocation",
+        )
+        record_payment_capture(cod_payment, source="worker_cash_collection")
+        allocation = record_cod_cash_allocation(
+            payment=cod_payment, worker=self.worker, earnings=[cod_earning],
+        )
+        settle_cod_cash_allocation(allocation=allocation)
+        allocation.refresh_from_db()
+        self.assertEqual(allocation.airway_remittance_due, Decimal("100.00"))
+        self.assertEqual(allocation.status, CODCashAllocation.Status.PENDING)
+
+        future_booking = Booking.objects.create(
+            customer=self.customer,
+            address=self.address,
+            service=self.service,
+            variant=self.variant,
+            scheduled_at=self.booking.scheduled_at + timedelta(days=2),
+            status=Booking.Status.COMPLETED,
+            completed_at=now + timedelta(days=2),
+            pricing_snapshot={"total": "1000.00"},
+            worker_payout_snapshot={
+                "pricing_model": "fixed_service_payout_v1",
+                "total": "500.00",
+                "configured": True,
+                "currency": "INR",
+            },
+        )
+        online_payment = Payment.objects.create(
+            booking=future_booking,
+            customer=self.customer,
+            stage=Payment.Stage.LEGACY,
+            amount=Decimal("500.00"),
+            method=Payment.Method.RAZORPAY,
+            status=Payment.Status.PAID,
+            paid_at=now + timedelta(days=2),
+        )
+        future_earning = WorkerEarning.objects.create(
+            worker=self.worker,
+            booking=future_booking,
+            payment=online_payment,
+            gross_amount=Decimal("1000.00"),
+            net_amount=Decimal("500.00"),
+            status=WorkerEarning.Status.AVAILABLE,
+            available_at=now + timedelta(days=2),
+        )
+        record_payment_capture(online_payment, source="test")
+        record_worker_earning_payable(future_earning)
+        apply_worker_cod_remittance_offsets(earning=future_earning)
+
+        future_earning.refresh_from_db()
+        allocation.refresh_from_db()
+        self.assertEqual(future_earning.net_amount, Decimal("400.00"))
+        self.assertEqual(future_earning.status, WorkerEarning.Status.AVAILABLE)
+        self.assertEqual(allocation.status, CODCashAllocation.Status.RECONCILED)
+        self.assertEqual(
+            CODCashRemittanceOffset.objects.filter(allocation=allocation, earning=future_earning).count(),
+            1,
+        )
+        offset = CODCashRemittanceOffset.objects.get(allocation=allocation, earning=future_earning)
+        self.assertEqual(offset.amount, Decimal("100.00"))
+        self.assertEqual(
+            list(offset.journal.entries.select_related("account").order_by("line_number").values_list(
+                "account__code", "debit", "credit"
+            )),
+            [("2000", Decimal("100.00"), Decimal("0.00")),
+             ("1020", Decimal("0.00"), Decimal("100.00"))],
+        )
+        apply_worker_cod_remittance_offsets(earning=future_earning)
+        self.assertEqual(
+            CODCashRemittanceOffset.objects.filter(allocation=allocation, earning=future_earning).count(),
+            1,
+        )
+        self.assertEqual(
+            FinanceJournal.objects.filter(
+                idempotency_key=f"cod-remittance-offset:{allocation.pk}:earning:{future_earning.pk}"
+            ).count(),
+            1,
+        )
+
 
 class GatewayFeeSnapshotTests(TestCase):
     def test_records_confirmed_gateway_fee_and_fee_gst_in_rupees(self):

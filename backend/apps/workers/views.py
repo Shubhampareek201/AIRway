@@ -2138,7 +2138,7 @@ class WorkerEarningsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from apps.finance.models import CODCashAllocationItem
+        from apps.finance.models import CODCashAllocation, CODCashAllocationItem, CODCashRemittanceOffset
 
         totals = WorkerEarning.objects.filter(worker=profile).aggregate(
             earned=Sum("net_amount", filter=Q(net_amount__isnull=False)),
@@ -2151,6 +2151,16 @@ class WorkerEarningsView(APIView):
         cod_retained_total = CODCashAllocationItem.objects.filter(
             earning__worker=profile,
         ).aggregate(total=Sum("worker_cash_retained"))["total"] or Decimal("0.00")
+        cod_remittance_due_total = CODCashAllocation.objects.filter(
+            worker=profile,
+            airway_remittance_due__gt=0,
+        ).aggregate(total=Sum("airway_remittance_due"))["total"] or Decimal("0.00")
+        cod_remittance_adjusted_total = CODCashRemittanceOffset.objects.filter(
+            allocation__worker=profile,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        cod_remittance_due_total = max(
+            cod_remittance_due_total - cod_remittance_adjusted_total, Decimal("0.00")
+        )
         # COD cash retained by the worker is already-earned and already-paid;
         # it remains visible in lifetime totals but never becomes withdrawable.
         totals["earned"] = (totals["earned"] or Decimal("0.00")) + cod_retained_total
@@ -2161,13 +2171,26 @@ class WorkerEarningsView(APIView):
             WorkerEarning.objects.filter(worker=profile).select_related(
                 "booking__service", "booking__rework_source", "payment",
                 "extra_work", "settlement_batch", "withdrawal_request",
-            ).prefetch_related("cod_allocations__allocation").order_by("-created_at", "-pk")[offset:offset + limit + 1]
+            ).prefetch_related(
+                "cod_allocations__allocation__remittance_offsets",
+                "cod_remittance_offsets",
+            ).order_by("-created_at", "-pk")[offset:offset + limit + 1]
         )
         has_more = len(earnings) > limit
         earnings = earnings[:limit]
         results = []
         for earning in earnings:
             cod_item = next(iter(earning.cod_allocations.all()), None)
+            earning_cod_offsets = list(earning.cod_remittance_offsets.all())
+            earning_cod_offset_total = sum(
+                (row.amount for row in earning_cod_offsets), Decimal("0.00")
+            )
+            allocation_cod_offset_total = (
+                sum(
+                    (row.amount for row in cod_item.allocation.remittance_offsets.all()),
+                    Decimal("0.00"),
+                ) if cod_item else Decimal("0.00")
+            )
             results.append({
                 "id": earning.pk,
                 "earning_reference": f"worker-earning:{earning.pk}",
@@ -2217,7 +2240,13 @@ class WorkerEarningsView(APIView):
                 "cod_cash_retained_amount": str(cod_item.worker_cash_retained) if cod_item else "0.00",
                 "cod_original_worker_payout": str(cod_item.worker_payout) if cod_item else None,
                 "cod_additional_payout_due": str(cod_item.additional_worker_payout_due) if cod_item else None,
-                "cod_remittance_due": str(cod_item.allocation.airway_remittance_due) if cod_item else None,
+                "cod_remittance_due": (
+                    str(max(
+                        cod_item.allocation.airway_remittance_due - allocation_cod_offset_total,
+                        Decimal("0.00"),
+                    )) if cod_item else None
+                ),
+                "cod_remittance_offset_amount": str(earning_cod_offset_total),
                 "status": earning.status,
                 "hold_reason": earning.hold_reason if earning.status == WorkerEarning.Status.ON_HOLD else "",
                 "payout_reference": earning.payout_reference,
@@ -2255,6 +2284,8 @@ class WorkerEarningsView(APIView):
                 "pending": format(totals["pending"] or Decimal("0.00"), ".2f"),
                 "on_hold_gross": format(totals["on_hold_gross"] or Decimal("0.00"), ".2f"),
                 "paid": format(totals["paid"] or Decimal("0.00"), ".2f"),
+                "cod_remittance_due": format(cod_remittance_due_total, ".2f"),
+                "cod_remittance_adjusted": format(cod_remittance_adjusted_total, ".2f"),
             },
             "withdrawal": {
                 "minimum_amount": "500.00",
