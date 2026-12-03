@@ -342,6 +342,97 @@ def record_cod_cash_allocation(*, payment, worker, earnings):
     return allocation
 
 
+@transaction.atomic
+def settle_cod_cash_allocation(*, allocation):
+    """Recognize a worker-collected COD payment and offset retained cash against payout.
+
+    The immutable allocation items preserve the original fixed payout snapshots.
+    WorkerEarning.net_amount becomes only the remaining AIRway-payable portion,
+    so the existing withdrawal flow cannot pay the worker twice for cash already
+    retained at the customer's premises.
+    """
+    from .models import CODCashAllocation, CODCashAllocationItem
+    from apps.workers.models import WorkerEarning
+
+    locked = CODCashAllocation.objects.select_for_update().get(pk=allocation.pk)
+    items = list(
+        CODCashAllocationItem.objects.select_for_update()
+        .select_related("earning")
+        .filter(allocation=locked)
+        .order_by("earning_id")
+    )
+    if not items:
+        raise InvalidJournal("COD allocation has no earning snapshots.")
+
+    total_payout = sum((row.worker_payout for row in items), Decimal("0.00"))
+    total_retained = sum((row.worker_cash_retained for row in items), Decimal("0.00"))
+    total_due = sum((row.additional_worker_payout_due for row in items), Decimal("0.00"))
+    if (
+        total_retained != locked.worker_cash_retained
+        or total_due != locked.additional_worker_payout_due
+        or total_payout != total_retained + total_due
+        or locked.cash_collected != locked.worker_cash_retained + locked.airway_remittance_due
+    ):
+        raise InvalidJournal("COD allocation snapshots do not reconcile to the captured cash and worker payout.")
+
+    journal = post_journal(
+        idempotency_key=f"cod-allocation:{locked.pk}:settlement",
+        source_type="cod_cash_allocation",
+        source_id=locked.pk,
+        description=f"COD cash allocation settlement for payment #{locked.payment_id}",
+        lines=[
+            {"account_code": "2030", "debit": locked.cash_collected, "credit": 0,
+             "memo": "Recognize completed COD service funds"},
+            {"account_code": "5030", "debit": total_payout, "credit": 0,
+             "memo": "Worker payout expense for completed COD services"},
+            {"account_code": "2000", "debit": total_retained, "credit": 0,
+             "memo": "Offset worker payout already retained as customer cash"},
+            {"account_code": "4000", "debit": 0, "credit": locked.cash_collected,
+             "memo": "Completed COD service revenue"},
+            {"account_code": "2000", "debit": 0, "credit": total_payout,
+             "memo": "Worker payout liability before COD cash offset"},
+            {"account_code": "1020", "debit": 0, "credit": total_retained,
+             "memo": "Reduce worker cash receivable by retained worker payout"},
+        ],
+        effective_at=locked.cash_received_at,
+        metadata={
+            "allocation_id": locked.pk,
+            "payment_id": locked.payment_id,
+            "worker_id": locked.worker_id,
+            "cash_collected": str(locked.cash_collected),
+            "worker_cash_retained": str(total_retained),
+            "airway_remittance_due": str(locked.airway_remittance_due),
+            "worker_payout": str(total_payout),
+            "additional_worker_payout_due": str(total_due),
+            "currency": "INR",
+        },
+    )
+
+    for item in items:
+        earning = WorkerEarning.objects.select_for_update().get(pk=item.earning_id)
+        if earning.payment_id != locked.payment_id or earning.worker_id != locked.worker_id:
+            raise InvalidJournal("COD earning no longer matches its immutable allocation.")
+        if earning.withdrawal_request_id or earning.settlement_batch_id:
+            raise InvalidJournal("COD earnings already reserved in another payout flow cannot be allocated.")
+        earning.net_amount = item.additional_worker_payout_due
+        earning.hold_reason = ""
+        if item.additional_worker_payout_due > 0:
+            earning.status = WorkerEarning.Status.AVAILABLE
+            earning.available_at = locked.cash_received_at
+            earning.save(update_fields=[
+                "net_amount", "status", "hold_reason", "available_at", "updated_at",
+            ])
+        else:
+            earning.status = WorkerEarning.Status.PAID
+            earning.payout_reference = f"COD-CASH-{locked.pk}"[:100]
+            earning.paid_at = locked.cash_received_at
+            earning.save(update_fields=[
+                "net_amount", "status", "hold_reason", "payout_reference",
+                "paid_at", "updated_at",
+            ])
+    return journal
+
+
 def record_payment_capture(payment, *, source="payment"):
     """Record captured customer funds as a liability, not as AIRway revenue."""
     gateway_amount = _money(payment.amount)
