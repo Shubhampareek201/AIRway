@@ -571,6 +571,21 @@ def apply_worker_cod_remittance_offsets(*, earning):
         earning.save(update_fields=["net_amount", "updated_at"])
     return earning
 
+
+def get_worker_cod_remittance_due(*, worker_id):
+    """Return the worker's outstanding COD cash receivable after earning offsets."""
+    from .models import CODCashAllocation, CODCashRemittanceOffset
+
+    due = CODCashAllocation.objects.filter(
+        worker_id=worker_id,
+        airway_remittance_due__gt=0,
+    ).aggregate(total=models.Sum("airway_remittance_due"))["total"] or Decimal("0.00")
+    offsets = CODCashRemittanceOffset.objects.filter(
+        allocation__worker_id=worker_id,
+    ).aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    return max(due - offsets, Decimal("0.00"))
+
+
 def record_payment_capture(payment, *, source="payment"):
     """Record captured customer funds as a liability, not as AIRway revenue."""
     gateway_amount = _money(payment.amount)

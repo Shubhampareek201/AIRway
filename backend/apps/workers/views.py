@@ -2158,9 +2158,8 @@ class WorkerEarningsView(APIView):
         cod_remittance_adjusted_total = CODCashRemittanceOffset.objects.filter(
             allocation__worker=profile,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        cod_remittance_due_total = max(
-            cod_remittance_due_total - cod_remittance_adjusted_total, Decimal("0.00")
-        )
+        from apps.finance.services import get_worker_cod_remittance_due
+        cod_remittance_due_total = get_worker_cod_remittance_due(worker_id=profile.pk)
         # COD cash retained by the worker is already-earned and already-paid;
         # it remains visible in lifetime totals but never becomes withdrawable.
         totals["earned"] = (totals["earned"] or Decimal("0.00")) + cod_retained_total
@@ -2289,10 +2288,15 @@ class WorkerEarningsView(APIView):
             },
             "withdrawal": {
                 "minimum_amount": "500.00",
-                "locked": profile.withdrawal_locked or pending_withdrawal_total > 0,
+                "locked": (
+                    profile.withdrawal_locked
+                    or pending_withdrawal_total > 0
+                    or cod_remittance_due_total > 0
+                ),
                 "can_request": (
                     not profile.withdrawal_locked
                     and pending_withdrawal_total <= 0
+                    and cod_remittance_due_total <= 0
                     and available >= Decimal("500.00")
                 ),
                 "latest_request": latest_data,

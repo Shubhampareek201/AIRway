@@ -388,6 +388,13 @@ def create_worker_withdrawal_request(worker_id):
     ).exists():
         raise ValidationError("A withdrawal request is already awaiting admin payment.")
 
+    from apps.finance.services import get_worker_cod_remittance_due
+    cod_due = get_worker_cod_remittance_due(worker_id=worker.pk)
+    if cod_due > 0:
+        raise ValidationError(
+            f"Your COD cash due of ₹{cod_due:.2f} must be cleared from future earnings before withdrawal."
+        )
+
     earnings = list(
         WorkerEarning.objects.select_for_update()
         .filter(
