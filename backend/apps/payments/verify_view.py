@@ -676,10 +676,7 @@ def _process_verified_payment(
                 # Keep these earnings held until the allocation is available to
                 # Finance; never treat the COD cash as money already in AIRway's bank.
                 if payment.stage == Payment.Stage.BALANCE and payment.method == Payment.Method.COD:
-                    from apps.finance.services import (
-                        InvalidJournal,
-                        record_cod_cash_allocation,
-                    )
+                    from apps.finance.services import record_cod_cash_allocation
                     from apps.workers.models import WorkerEarning
 
                     cod_earnings = list(
