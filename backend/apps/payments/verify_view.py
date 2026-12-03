@@ -676,7 +676,10 @@ def _process_verified_payment(
                 # Keep these earnings held until the allocation is available to
                 # Finance; never treat the COD cash as money already in AIRway's bank.
                 if payment.stage == Payment.Stage.BALANCE and payment.method == Payment.Method.COD:
-                    from apps.finance.services import record_cod_cash_allocation
+                    from apps.finance.services import (
+                        record_cod_cash_allocation,
+                        settle_cod_cash_allocation,
+                    )
                     from apps.workers.models import WorkerEarning
 
                     cod_earnings = list(
@@ -694,11 +697,12 @@ def _process_verified_payment(
                         and all(row.net_amount is not None and row.net_amount > 0 for row in cod_earnings)
                     ):
                         collecting_worker = cod_earnings[0].worker
-                        record_cod_cash_allocation(
+                        allocation = record_cod_cash_allocation(
                             payment=payment,
                             worker=collecting_worker,
                             earnings=cod_earnings,
                         )
+                        settle_cod_cash_allocation(allocation=allocation)
                     else:
                         logger.error(
                             "COD payment %s was captured but could not be allocated to complete, "
