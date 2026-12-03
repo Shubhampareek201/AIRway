@@ -616,6 +616,104 @@ class StagedOrderPaymentServiceTests(TestCase):
             1,
         )
 
+    def test_future_cod_worker_payout_also_clears_older_cod_due_without_becoming_withdrawable(self):
+        from apps.bookings.models import BookingAssignment
+        from apps.finance.models import CODCashAllocation, CODCashRemittanceOffset
+        from apps.finance.services import (
+            record_cod_cash_allocation,
+            record_payment_capture,
+            settle_cod_cash_allocation,
+        )
+        from apps.workers.earnings import sync_worker_earning
+        from apps.workers.models import WorkerEarning
+
+        now = timezone.now()
+        self.booking.status = Booking.Status.COMPLETED
+        self.booking.completed_at = now
+        self.booking.save(update_fields=["status", "completed_at", "updated_at"])
+        BookingAssignment.objects.create(booking=self.booking, worker=self.worker, accepted_at=now)
+        first_payment = Payment.objects.create(
+            order=self.order, customer=self.customer,
+            stage=Payment.Stage.BALANCE, amount=Decimal("300.00"),
+            method=Payment.Method.COD, status=Payment.Status.PAID, paid_at=now,
+        )
+        first_earning = WorkerEarning.objects.create(
+            worker=self.worker, booking=self.booking, payment=first_payment,
+            gross_amount=Decimal("1000.00"), net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.ON_HOLD, hold_reason="Awaiting COD allocation",
+        )
+        record_payment_capture(first_payment, source="worker_cash_collection")
+        old_allocation = record_cod_cash_allocation(
+            payment=first_payment, worker=self.worker, earnings=[first_earning],
+        )
+        settle_cod_cash_allocation(allocation=old_allocation)
+        old_allocation.refresh_from_db()
+        self.assertEqual(old_allocation.airway_remittance_due, Decimal("100.00"))
+
+        future_booking = Booking.objects.create(
+            customer=self.customer, address=self.address, service=self.service,
+            variant=self.variant,
+            scheduled_at=self.booking.scheduled_at + timedelta(days=2),
+            status=Booking.Status.COMPLETED, completed_at=now + timedelta(days=2),
+            pricing_snapshot={"total": "1000.00"},
+            worker_payout_snapshot={
+                "pricing_model": "fixed_service_payout_v1", "total": "200.00",
+                "configured": True, "currency": "INR",
+            },
+        )
+        future_order = Order.objects.create(
+            customer=self.customer, address=self.address,
+            status=Order.Status.AWAITING_ASSIGNMENT,
+            subtotal=Decimal("1000.00"), total_amount=Decimal("1000.00"),
+        )
+        OrderItem.objects.create(
+            order=future_order, booking=future_booking, quantity=1,
+            line_subtotal=Decimal("1000.00"), line_total=Decimal("1000.00"),
+        )
+        BookingAssignment.objects.create(
+            booking=future_booking, worker=self.worker, accepted_at=now + timedelta(days=2),
+        )
+        future_payment = Payment.objects.create(
+            order=future_order, customer=self.customer,
+            stage=Payment.Stage.BALANCE, amount=Decimal("100.00"),
+            method=Payment.Method.COD, status=Payment.Status.PAID,
+            paid_at=now + timedelta(days=2),
+        )
+        future_earning = WorkerEarning.objects.create(
+            worker=self.worker, booking=future_booking, payment=future_payment,
+            gross_amount=Decimal("1000.00"), net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.ON_HOLD, hold_reason="Awaiting COD allocation",
+        )
+        record_payment_capture(future_payment, source="worker_cash_collection")
+        new_allocation = record_cod_cash_allocation(
+            payment=future_payment, worker=self.worker, earnings=[future_earning],
+        )
+        settle_cod_cash_allocation(allocation=new_allocation)
+
+        future_earning.refresh_from_db()
+        old_allocation.refresh_from_db()
+        self.assertEqual(future_earning.net_amount, Decimal("0.00"))
+        self.assertEqual(future_earning.status, WorkerEarning.Status.PAID)
+        self.assertEqual(old_allocation.status, CODCashAllocation.Status.RECONCILED)
+        self.assertEqual(
+            CODCashRemittanceOffset.objects.filter(
+                allocation=old_allocation, earning=future_earning,
+            ).values_list("amount", flat=True).get(),
+            Decimal("100.00"),
+        )
+
+        # A repeated completion/payment sync must not restore the original COD payout.
+        replay = sync_worker_earning(future_booking.pk, future_payment.pk)
+        replay.refresh_from_db()
+        self.assertEqual(replay.net_amount, Decimal("0.00"))
+        self.assertEqual(replay.status, WorkerEarning.Status.PAID)
+        self.assertEqual(
+            CODCashRemittanceOffset.objects.filter(
+                allocation=old_allocation, earning=future_earning,
+            ).count(),
+            1,
+        )
+
 
 class GatewayFeeSnapshotTests(TestCase):
     def test_records_confirmed_gateway_fee_and_fee_gst_in_rupees(self):
