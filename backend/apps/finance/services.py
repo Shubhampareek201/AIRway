@@ -270,13 +270,10 @@ def record_cod_cash_allocation(*, payment, worker, earnings):
     if len(locked_earnings) != len(earning_ids):
         raise InvalidJournal("One or more COD worker earnings could not be found.")
     if any(
-        row.payment_id != locked_payment.pk
-        or row.worker_id != worker.pk
-        or row.net_amount is None
-        or _money(row.net_amount) <= 0
+        row.payment_id != locked_payment.pk or row.worker_id != worker.pk
         for row in locked_earnings
     ):
-        raise InvalidJournal("COD earnings must belong to this payment and its assigned worker, with positive payout snapshots.")
+        raise InvalidJournal("COD earnings must belong to this payment and its assigned worker.")
 
     assigned_worker_ids = set(
         BookingAssignment.objects.filter(
@@ -286,6 +283,23 @@ def record_cod_cash_allocation(*, payment, worker, earnings):
     if assigned_worker_ids != {worker.pk}:
         raise InvalidJournal("All COD earning bookings must be assigned to the same collecting worker.")
 
+    from .models import CODCashAllocation, CODCashAllocationItem
+    existing = CODCashAllocation.objects.filter(payment=locked_payment).first()
+    if existing is not None:
+        existing_earning_ids = list(
+            existing.items.order_by("earning_id").values_list("earning_id", flat=True)
+        )
+        if (
+            existing.worker_id != worker.pk
+            or existing.cash_collected != cash
+            or existing_earning_ids != earning_ids
+        ):
+            raise IdempotencyConflict("This COD payment already has a different immutable cash allocation.")
+        return existing
+
+    if any(row.net_amount is None or _money(row.net_amount) <= 0 for row in locked_earnings):
+        raise InvalidJournal("New COD allocations require positive worker payout snapshots.")
+
     split = allocate_cod_cash_across_earnings(
         cash_collected=cash,
         earnings=[
@@ -293,33 +307,6 @@ def record_cod_cash_allocation(*, payment, worker, earnings):
             for row in locked_earnings
         ],
     )
-
-    from .models import CODCashAllocation, CODCashAllocationItem
-    existing = CODCashAllocation.objects.filter(payment=locked_payment).first()
-    if existing is not None:
-        existing_items = list(
-            existing.items.order_by("earning_id").values_list(
-                "earning_id", "worker_payout", "worker_cash_retained",
-                "additional_worker_payout_due",
-            )
-        )
-        expected_items = [
-            (
-                row["earning_id"], row["worker_payout"],
-                row["worker_cash_retained"], row["additional_worker_payout_due"],
-            )
-            for row in split["earning_allocations"]
-        ]
-        if (
-            existing.worker_id != worker.pk
-            or existing.cash_collected != split["cash_collected"]
-            or existing.worker_cash_retained != split["worker_cash_retained"]
-            or existing.airway_remittance_due != split["airway_remittance_due"]
-            or existing.additional_worker_payout_due != split["additional_worker_payout_due"]
-            or existing_items != expected_items
-        ):
-            raise IdempotencyConflict("This COD payment already has a different immutable cash allocation.")
-        return existing
 
     allocation = CODCashAllocation.objects.create(
         payment=locked_payment,
