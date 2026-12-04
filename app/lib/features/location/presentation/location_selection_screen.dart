@@ -384,14 +384,18 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    const Row(children: [
+                      Icon(Icons.place_outlined, color: AirwayColors.primary),
+                      SizedBox(width: 8),
+                      Expanded(child: Text(
                       'Confirm your location',
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
                         color: AirwayColors.text,
                       ),
-                    ),
+                    )),
+                    ]),
                     const SizedBox(height: 10),
                     if (_addressLoading)
                       const Row(
@@ -417,8 +421,7 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen> {
                           fontSize: 14,
                         ),
                       ),
-                    const SizedBox(height: 8),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 16),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
