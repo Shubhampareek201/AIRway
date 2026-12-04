@@ -12,6 +12,10 @@ from .models import (
     FinanceAccount,
     FinanceJournal,
     FinanceJournalEntry,
+    WorkerRecoveryCase,
+    WorkerRecoveryItem,
+    WorkerRecoveryOffset,
+    WorkerRecoveryRemittance,
 )
 
 
