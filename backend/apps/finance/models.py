@@ -262,7 +262,6 @@ class WorkerRecoveryCase(TimeStampedModel):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_worker_recovery_cases")
     note = models.TextField()
     total_amount = models.DecimalField(max_digits=12, decimal_places=2)
-    created_journal = models.OneToOneField(FinanceJournal, on_delete=models.PROTECT, related_name="worker_recovery_case")
     objects = ImmutableLedgerQuerySet.as_manager()
     class Meta:
         ordering = ["-created_at", "-pk"]
