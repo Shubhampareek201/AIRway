@@ -2,6 +2,7 @@ import hmac
 import hashlib
 import json
 import logging
+from datetime import timedelta
 from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
@@ -13,7 +14,7 @@ from django.shortcuts import get_object_or_404
 
 from apps.bookings.models import Booking, BookingStatusHistory, Order
 from apps.notifications.models import Notification
-from .models import Payment
+from .models import Payment, PaymentWebhookEvent
 
 logger = logging.getLogger(__name__)
 
@@ -972,6 +973,27 @@ class VerifyPaymentView(APIView):
         )
 
 
+def _sanitize_webhook_payload(value):
+    """Retain reconciliation fields while excluding payment credentials and contact data."""
+    sensitive_fragments = (
+        "card", "token", "vpa", "upi", "contact", "email", "phone",
+        "accountnumber", "bankaccount", "cvv", "otp", "secret", "signature",
+    )
+    if isinstance(value, dict):
+        sanitized = {}
+        for key, item in value.items():
+            normalized_key = str(key).lower().replace("_", "").replace("-", "")
+            if any(fragment in normalized_key for fragment in sensitive_fragments):
+                continue
+            sanitized[str(key)] = _sanitize_webhook_payload(item)
+        return sanitized
+    if isinstance(value, list):
+        return [_sanitize_webhook_payload(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 class PaymentWebhookView(APIView):
     """
     Razorpay webhook endpoint for server-to-server payment notifications.
@@ -984,6 +1006,104 @@ class PaymentWebhookView(APIView):
     authentication_classes = []
 
     def post(self, request):
+        signature = request.META.get("HTTP_X_RAZORPAY_SIGNATURE")
+        raw_body = request.body
+        webhook_secret = getattr(settings, "RAZORPAY_WEBHOOK_SECRET", None)
+        if not signature or not raw_body:
+            return Response({"detail": "Missing webhook signature or body."}, status=status.HTTP_400_BAD_REQUEST)
+        if not webhook_secret:
+            logger.error("RAZORPAY_WEBHOOK_SECRET not configured")
+            return Response({"detail": "Webhook configuration error."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        expected_signature = hmac.new(
+            webhook_secret.encode(), raw_body, hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(expected_signature, signature):
+            logger.warning("Razorpay webhook signature verification failed.")
+            return Response({"detail": "Invalid Razorpay signature."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return Response({"detail": "Invalid webhook JSON."}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(payload, dict):
+            return Response({"detail": "Webhook payload must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+
+        event_type = str(payload.get("event") or "unknown")[:64]
+        payment_entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
+        refund_entity = payload.get("payload", {}).get("refund", {}).get("entity", {})
+        supplied_event_id = request.META.get("HTTP_X_RAZORPAY_EVENT_ID", "").strip()
+        event_id = (
+            supplied_event_id if supplied_event_id and len(supplied_event_id) <= 128
+            else hashlib.sha256(raw_body).hexdigest()
+        )
+        now = timezone.now()
+        sanitized_payload = _sanitize_webhook_payload(payload)
+
+        with transaction.atomic():
+            event, _ = PaymentWebhookEvent.objects.get_or_create(
+                event_id=event_id,
+                defaults={
+                    "event_type": event_type,
+                    "gateway_payment_id": str(payment_entity.get("id") or refund_entity.get("payment_id") or "")[:100],
+                    "gateway_order_id": str(payment_entity.get("order_id") or refund_entity.get("order_id") or "")[:100],
+                    "gateway_refund_id": str(refund_entity.get("id") or "")[:100],
+                    "payload": sanitized_payload,
+                    "signature_verified": True,
+                },
+            )
+            event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
+            if event.status in (PaymentWebhookEvent.Status.PROCESSED, PaymentWebhookEvent.Status.IGNORED):
+                return Response({"status": "ok", "duplicate": True})
+            if (
+                event.status == PaymentWebhookEvent.Status.PROCESSING
+                and event.last_attempt_at is not None
+                and event.last_attempt_at > now - timedelta(minutes=10)
+            ):
+                return Response({"status": "ok", "duplicate": True})
+
+            event.status = PaymentWebhookEvent.Status.PROCESSING
+            event.signature_verified = True
+            event.attempt_count += 1
+            event.last_attempt_at = now
+            event.last_error = ""
+            event.save(update_fields=[
+                "status", "signature_verified", "attempt_count",
+                "last_attempt_at", "last_error", "updated_at",
+            ])
+
+        try:
+            response = self._process_webhook(request)
+        except Exception as exc:
+            with transaction.atomic():
+                locked_event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
+                locked_event.status = PaymentWebhookEvent.Status.FAILED
+                locked_event.last_error = str(exc)[:2000]
+                locked_event.save(update_fields=["status", "last_error", "updated_at"])
+            raise
+
+        with transaction.atomic():
+            locked_event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
+            if response.status_code >= 400:
+                locked_event.status = PaymentWebhookEvent.Status.FAILED
+                locked_event.last_error = str(getattr(response, "data", "Webhook processing failed."))[:2000]
+            else:
+                recognized_events = {
+                    "payment.captured", "payment.failed", "payment.canceled",
+                    "refund.processed", "refund.failed",
+                }
+                locked_event.status = (
+                    PaymentWebhookEvent.Status.PROCESSED
+                    if event_type in recognized_events
+                    else PaymentWebhookEvent.Status.IGNORED
+                )
+                locked_event.processed_at = timezone.now()
+                locked_event.last_error = ""
+            locked_event.save(update_fields=[
+                "status", "processed_at", "last_error", "updated_at",
+            ])
+        return response
+
+    def _process_webhook(self, request):
         # Get the webhook signature from headers
         signature = request.META.get('HTTP_X_RAZORPAY_SIGNATURE')
         if not signature:
