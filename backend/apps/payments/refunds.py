@@ -397,7 +397,8 @@ def process_payment_refund(refund_id):
                 "are already reserved/paid or have COD cash/offset history. Finance must post "
                 "and verify an audited adjustment before this refund can proceed."
             )
-            refund.save(update_fields=["failure_reason", "updated_at"])
+            refund.status = PaymentRefund.Status.PENDING
+            refund.save(update_fields=["status", "failure_reason", "updated_at"])
             _notify_finance_review_required(refund)
             return refund
 
