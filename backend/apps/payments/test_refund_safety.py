@@ -86,6 +86,77 @@ class RefundRetrySafetyTests(TestCase):
         )
 
 
+    @patch("apps.payments.refunds.razorpay.Client")
+    def test_wallet_component_stays_credited_when_gateway_refund_outcome_is_uncertain_then_fails(self, razorpay_client):
+        from apps.payments.refunds import reconcile_gateway_refund
+        from apps.wallet.models import Wallet, WalletTransaction
+
+        payment = Payment.objects.get(booking=self.booking)
+        payment.amount = Decimal("800.00")
+        payment.wallet_amount = Decimal("200.00")
+        payment.save(update_fields=["amount", "wallet_amount"])
+        self.refund.amount = Decimal("1000.00")
+        self.refund.wallet_amount = Decimal("200.00")
+        self.refund.gateway_amount = Decimal("800.00")
+        self.refund.save(update_fields=["amount", "wallet_amount", "gateway_amount"])
+
+        razorpay_client.return_value.payment.refund.side_effect = TimeoutError("gateway timeout")
+        result = process_payment_refund(self.refund.pk)
+
+        wallet = Wallet.objects.get(user=self.customer)
+        self.assertEqual(wallet.balance, Decimal("200.00"))
+        self.assertEqual(
+            WalletTransaction.objects.filter(
+                reference_id=f"payment-refund:{self.refund.pk}:wallet",
+                type=WalletTransaction.Type.REFUND,
+                status=WalletTransaction.Status.COMPLETED,
+            ).count(),
+            1,
+        )
+        self.assertEqual(result.wallet_component_status, PaymentRefund.ComponentStatus.CREDITED)
+        self.assertEqual(result.gateway_component_status, PaymentRefund.ComponentStatus.UNCERTAIN)
+        self.assertEqual(result.status, PaymentRefund.Status.PROCESSING)
+
+        reconciled = reconcile_gateway_refund(
+            refund_id="",
+            event_type="refund.failed",
+            gateway_status="failed",
+            gateway_amount=80000,
+            refund_pk=self.refund.pk,
+        )
+        self.assertEqual(reconciled.wallet_component_status, PaymentRefund.ComponentStatus.CREDITED)
+        self.assertEqual(reconciled.gateway_component_status, PaymentRefund.ComponentStatus.FAILED)
+        self.assertEqual(reconciled.status, PaymentRefund.Status.FAILED)
+        self.assertEqual(Wallet.objects.get(user=self.customer).balance, Decimal("200.00"))
+        self.assertEqual(
+            WalletTransaction.objects.filter(
+                reference_id=f"payment-refund:{self.refund.pk}:wallet",
+                type=WalletTransaction.Type.REFUND,
+                status=WalletTransaction.Status.COMPLETED,
+            ).count(),
+            1,
+        )
+
+    def test_wallet_only_refund_marks_gateway_not_applicable(self):
+        from apps.wallet.models import Wallet
+
+        payment = Payment.objects.get(booking=self.booking)
+        payment.amount = Decimal("0.00")
+        payment.wallet_amount = Decimal("1000.00")
+        payment.razorpay_payment_id = ""
+        payment.save(update_fields=["amount", "wallet_amount", "razorpay_payment_id"])
+        self.refund.amount = Decimal("1000.00")
+        self.refund.wallet_amount = Decimal("1000.00")
+        self.refund.gateway_amount = Decimal("0.00")
+        self.refund.save(update_fields=["amount", "wallet_amount", "gateway_amount"])
+
+        result = process_payment_refund(self.refund.pk)
+
+        self.assertEqual(result.status, PaymentRefund.Status.PROCESSED)
+        self.assertEqual(result.wallet_component_status, PaymentRefund.ComponentStatus.CREDITED)
+        self.assertEqual(result.gateway_component_status, PaymentRefund.ComponentStatus.NOT_APPLICABLE)
+        self.assertEqual(Wallet.objects.get(user=self.customer).balance, Decimal("1000.00"))
+
     def test_finance_review_cannot_be_resolved_by_selecting_a_journal_in_admin(self):
         review = RefundFinanceReview.objects.create(
             refund=self.refund,
