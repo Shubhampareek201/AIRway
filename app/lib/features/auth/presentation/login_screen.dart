@@ -157,34 +157,23 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                t('Login with your phone number and password', 'अपने फ़ोन नंबर और पासवर्ड से लॉगिन करें'),
+                _useEmail ? t('Enter your email and password', 'अपना ईमेल और पासवर्ड दर्ज करें') : t('Enter your phone number and password', 'अपना फ़ोन नंबर और पासवर्ड दर्ज करें'),
                 style: TextStyle(fontSize: 16, color: Colors.black54),
               ),
               const SizedBox(height: 32),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _useEmail ? Colors.grey : green,
-                        side: BorderSide(color: _useEmail ? Colors.grey : green),
-                      ),
-                      onPressed: () => setState(() => _useEmail = false),
-                      child: Text(t('Phone', 'फ़ोन')),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _useEmail ? green : Colors.grey,
-                        side: BorderSide(color: _useEmail ? green : Colors.grey),
-                      ),
-                      onPressed: () => setState(() => _useEmail = true),
-                      child: Text(t('Email', 'ईमेल')),
-                    ),
-                  ),
-                ],
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<bool>(
+                  selected: {_useEmail},
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(value: false, icon: const Icon(Icons.phone_outlined),
+                        label: Text(t('Phone', 'फ़ोन'))),
+                    ButtonSegment(value: true, icon: const Icon(Icons.mail_outline),
+                        label: Text(t('Email', 'ईमेल'))),
+                  ],
+                  onSelectionChanged: (selection) => setState(() => _useEmail = selection.single),
+                ),
               ),
               const SizedBox(height: 16),
               if (!_useEmail)
