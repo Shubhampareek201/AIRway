@@ -290,19 +290,18 @@ class RefundFinanceReviewAdminForm(forms.ModelForm):
             if not note:
                 self.add_error("review_note", "Record the finance review findings before starting review.")
         elif status_value == RefundFinanceReview.Status.RESOLVED:
-            if not note:
-                self.add_error("review_note", "A resolution note is required.")
-            if not journal:
-                self.add_error("resolution_journal", "A posted worker-side adjustment journal is required.")
-            elif (
-                journal.status != "posted"
-                or journal.source_type != "refund_worker_adjustment"
-                or journal.source_id != str(self.instance.refund_id)
-            ):
-                self.add_error(
-                    "resolution_journal",
-                    "Select a posted refund_worker_adjustment journal linked to this exact refund.",
-                )
+            # A journal header alone is not proof that worker exposure has been
+            # recovered. Resolution must be performed by the dedicated,
+            # idempotent recovery service after it verifies the worker recovery
+            # records, earning holds, COD offsets/remittances and withdrawal
+            # reservations. Keep this admin form review-only until that service
+            # is wired end-to-end; never allow a manually selected journal to
+            # release a customer refund.
+            self.add_error(
+                "status",
+                "This case can only be resolved through the verified worker-recovery workflow. "
+                "Manual journal selection is not sufficient.",
+            )
         return cleaned
 
 
