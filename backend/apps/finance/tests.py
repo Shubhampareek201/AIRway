@@ -341,3 +341,35 @@ class FinanceLedgerTests(TestCase):
                     {"earning_id": 1, "worker_payout": "5"},
                 ],
             )
+
+
+    def test_worker_recovery_uses_separate_receivable_account_not_cod_receivable(self):
+        recovery = post_journal(
+            idempotency_key="test:worker-recovery:asset",
+            source_type="worker_recovery",
+            source_id="review-1:earning-1",
+            description="Worker refund recovery",
+            lines=[
+                {"account_code": "1040", "debit": "75.00", "credit": "0.00"},
+                {"account_code": "5030", "debit": "0.00", "credit": "75.00"},
+            ],
+        )
+        offset = post_journal(
+            idempotency_key="test:worker-recovery:offset",
+            source_type="worker_recovery_offset",
+            source_id="item-1:earning-2",
+            description="Future worker earning recovery offset",
+            lines=[
+                {"account_code": "2000", "debit": "25.00", "credit": "0.00"},
+                {"account_code": "1040", "debit": "0.00", "credit": "25.00"},
+            ],
+        )
+        recovery_codes = set(
+            recovery.entries.select_related("account").values_list("account__code", flat=True)
+        )
+        offset_codes = set(
+            offset.entries.select_related("account").values_list("account__code", flat=True)
+        )
+        self.assertEqual(recovery_codes, {"1040", "5030"})
+        self.assertEqual(offset_codes, {"1040", "2000"})
+        self.assertNotIn("1020", recovery_codes | offset_codes)
