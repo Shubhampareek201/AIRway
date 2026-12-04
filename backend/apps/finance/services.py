@@ -951,7 +951,13 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
             if not raw_earning_id.is_finite() or raw_earning_id != raw_earning_id.to_integral_value():
                 raise InvalidJournal("Recovery earning IDs must be whole positive integers.")
             earning_id = int(raw_earning_id)
-            amount = _money(row["amount"])
+            raw_amount = Decimal(str(row["amount"]))
+            if (
+                not raw_amount.is_finite()
+                or raw_amount != raw_amount.quantize(Decimal("0.01"))
+            ):
+                raise InvalidJournal("Recovery amounts must use exact paise precision (two decimal places).")
+            amount = _money(raw_amount)
         except (KeyError, TypeError, ValueError, InvalidOperation):
             raise InvalidJournal("Each recovery item needs a valid earning ID and amount.")
         if earning_id <= 0 or amount <= 0 or earning_id in normalized:
