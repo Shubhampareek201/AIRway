@@ -410,6 +410,12 @@ class WorkerRecoveryAdminFormTests(SimpleTestCase):
         with self.assertRaises(ValidationError):
             form.clean_items_json()
 
+    def test_recovery_items_json_rejects_sub_paise_amounts(self):
+        form = WorkerRecoveryCaseAdminForm()
+        form.cleaned_data = {"items_json": '[{"earning_id": 123, "amount": "5.005"}]'}
+        with self.assertRaises(ValidationError):
+            form.clean_items_json()
+
 
 
 class PaymentRefundLedgerTests(TestCase):
