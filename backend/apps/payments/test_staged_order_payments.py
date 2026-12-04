@@ -849,7 +849,7 @@ class StagedOrderPaymentServiceTests(TestCase):
 
     def test_refund_pauses_before_customer_credit_when_cod_cash_was_allocated(self):
         from apps.finance.models import CODCashAllocation, CODCashAllocationItem
-        from apps.payments.models import PaymentRefund
+        from apps.payments.models import PaymentRefund, RefundFinanceReview
         from apps.payments.refunds import process_payment_refund
         from apps.workers.models import WorkerEarning
         from apps.wallet.models import Wallet, WalletTransaction
@@ -913,9 +913,12 @@ class StagedOrderPaymentServiceTests(TestCase):
             status=WalletTransaction.Status.COMPLETED,
         ).exists())
         self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
+        review = RefundFinanceReview.objects.get(refund=refund)
+        self.assertEqual(review.status, RefundFinanceReview.Status.OPEN)
+        self.assertEqual(review.context_snapshot["cod_allocation_items"][0]["worker_cash_retained"], "100.00")
 
     def test_refund_pauses_before_customer_credit_when_worker_earning_is_paid(self):
-        from apps.payments.models import PaymentRefund
+        from apps.payments.models import PaymentRefund, RefundFinanceReview
         from apps.payments.refunds import process_payment_refund
         from apps.workers.models import WorkerEarning
         from apps.wallet.models import Wallet, WalletTransaction
@@ -963,6 +966,9 @@ class StagedOrderPaymentServiceTests(TestCase):
             type=WalletTransaction.Type.REFUND,
             status=WalletTransaction.Status.COMPLETED,
         ).exists())
+        review = RefundFinanceReview.objects.get(refund=refund)
+        self.assertEqual(review.status, RefundFinanceReview.Status.OPEN)
+        self.assertEqual(review.context_snapshot["earnings"][0]["status"], WorkerEarning.Status.PAID)
 
 
 class GatewayFeeSnapshotTests(TestCase):
