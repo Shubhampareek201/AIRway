@@ -238,7 +238,13 @@ class WorkerRecoveryCaseAdminForm(forms.ModelForm):
                     'Each item must contain exactly "earning_id" and "amount".'
                 )
             try:
-                earning_id = int(item["earning_id"])
+                raw_earning_id = Decimal(str(item["earning_id"]))
+                if (
+                    not raw_earning_id.is_finite()
+                    or raw_earning_id != raw_earning_id.to_integral_value()
+                ):
+                    raise forms.ValidationError("Earning IDs must be whole positive integers.")
+                earning_id = int(raw_earning_id)
                 amount = Decimal(str(item["amount"])).quantize(Decimal("0.01"))
             except (TypeError, ValueError, InvalidOperation, OverflowError):
                 raise forms.ValidationError("Every earning ID and amount must be valid.")
