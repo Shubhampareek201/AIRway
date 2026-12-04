@@ -537,6 +537,8 @@ def process_payment_refund(refund_id):
                 "wallet_component_status", "wallet_credited_at",
                 "gateway_component_status", "status", "processed_at", "updated_at",
             ])
+            from apps.finance.services import record_payment_refund_component
+            record_payment_refund_component(refund, component="wallet")
             _notify_refund(refund)
             return refund
 
@@ -548,6 +550,8 @@ def process_payment_refund(refund_id):
                 "wallet_component_status", "wallet_credited_at",
                 "gateway_component_status", "status", "failure_reason", "updated_at",
             ])
+            from apps.finance.services import record_payment_refund_component
+            record_payment_refund_component(refund, component="wallet")
             return refund
 
         refund.gateway_component_status = PaymentRefund.ComponentStatus.PENDING
@@ -555,6 +559,8 @@ def process_payment_refund(refund_id):
             "wallet_component_status", "wallet_credited_at",
             "gateway_component_status", "updated_at",
         ])
+        from apps.finance.services import record_payment_refund_component
+        record_payment_refund_component(refund, component="wallet")
 
     try:
         gateway = razorpay.Client(
@@ -607,6 +613,9 @@ def process_payment_refund(refund_id):
                 "gateway_processed_at", "status", "processed_at",
                 "failure_reason", "updated_at",
             ])
+            if locked.gateway_component_status == PaymentRefund.ComponentStatus.PROCESSED:
+                from apps.finance.services import record_payment_refund_component
+                record_payment_refund_component(locked, component="gateway")
             if locked.status == PaymentRefund.Status.PROCESSED:
                 _notify_refund(locked)
             return locked
@@ -656,6 +665,8 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
             )
             return None
         if refund.status == PaymentRefund.Status.PROCESSED:
+            from apps.finance.services import record_payment_refund_component
+            record_payment_refund_component(refund, component="gateway")
             return refund
         if refund_id and not refund.gateway_refund_id:
             refund.gateway_refund_id = refund_id
@@ -674,6 +685,9 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
             "gateway_processed_at", "status", "processed_at",
             "failure_reason", "updated_at",
         ])
+        if refund.gateway_component_status == PaymentRefund.ComponentStatus.PROCESSED:
+            from apps.finance.services import record_payment_refund_component
+            record_payment_refund_component(refund, component="gateway")
         if refund.status == PaymentRefund.Status.PROCESSED:
             _notify_refund(refund)
         else:
