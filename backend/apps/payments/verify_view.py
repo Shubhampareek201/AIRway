@@ -1029,8 +1029,21 @@ class PaymentWebhookView(APIView):
             return Response({"detail": "Webhook payload must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
 
         event_type = str(payload.get("event") or "unknown")[:64]
-        payment_entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
-        refund_entity = payload.get("payload", {}).get("refund", {}).get("entity", {})
+        event_payload = payload.get("payload")
+        if not isinstance(event_payload, dict):
+            event_payload = {}
+        payment_container = event_payload.get("payment")
+        if not isinstance(payment_container, dict):
+            payment_container = {}
+        refund_container = event_payload.get("refund")
+        if not isinstance(refund_container, dict):
+            refund_container = {}
+        payment_entity = payment_container.get("entity")
+        if not isinstance(payment_entity, dict):
+            payment_entity = {}
+        refund_entity = refund_container.get("entity")
+        if not isinstance(refund_entity, dict):
+            refund_entity = {}
         supplied_event_id = request.META.get("HTTP_X_RAZORPAY_EVENT_ID", "").strip()
         event_id = (
             supplied_event_id if supplied_event_id and len(supplied_event_id) <= 128
