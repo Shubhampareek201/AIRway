@@ -557,6 +557,21 @@ def process_payment_refund(refund_id):
             locked = PaymentRefund.objects.select_for_update().get(pk=refund_id)
             locked.gateway_refund_id = response.get("id", "")
             gateway_status = response.get("status", "").lower()
+            if not locked.gateway_refund_id:
+                locked.gateway_component_status = PaymentRefund.ComponentStatus.UNCERTAIN
+                locked.status = PaymentRefund.Status.PROCESSING
+                locked.failure_reason = (
+                    "Razorpay returned no refund reference. Verify the gateway result "
+                    "before any retry."
+                )
+                locked.save(update_fields=[
+                    "gateway_component_status", "status", "failure_reason", "updated_at",
+                ])
+                _notify_refund_attention(
+                    locked,
+                    "Razorpay returned no refund reference. AIRway support must reconcile the gateway result before retrying.",
+                )
+                return locked
             if gateway_status == "processed":
                 locked.gateway_component_status = PaymentRefund.ComponentStatus.PROCESSED
                 locked.gateway_processed_at = timezone.now()
