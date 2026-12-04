@@ -63,7 +63,7 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
         extra_work=extra_work,
     )
     existing = existing_query.first()
-    if existing and existing.status == WorkerEarning.Status.PAID:
+    if existing and existing.status in (WorkerEarning.Status.PAID, WorkerEarning.Status.RECOVERED):
         return existing
 
     refunds = PaymentRefund.objects.filter(
