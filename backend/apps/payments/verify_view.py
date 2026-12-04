@@ -1053,7 +1053,7 @@ class PaymentWebhookView(APIView):
         sanitized_payload = _sanitize_webhook_payload(payload)
 
         with transaction.atomic():
-            event, _ = PaymentWebhookEvent.objects.get_or_create(
+            event, created = PaymentWebhookEvent.objects.get_or_create(
                 event_id=event_id,
                 defaults={
                     "event_type": event_type,
@@ -1065,6 +1065,16 @@ class PaymentWebhookView(APIView):
                 },
             )
             event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
+            if not created and (
+                event.event_type != event_type or event.payload != sanitized_payload
+            ):
+                event.status = PaymentWebhookEvent.Status.FAILED
+                event.last_error = "A Razorpay event ID was reused with a different signed payload."
+                event.save(update_fields=["status", "last_error", "updated_at"])
+                return Response(
+                    {"detail": "Webhook event ID conflicts with a previously recorded payload."},
+                    status=status.HTTP_409_CONFLICT,
+                )
             if event.status in (PaymentWebhookEvent.Status.PROCESSED, PaymentWebhookEvent.Status.IGNORED):
                 return Response({"status": "ok", "duplicate": True})
             if (
@@ -1072,7 +1082,10 @@ class PaymentWebhookView(APIView):
                 and event.last_attempt_at is not None
                 and event.last_attempt_at > now - timedelta(minutes=10)
             ):
-                return Response({"status": "ok", "duplicate": True})
+                return Response(
+                    {"detail": "This webhook event is already being processed; retry shortly."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
 
             event.status = PaymentWebhookEvent.Status.PROCESSING
             event.signature_verified = True
