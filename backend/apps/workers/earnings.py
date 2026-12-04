@@ -12,7 +12,7 @@ from apps.bookings.models import (
     BookingExtraWork,
     OrderItem,
 )
-from apps.payments.models import Payment, PaymentRefund
+from apps.payments.models import Payment, PaymentRefund, RefundFinanceReview
 from .models import WorkerEarning, WorkerPayoutSettlement, WorkerProfile, WorkerWithdrawalRequest, WorkerWithdrawalRequestItem
 
 
@@ -21,6 +21,40 @@ REFUND_HOLD_STATUSES = (
     PaymentRefund.Status.PROCESSING,
     PaymentRefund.Status.PROCESSED,
 )
+
+OPEN_REFUND_FINANCE_REVIEW_STATUSES = (
+    RefundFinanceReview.Status.OPEN,
+    RefundFinanceReview.Status.IN_REVIEW,
+)
+
+
+def _refund_review_earning_ids(earnings):
+    earning_ids = [earning.pk for earning in earnings]
+    if not earning_ids:
+        return set()
+    reviews = RefundFinanceReview.objects.filter(
+        status__in=OPEN_REFUND_FINANCE_REVIEW_STATUSES
+    )
+    booking_ids = set(
+        reviews.filter(
+            refund__booking__worker_earnings__id__in=earning_ids
+        ).values_list("refund__booking__worker_earnings__id", flat=True)
+    )
+    extra_work_ids = set(
+        reviews.filter(
+            refund__extra_work__worker_earnings__id__in=earning_ids
+        ).values_list("refund__extra_work__worker_earnings__id", flat=True)
+    )
+    return booking_ids | extra_work_ids
+
+
+def _worker_has_open_refund_finance_review(worker_id):
+    return RefundFinanceReview.objects.filter(
+        status__in=OPEN_REFUND_FINANCE_REVIEW_STATUSES
+    ).filter(
+        Q(refund__booking__worker_earnings__worker_id=worker_id)
+        | Q(refund__extra_work__worker_earnings__worker_id=worker_id)
+    ).exists()
 
 
 def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=None):
@@ -337,6 +371,11 @@ def mark_worker_payout_settlement_paid(settlement_id, payout_reference, paid_by)
         .filter(settlement_batch=batch)
         .order_by("pk")
     )
+    if _refund_review_earning_ids(earnings):
+        raise ValidationError(
+            "This payout batch includes earnings under refund finance review. "
+            "Resolve the linked refund case before paying the worker."
+        )
     if not earnings:
         raise ValidationError("This weekly settlement has no linked job earnings.")
     if any(
@@ -387,6 +426,12 @@ def create_worker_withdrawal_request(worker_id):
         status=WorkerWithdrawalRequest.Status.PENDING,
     ).exists():
         raise ValidationError("A withdrawal request is already awaiting admin payment.")
+
+    if _worker_has_open_refund_finance_review(worker.pk):
+        raise ValidationError(
+            "A refund involving your earnings is under finance review. "
+            "Withdrawals will unlock after AIRway completes reconciliation."
+        )
 
     from apps.finance.services import get_worker_cod_remittance_due
     cod_due = get_worker_cod_remittance_due(worker_id=worker.pk)
@@ -461,6 +506,11 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
         .order_by("pk")
     )
     earnings = [item.earning for item in items]
+    if _refund_review_earning_ids(earnings):
+        raise ValidationError(
+            "This withdrawal includes earnings under refund finance review. "
+            "Resolve the linked refund case before paying the worker."
+        )
     if not items or any(
         earning.withdrawal_request_id != withdrawal.pk
         or earning.status != WorkerEarning.Status.RESERVED
@@ -527,6 +577,7 @@ def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
         WorkerEarning.Status.ON_HOLD,
         WorkerEarning.Status.AVAILABLE,
     }
+    refund_review_earning_ids = _refund_review_earning_ids(earnings)
     if not items or any(
         earning.withdrawal_request_id != withdrawal.pk
         or earning.status not in allowed_statuses
@@ -535,11 +586,18 @@ def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
         raise ValidationError("The withdrawal contains earnings that cannot be safely released.")
 
     for earning in earnings:
-        # A refund/finance hold must remain held after the request is rejected.
-        if earning.status == WorkerEarning.Status.RESERVED:
+        if earning.pk in refund_review_earning_ids:
+            earning.status = WorkerEarning.Status.ON_HOLD
+            earning.hold_reason = (
+                "Refund is under finance review; worker-side settlement must be "
+                "reconciled before this earning can be released."
+            )
+        elif earning.status == WorkerEarning.Status.RESERVED:
             earning.status = WorkerEarning.Status.AVAILABLE
         earning.withdrawal_request = None
-        earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
+        earning.save(update_fields=[
+            "status", "withdrawal_request", "hold_reason", "updated_at",
+        ])
 
     now = timezone.now()
     withdrawal.status = WorkerWithdrawalRequest.Status.REJECTED
