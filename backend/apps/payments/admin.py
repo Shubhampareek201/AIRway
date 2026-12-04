@@ -4,6 +4,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.http import HttpResponseRedirect
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.utils import timezone
 from unfold.admin import ModelAdmin
 
 from apps.bookings.models import BookingExtraWork, BookingDispute
@@ -267,8 +268,47 @@ class PaymentRefundAdmin(ModelAdmin):
 
 
 
+class RefundFinanceReviewAdminForm(forms.ModelForm):
+    class Meta:
+        model = RefundFinanceReview
+        fields = ("status", "resolution_journal", "review_note")
+        widgets = {"review_note": forms.Textarea(attrs={"rows": 4})}
+
+    def clean(self):
+        cleaned = super().clean()
+        status_value = cleaned.get("status")
+        journal = cleaned.get("resolution_journal")
+        note = (cleaned.get("review_note") or "").strip()
+        if self.instance.pk and self.instance.status == RefundFinanceReview.Status.RESOLVED:
+            raise forms.ValidationError("A resolved finance review is final and cannot be reopened or edited.")
+        if status_value == RefundFinanceReview.Status.OPEN:
+            if journal:
+                self.add_error("resolution_journal", "An open review cannot have a resolution journal.")
+        elif status_value == RefundFinanceReview.Status.IN_REVIEW:
+            if journal:
+                self.add_error("resolution_journal", "A review cannot be marked in review with a resolution journal.")
+            if not note:
+                self.add_error("review_note", "Record the finance review findings before starting review.")
+        elif status_value == RefundFinanceReview.Status.RESOLVED:
+            if not note:
+                self.add_error("review_note", "A resolution note is required.")
+            if not journal:
+                self.add_error("resolution_journal", "A posted worker-side adjustment journal is required.")
+            elif (
+                journal.status != "posted"
+                or journal.source_type != "refund_worker_adjustment"
+                or journal.source_id != str(self.instance.refund_id)
+            ):
+                self.add_error(
+                    "resolution_journal",
+                    "Select a posted refund_worker_adjustment journal linked to this exact refund.",
+                )
+        return cleaned
+
+
 @admin.register(RefundFinanceReview)
 class RefundFinanceReviewAdmin(ModelAdmin):
+    form = RefundFinanceReviewAdminForm
     list_display = (
         "id", "refund", "status", "reason", "reviewed_by",
         "resolution_journal", "created_at", "resolved_at",
@@ -278,7 +318,16 @@ class RefundFinanceReviewAdmin(ModelAdmin):
         "refund__id", "refund__booking__id", "refund__payment__id",
         "reason", "review_note",
     )
-    readonly_fields = tuple(field.name for field in RefundFinanceReview._meta.fields)
+    fields = (
+        "refund", "reason", "context_snapshot", "status",
+        "resolution_journal", "reviewed_by", "review_note",
+        "created_at", "resolved_at",
+    )
+    readonly_fields = (
+        "refund", "reason", "context_snapshot", "reviewed_by",
+        "created_at", "resolved_at",
+    )
+    autocomplete_fields = ("resolution_journal",)
 
     def has_view_permission(self, request, obj=None):
         return request.user.is_staff
@@ -287,7 +336,33 @@ class RefundFinanceReviewAdmin(ModelAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
-        return False
+        return request.user.is_staff
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related(
+            "refund", "refund__payment", "refund__booking",
+            "reviewed_by", "resolution_journal",
+        )
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "resolution_journal":
+            from apps.finance.models import FinanceJournal
+            kwargs["queryset"] = FinanceJournal.objects.filter(
+                status=FinanceJournal.Status.POSTED,
+                source_type="refund_worker_adjustment",
+            ).order_by("-posted_at")
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def save_model(self, request, obj, form, change):
+        if not change:
+            raise PermissionDenied("Finance review records are created by the refund safety workflow.")
+        if obj.status == RefundFinanceReview.Status.RESOLVED:
+            obj.resolved_at = timezone.now()
+        else:
+            obj.resolved_at = None
+            obj.resolution_journal = None
+        obj.reviewed_by = request.user
+        super().save_model(request, obj, form, change)
