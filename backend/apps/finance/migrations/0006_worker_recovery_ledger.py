@@ -35,7 +35,6 @@ class Migration(migrations.Migration):
                 ("note", models.TextField()),
                 ("total_amount", models.DecimalField(decimal_places=2, max_digits=12)),
                 ("created_by", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="created_worker_recovery_cases", to=settings.AUTH_USER_MODEL)),
-                ("created_journal", models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name="worker_recovery_case", to="finance.financejournal")),
                 ("refund_review", models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name="worker_recovery_case", to="payments.refundfinancereview")),
                 ("worker", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="recovery_cases", to="workers.workerprofile")),
             ],
