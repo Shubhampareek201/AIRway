@@ -392,6 +392,55 @@ def process_payment_refund(refund_id):
                 or CODCashRemittanceOffset.objects.filter(earning_id__in=earning_ids).exists()
             )
         if requires_finance_review:
+            from apps.finance.models import CODCashAllocationItem, CODCashRemittanceOffset
+            from .models import RefundFinanceReview
+
+            cod_items = list(
+                CODCashAllocationItem.objects.filter(earning_id__in=earning_ids)
+                .values(
+                    "allocation_id", "earning_id", "worker_payout",
+                    "worker_cash_retained", "additional_worker_payout_due",
+                )
+                .order_by("allocation_id", "earning_id")
+            ) if earning_ids else []
+            cod_offsets = list(
+                CODCashRemittanceOffset.objects.filter(earning_id__in=earning_ids)
+                .values("allocation_id", "earning_id", "amount", "journal_id")
+                .order_by("allocation_id", "earning_id")
+            ) if earning_ids else []
+            context_snapshot = {
+                "earnings": [
+                    {
+                        "earning_id": row.pk,
+                        "worker_id": row.worker_id,
+                        "status": row.status,
+                        "net_amount": str(row.net_amount),
+                        "gross_amount": str(row.gross_amount),
+                        "payment_id": row.payment_id,
+                    }
+                    for row in locked_earnings
+                ],
+                "cod_allocation_items": [
+                    {key: str(value) if hasattr(value, "as_tuple") else value for key, value in item.items()}
+                    for item in cod_items
+                ],
+                "cod_remittance_offsets": [
+                    {key: str(value) if hasattr(value, "as_tuple") else value for key, value in item.items()}
+                    for item in cod_offsets
+                ],
+            }
+            reason = (
+                "Related worker earnings are already reserved/paid or have COD cash/offset history. "
+                "Customer credit and gateway refund are blocked until an audited worker-side adjustment "
+                "is posted and verified."
+            )
+            RefundFinanceReview.objects.get_or_create(
+                refund=refund,
+                defaults={
+                    "reason": reason,
+                    "context_snapshot": context_snapshot,
+                },
+            )
             refund.failure_reason = (
                 "Paused before any customer credit or gateway refund: related worker earnings "
                 "are already reserved/paid or have COD cash/offset history. Finance must post "
