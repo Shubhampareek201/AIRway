@@ -45,6 +45,10 @@ jobs:
         working-directory: backend
         run: python manage.py check --settings=config.test_settings
 
+      - name: Check database migration drift
+        working-directory: backend
+        run: python manage.py makemigrations --check --dry-run --settings=config.test_settings
+
       - name: Smoke test read-only catalogue diagnosis command
         working-directory: backend
         run: python manage.py help diagnose_customer_catalogue --settings=config.test_settings
