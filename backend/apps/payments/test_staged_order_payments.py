@@ -897,12 +897,20 @@ class StagedOrderPaymentServiceTests(TestCase):
             status=PaymentRefund.Status.PENDING,
         )
 
+        wallet, _ = Wallet.objects.get_or_create(user=self.customer)
+        balance_before = wallet.balance
         result = process_payment_refund(refund.pk)
         result.refresh_from_db()
         earning.refresh_from_db()
+        wallet.refresh_from_db()
         self.assertEqual(result.status, PaymentRefund.Status.PENDING)
         self.assertIn("COD cash/offset history", result.failure_reason)
-        self.assertFalse(Wallet.objects.filter(user=self.customer).exists())
+        self.assertEqual(wallet.balance, balance_before)
+        self.assertFalse(WalletTransaction.objects.filter(
+            wallet=wallet, reference_id=f"payment-refund:{refund.pk}:wallet",
+            type=WalletTransaction.Type.REFUND,
+            status=WalletTransaction.Status.COMPLETED,
+        ).exists())
         self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
 
     def test_refund_pauses_before_customer_credit_when_worker_earning_is_paid(self):
@@ -941,11 +949,19 @@ class StagedOrderPaymentServiceTests(TestCase):
             status=PaymentRefund.Status.PENDING,
         )
 
+        wallet, _ = Wallet.objects.get_or_create(user=self.customer)
+        balance_before = wallet.balance
         result = process_payment_refund(refund.pk)
         result.refresh_from_db()
+        wallet.refresh_from_db()
         self.assertEqual(result.status, PaymentRefund.Status.PENDING)
         self.assertIn("already reserved/paid", result.failure_reason)
-        self.assertFalse(Wallet.objects.filter(user=self.customer).exists())
+        self.assertEqual(wallet.balance, balance_before)
+        self.assertFalse(WalletTransaction.objects.filter(
+            wallet=wallet, reference_id=f"payment-refund:{refund.pk}:wallet",
+            type=WalletTransaction.Type.REFUND,
+            status=WalletTransaction.Status.COMPLETED,
+        ).exists())
 
 
 class GatewayFeeSnapshotTests(TestCase):
