@@ -1,3 +1,5 @@
+import 'dart:math';
+import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
@@ -118,12 +120,85 @@ class HelpSupportScreen extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          const Text(
-            'For account-specific or urgent issues, AIRway needs a verified support contact or ticket channel configured by the service team. This screen does not display an unverified phone number or email.',
-            style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12, height: 1.45),
-          ),
+          const _SupportRequests(),
         ],
       ),
     );
   }
+}
+
+class _SupportRequests extends StatefulWidget {
+  const _SupportRequests();
+
+  @override
+  State<_SupportRequests> createState() => _SupportRequestsState();
+}
+
+class _SupportRequestsState extends State<_SupportRequests> {
+  final message = TextEditingController();
+  late Future<dynamic> tickets;
+  bool sending = false;
+  String? error;
+  String? lastMessage;
+  String? requestId;
+
+  @override
+  void initState() {
+    super.initState();
+    tickets = BookingApi.request('/api/v1/auth/support/');
+  }
+
+  @override
+  void dispose() {
+    message.dispose();
+    super.dispose();
+  }
+
+  Future<void> submit() async {
+    final body = message.text.trim();
+    if (sending || body.isEmpty) return;
+    if (body != lastMessage) {
+      final random = Random.secure();
+      requestId = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      lastMessage = body;
+    }
+    setState(() { sending = true; error = null; });
+    try {
+      await BookingApi.request('/api/v1/auth/support/', method: 'POST',
+          data: {'message': body, 'request_id': requestId});
+      if (!mounted) return;
+      message.clear();
+      lastMessage = null;
+      setState(() => tickets = BookingApi.request('/api/v1/auth/support/'));
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      TextField(controller: message, enabled: !sending, maxLength: 2000, maxLines: 3,
+          decoration: const InputDecoration(labelText: 'Describe your support request')),
+      if (error != null) Text(error!),
+      FilledButton(onPressed: sending ? null : submit, child: Text(sending ? 'Sending…' : 'Send request')),
+      ListTile(title: const Text('Your support requests'), trailing: IconButton(
+          tooltip: 'Refresh requests', icon: const Icon(Icons.refresh),
+          onPressed: () => setState(() => tickets = BookingApi.request('/api/v1/auth/support/')))),
+      FutureBuilder<dynamic>(future: tickets, builder: (context, snapshot) {
+        if (snapshot.hasError) return const Text('Could not load requests. Tap refresh to retry.');
+        if (!snapshot.hasData) return const LinearProgressIndicator();
+        final rows = snapshot.data as List;
+        if (rows.isEmpty) return const Text('No support requests yet.');
+        return Column(children: [
+          for (final row in rows)
+            ListTile(title: Text('Request #${row['id']} · ${row['status'].toString().replaceAll('_', ' ')}'),
+                subtitle: Text([row['message'], if (row['response'] != '') row['response']].join('\n'))),
+        ]);
+      }),
+    ],
+  );
 }

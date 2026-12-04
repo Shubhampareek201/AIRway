@@ -2,6 +2,7 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from .support import SupportTicketView
 from .views import (
     AddressDetailView,
     AddressListView,
@@ -35,6 +36,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("support/", SupportTicketView.as_view(), name="account-support"),
     path("register/", RegisterView.as_view(), name="register"),
     path("login/", LoginView.as_view(), name="login"),
     path("profile-complete/", ProfileCompletionView.as_view(), name="profile-complete"),

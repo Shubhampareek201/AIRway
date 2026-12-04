@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'order_statement.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1110,7 +1111,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     appBar: AppBar(
       title: Text('Order #' + widget.orderId.toString()),
       backgroundColor: bg,
-      actions: [IconButton(onPressed: loading ? null : () => loadOrder(), icon: const Icon(Icons.refresh_rounded))],
+      actions: [
+        if (!loading && error == null && order != null)
+          IconButton(tooltip: 'View order statement', icon: const Icon(Icons.receipt_long),
+              onPressed: () => showOrderStatement(context, order!)),
+        IconButton(onPressed: loading ? null : () => loadOrder(), icon: const Icon(Icons.refresh_rounded))],
     ),
     body: loading
       ? const Center(child: CircularProgressIndicator(color: violet))

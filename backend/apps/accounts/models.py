@@ -305,3 +305,19 @@ class AccountDeletionRequest(TimeStampedModel):
 
     def __str__(self):
         return f"Deletion request #{self.pk} for user {self.user_id} ({self.status})"
+
+
+class SupportTicket(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    request_id = models.UUIDField()
+    message = models.CharField(max_length=2000)
+    response = models.TextField(blank=True)
+    status = models.CharField(max_length=12, default="open", choices=[
+        ("open", "Open"), ("in_review", "In review"), ("resolved", "Resolved"),
+    ])
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "request_id"], name="unique_user_support_request"),
+        ]

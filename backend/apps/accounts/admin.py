@@ -4,7 +4,7 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from unfold.admin import ModelAdmin, TabularInline
 from unfold.forms import AdminPasswordChangeForm, UserChangeForm, UserCreationForm
 
-from .models import Address, ConsentLog, CustomerVehicle, DeviceToken, Referral, User, UserRole, AccountDeletionRequest
+from .models import Address, ConsentLog, CustomerVehicle, DeviceToken, Referral, User, UserRole, AccountDeletionRequest, SupportTicket
 
 
 class UserRoleInline(TabularInline):
@@ -192,3 +192,15 @@ class AccountDeletionRequestAdmin(ModelAdmin):
         ):
             obj.reviewed_at = timezone.now()
         super().save_model(request, obj, form, change)
+
+
+@admin.register(SupportTicket)
+class SupportTicketAdmin(ModelAdmin):
+    list_display = ("id", "user", "status", "created_at")
+    list_filter = ("status",)
+    ordering = ("-created_at",)
+    readonly_fields = ("user", "message", "created_at", "request_id")
+    search_fields = ("=id", "user__phone")
+
+    def has_add_permission(self, request):
+        return False
