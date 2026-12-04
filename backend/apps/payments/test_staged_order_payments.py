@@ -912,7 +912,8 @@ class StagedOrderPaymentServiceTests(TestCase):
             type=WalletTransaction.Type.REFUND,
             status=WalletTransaction.Status.COMPLETED,
         ).exists())
-        self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
+        self.assertEqual(earning.status, WorkerEarning.Status.ON_HOLD)
+        self.assertIn("finance review", earning.hold_reason)
         review = RefundFinanceReview.objects.get(refund=refund)
         self.assertEqual(review.status, RefundFinanceReview.Status.OPEN)
         self.assertEqual(review.context_snapshot["cod_allocation_items"][0]["worker_cash_retained"], "100.00")
