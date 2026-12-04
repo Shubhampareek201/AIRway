@@ -394,17 +394,26 @@ def process_payment_refund(refund_id):
         )
         earning_ids = [row.pk for row in locked_earnings]
         requires_finance_review = any(
-            row.status in (WorkerEarning.Status.RESERVED, WorkerEarning.Status.PAID)
+            row.status in (
+                WorkerEarning.Status.RESERVED,
+                WorkerEarning.Status.PAID,
+                WorkerEarning.Status.RECOVERED,
+            )
             for row in locked_earnings
         )
         if earning_ids and not requires_finance_review:
-            from apps.finance.models import CODCashAllocationItem, CODCashRemittanceOffset
+            from apps.finance.models import (
+                CODCashAllocationItem, CODCashRemittanceOffset, WorkerRecoveryOffset,
+            )
             requires_finance_review = (
                 CODCashAllocationItem.objects.filter(earning_id__in=earning_ids).exists()
                 or CODCashRemittanceOffset.objects.filter(earning_id__in=earning_ids).exists()
+                or WorkerRecoveryOffset.objects.filter(earning_id__in=earning_ids).exists()
             )
         if requires_finance_review:
-            from apps.finance.models import CODCashAllocationItem, CODCashRemittanceOffset
+            from apps.finance.models import (
+                CODCashAllocationItem, CODCashRemittanceOffset, WorkerRecoveryOffset,
+            )
             from .models import RefundFinanceReview
 
             cod_items = list(
@@ -419,6 +428,11 @@ def process_payment_refund(refund_id):
                 CODCashRemittanceOffset.objects.filter(earning_id__in=earning_ids)
                 .values("allocation_id", "earning_id", "amount", "journal_id")
                 .order_by("allocation_id", "earning_id")
+            ) if earning_ids else []
+            recovery_offsets = list(
+                WorkerRecoveryOffset.objects.filter(earning_id__in=earning_ids)
+                .values("recovery_item_id", "earning_id", "amount", "journal_id")
+                .order_by("recovery_item_id", "earning_id")
             ) if earning_ids else []
             context_snapshot = {
                 "earnings": [
@@ -440,6 +454,10 @@ def process_payment_refund(refund_id):
                     {key: str(value) if hasattr(value, "as_tuple") else value for key, value in item.items()}
                     for item in cod_offsets
                 ],
+                "worker_recovery_offsets": [
+                    {key: str(value) if hasattr(value, "as_tuple") else value for key, value in item.items()}
+                    for item in recovery_offsets
+                ],
             }
             # Freeze any still-unpaid portion while finance reviews the exposure.
             # Row locks above serialize this with withdrawal reservation; paid/reserved
@@ -455,7 +473,7 @@ def process_payment_refund(refund_id):
                 updated_at=timezone.now(),
             )
             reason = (
-                "Related worker earnings are already reserved/paid or have COD cash/offset history. "
+                "Related worker earnings are reserved, paid, recovery-offset or have COD cash/offset history. "
                 "Customer credit and gateway refund are blocked until an audited worker-side adjustment "
                 "is posted and verified."
             )
@@ -468,7 +486,7 @@ def process_payment_refund(refund_id):
             )
             refund.failure_reason = (
                 "Paused before any customer credit or gateway refund: related worker earnings "
-                "are already reserved/paid or have COD cash/offset history. Finance must post "
+                "are reserved, paid, recovery-offset or have COD cash/offset history. Finance must post "
                 "and verify an audited adjustment before this refund can proceed."
             )
             refund.status = PaymentRefund.Status.PENDING
