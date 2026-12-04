@@ -736,6 +736,63 @@ def record_payment_capture(payment, *, source="payment"):
             )
     return capture
 
+
+def record_payment_refund_component(refund, *, component):
+    """Journal one refund component only after its destination is confirmed."""
+    from apps.payments.models import PaymentRefund
+
+    payment = refund.payment
+    if component == "wallet":
+        amount = _money(refund.wallet_amount)
+        if amount <= 0 or refund.wallet_component_status != PaymentRefund.ComponentStatus.CREDITED:
+            return None
+        confirmed_at = refund.wallet_credited_at
+        destination_code = "2020"
+        memo = "Customer wallet refund credited"
+    elif component == "gateway":
+        amount = _money(refund.gateway_amount)
+        if amount <= 0 or refund.gateway_component_status != PaymentRefund.ComponentStatus.PROCESSED:
+            return None
+        if payment.method == "cod" or not payment.razorpay_payment_id or not refund.gateway_refund_id:
+            raise InvalidJournal("A confirmed Razorpay refund requires its original payment and refund references.")
+        confirmed_at = refund.gateway_processed_at
+        destination_code = "1010"
+        memo = "Razorpay refund confirmed by gateway"
+    else:
+        raise InvalidJournal("Refund component must be wallet or gateway.")
+
+    if confirmed_at is None:
+        raise InvalidJournal("A refund component cannot be journalled without its confirmed timestamp.")
+
+    capture_key = f"payment:{payment.pk}:capture"
+    if not FinanceJournal.objects.filter(
+        idempotency_key=capture_key, status=FinanceJournal.Status.POSTED
+    ).exists():
+        record_payment_capture(payment, source="refund_reconciliation")
+
+    return post_journal(
+        idempotency_key=f"payment-refund:{refund.pk}:{component}",
+        source_type="payment_refund_component",
+        source_id=f"{refund.pk}:{component}",
+        description=f"{component.title()} refund component for refund #{refund.pk}",
+        lines=[
+            {"account_code": "2030", "debit": amount, "credit": 0,
+             "memo": f"Release customer funds liability for refund #{refund.pk}"},
+            {"account_code": destination_code, "debit": 0, "credit": amount,
+             "memo": memo},
+        ],
+        effective_at=confirmed_at,
+        metadata={
+            "refund_id": refund.pk,
+            "payment_id": payment.pk,
+            "booking_id": refund.booking_id,
+            "component": component,
+            "amount": str(amount),
+            "gateway_refund_id": refund.gateway_refund_id if component == "gateway" else "",
+            "currency": "INR",
+        },
+    )
+
 def record_worker_earning_payable(earning, *, funding_source="customer"):
     """Move completed-service funds into the worker liability exactly once.
 
