@@ -254,6 +254,89 @@ class CODCashRemittanceOffset(TimeStampedModel):
         return f"COD offset #{self.pk} · allocation #{self.allocation_id} · earning #{self.earning_id} · ₹{self.amount}"
 
 
+
+class WorkerRecoveryCase(TimeStampedModel):
+    """Audited recovery exposure created only for worker earnings actually paid by AIRway."""
+    refund_review = models.OneToOneField("payments.RefundFinanceReview", on_delete=models.PROTECT, related_name="worker_recovery_case")
+    worker = models.ForeignKey("workers.WorkerProfile", on_delete=models.PROTECT, related_name="recovery_cases")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_worker_recovery_cases")
+    note = models.TextField()
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    created_journal = models.OneToOneField(FinanceJournal, on_delete=models.PROTECT, related_name="worker_recovery_case")
+    objects = ImmutableLedgerQuerySet.as_manager()
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [models.CheckConstraint(condition=Q(total_amount__gt=0), name="worker_recovery_case_positive")]
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Worker recovery cases are immutable; create a reversal or adjustment.")
+        return super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Worker recovery cases cannot be deleted.")
+
+
+class WorkerRecoveryItem(TimeStampedModel):
+    """Immutable recovery amount attributable to one already-paid worker earning."""
+    recovery_case = models.ForeignKey(WorkerRecoveryCase, on_delete=models.PROTECT, related_name="items")
+    earning = models.ForeignKey("workers.WorkerEarning", on_delete=models.PROTECT, related_name="recovery_items")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    journal = models.OneToOneField(FinanceJournal, on_delete=models.PROTECT, related_name="worker_recovery_item")
+    objects = ImmutableLedgerQuerySet.as_manager()
+    class Meta:
+        ordering = ["pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["recovery_case", "earning"], name="unique_recovery_case_earning"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="worker_recovery_item_positive"),
+        ]
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Worker recovery items are immutable; create a reversal or adjustment.")
+        return super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Worker recovery items cannot be deleted.")
+
+
+class WorkerRecoveryOffset(TimeStampedModel):
+    """Future earning applied once against an older, verified worker recovery."""
+    recovery_item = models.ForeignKey(WorkerRecoveryItem, on_delete=models.PROTECT, related_name="offsets")
+    earning = models.ForeignKey("workers.WorkerEarning", on_delete=models.PROTECT, related_name="recovery_offsets")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    journal = models.OneToOneField(FinanceJournal, on_delete=models.PROTECT, related_name="worker_recovery_offset")
+    objects = ImmutableLedgerQuerySet.as_manager()
+    class Meta:
+        ordering = ["created_at", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["recovery_item", "earning"], name="unique_recovery_offset_pair"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="worker_recovery_offset_positive"),
+        ]
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Worker recovery offsets are immutable; create a reversal or adjustment.")
+        return super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Worker recovery offsets cannot be deleted.")
+
+
+class WorkerRecoveryRemittance(TimeStampedModel):
+    """Verified manual bank/UPI receipt against a worker recovery receivable."""
+    recovery_item = models.ForeignKey(WorkerRecoveryItem, on_delete=models.PROTECT, related_name="remittances")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    reference = models.CharField(max_length=120, unique=True)
+    received_at = models.DateTimeField(default=timezone.now)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="recorded_worker_recovery_remittances")
+    note = models.TextField(blank=True)
+    journal = models.OneToOneField(FinanceJournal, on_delete=models.PROTECT, related_name="worker_recovery_remittance")
+    objects = ImmutableLedgerQuerySet.as_manager()
+    class Meta:
+        ordering = ["-received_at", "-pk"]
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name="worker_recovery_remittance_positive")]
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Worker recovery remittances are immutable; create a reversal or adjustment.")
+        return super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Worker recovery remittances cannot be deleted.")
+
 class CODCashRemittance(TimeStampedModel):
     """Immutable admin-recorded bank/UPI receipt of COD cash from a worker."""
 
