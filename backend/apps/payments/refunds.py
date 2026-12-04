@@ -486,7 +486,7 @@ def process_payment_refund(refund_id):
             )
             refund.failure_reason = (
                 "Paused before any customer credit or gateway refund: related worker earnings "
-                "are reserved, paid, recovery-offset or have COD cash/offset history. Finance must post "
+                "are already reserved/paid, have recovery-offset or COD cash/offset history. Finance must post "
                 "and verify an audited adjustment before this refund can proceed."
             )
             refund.status = PaymentRefund.Status.PENDING
