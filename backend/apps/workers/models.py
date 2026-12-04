@@ -381,6 +381,7 @@ class WorkerWithdrawalRequest(TimeStampedModel):
     class Status(models.TextChoices):
         PENDING = "pending", "Awaiting manual payment"
         PAID = "paid", "Paid"
+        RECOVERED = "recovered", "Settled through recovery offset"
         REJECTED = "rejected", "Rejected"
 
     worker = models.ForeignKey(
