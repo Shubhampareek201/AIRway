@@ -12,8 +12,8 @@ from apps.bookings.models import Booking, BookingDispute, BookingExtraWork, Disp
 from apps.catalog.models import Category, Service
 from apps.core.models import City, Zone
 from apps.notifications.models import Notification
-from apps.payments.admin import PaymentRefundAdmin
-from apps.payments.models import Payment, PaymentRefund
+from apps.payments.admin import PaymentRefundAdmin, RefundFinanceReviewAdminForm
+from apps.payments.models import Payment, PaymentRefund, RefundFinanceReview
 from apps.payments.refunds import (
     _line_stage_amount,
     issue_admin_partial_refund,
@@ -85,6 +85,25 @@ class RefundRetrySafetyTests(TestCase):
             status=PaymentRefund.Status.PENDING,
         )
 
+
+    def test_finance_review_cannot_be_resolved_by_selecting_a_journal_in_admin(self):
+        review = RefundFinanceReview.objects.create(
+            refund=self.refund,
+            reason="Worker payout was already settled.",
+            context_snapshot={"earnings": []},
+        )
+        form = RefundFinanceReviewAdminForm(
+            data={
+                "status": RefundFinanceReview.Status.RESOLVED,
+                "resolution_journal": "",
+                "review_note": "Manually reviewed.",
+            },
+            instance=review,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("status", form.errors)
+        self.assertIn("verified worker-recovery workflow", str(form.errors["status"]))
 
     def test_partial_refund_admin_requires_dedicated_finance_permission(self):
         model_admin = PaymentRefundAdmin(PaymentRefund, AdminSite())
