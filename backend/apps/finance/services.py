@@ -1035,10 +1035,10 @@ def apply_worker_recovery_offsets(*, earning):
         remaining -= amount
     locked.net_amount = remaining
     if remaining == 0:
-        locked.status = WorkerEarning.Status.PAID
-        locked.payout_reference = f"RECOVERY-OFFSET-{locked.pk}"[:100]
-        locked.paid_at = timezone.now()
-        locked.save(update_fields=["net_amount", "status", "payout_reference", "paid_at", "updated_at"])
+        # A ledger offset settles the payable but is not a bank/UPI payout.
+        # Keep payout_reference/paid_at untouched and expose a distinct state.
+        locked.status = WorkerEarning.Status.RECOVERED
+        locked.save(update_fields=["net_amount", "status", "updated_at"])
     else:
         locked.save(update_fields=["net_amount", "updated_at"])
     return locked
