@@ -3,7 +3,10 @@ from decimal import Decimal, InvalidOperation
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
-from .models import (\n    FinanceAccount, FinanceJournal, FinanceJournalEntry,\n    WorkerRecoveryCase, WorkerRecoveryItem, WorkerRecoveryOffset, WorkerRecoveryRemittance,\n)
+from .models import (
+    FinanceAccount, FinanceJournal, FinanceJournalEntry,
+    WorkerRecoveryCase, WorkerRecoveryItem, WorkerRecoveryOffset, WorkerRecoveryRemittance,
+)
 
 
 class InvalidJournal(ValueError):
