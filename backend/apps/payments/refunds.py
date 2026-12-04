@@ -369,13 +369,41 @@ def process_payment_refund(refund_id):
         refund.status = PaymentRefund.Status.PROCESSING
         refund.save(update_fields=["status", "updated_at"])
         from apps.workers.models import WorkerEarning
-        earning_rows = WorkerEarning.objects.filter(
-            booking_id=refund.booking_id,
-            status__in=(WorkerEarning.Status.PENDING, WorkerEarning.Status.AVAILABLE),
-        )
+        earning_rows = WorkerEarning.objects.filter(booking_id=refund.booking_id)
         if refund.extra_work_id:
             earning_rows = earning_rows.filter(extra_work=refund.extra_work)
-        earning_rows.update(
+
+        # A refund must never silently claw back money already paid/reserved to a
+        # worker, COD cash already retained, or future earnings already offset
+        # against a COD receivable. Those flows need a dedicated, audited finance
+        # adjustment before customer money can leave AIRway.
+        locked_earnings = list(
+            earning_rows.select_for_update().order_by("pk")
+        )
+        earning_ids = [row.pk for row in locked_earnings]
+        requires_finance_review = any(
+            row.status in (WorkerEarning.Status.RESERVED, WorkerEarning.Status.PAID)
+            for row in locked_earnings
+        )
+        if earning_ids and not requires_finance_review:
+            from apps.finance.models import CODCashAllocationItem, CODCashRemittanceOffset
+            requires_finance_review = (
+                CODCashAllocationItem.objects.filter(earning_id__in=earning_ids).exists()
+                or CODCashRemittanceOffset.objects.filter(earning_id__in=earning_ids).exists()
+            )
+        if requires_finance_review:
+            refund.failure_reason = (
+                "Paused before any customer credit or gateway refund: related worker earnings "
+                "are already reserved/paid or have COD cash/offset history. Finance must post "
+                "and verify an audited adjustment before this refund can proceed."
+            )
+            refund.save(update_fields=["failure_reason", "updated_at"])
+            _notify_finance_review_required(refund)
+            return refund
+
+        earning_rows.filter(
+            status__in=(WorkerEarning.Status.PENDING, WorkerEarning.Status.AVAILABLE)
+        ).update(
             status=WorkerEarning.Status.ON_HOLD,
             hold_reason="A refund is being processed; finance reconciliation is required.",
             updated_at=timezone.now(),
@@ -520,6 +548,44 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
                 "Razorpay could not complete a refund. AIRway support has been alerted to reconcile it.",
             )
         return refund
+
+
+def _notify_finance_review_required(refund):
+    """Alert customer and staff when a refund is paused to protect settled worker funds."""
+    payload = {"refund_id": refund.pk, "booking_id": refund.booking_id}
+    Notification.objects.get_or_create(
+        user=refund.payment.customer,
+        type=Notification.Type.SYSTEM_ANNOUNCEMENT,
+        title="Refund under finance review",
+        data__refund_id=refund.pk,
+        defaults={
+            "body": (
+                "Your refund request is recorded but temporarily paused while AIRway "
+                "checks the related worker settlement. No duplicate payment or refund "
+                "will be issued during this review."
+            ),
+            "channel": Notification.Channel.IN_APP,
+            "data": payload,
+        },
+    )
+    User = get_user_model()
+    staff_message = (
+        f"Refund #{refund.pk} for booking #{refund.booking_id} is paused before customer "
+        "credit/gateway refund because worker payout or COD settlement history exists. "
+        "Finance must reconcile the worker-side amount before processing it."
+    )
+    for staff_user in User.objects.filter(is_staff=True, is_active=True).only("id"):
+        Notification.objects.get_or_create(
+            user=staff_user,
+            type=Notification.Type.SYSTEM_ANNOUNCEMENT,
+            title="Refund requires finance review",
+            data__refund_id=refund.pk,
+            defaults={
+                "body": staff_message,
+                "channel": Notification.Channel.IN_APP,
+                "data": payload,
+            },
+        )
 
 
 def _notify_refund(refund):
