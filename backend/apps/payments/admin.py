@@ -7,7 +7,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from unfold.admin import ModelAdmin
 
 from apps.bookings.models import BookingExtraWork, BookingDispute
-from .models import Payment, PaymentRefund
+from .models import Payment, PaymentRefund, RefundFinanceReview
 from .refunds import (
     _existing_refund_components,
     _line_stage_amount,
@@ -264,3 +264,27 @@ class PaymentRefundAdmin(ModelAdmin):
             messages.SUCCESS if refund.status == PaymentRefund.Status.PROCESSED else messages.WARNING,
             f"Refund #{refund.pk} recorded: ₹{refund.amount} ({refund.get_status_display()}).",
         )
+
+
+
+@admin.register(RefundFinanceReview)
+class RefundFinanceReviewAdmin(ModelAdmin):
+    list_display = (
+        "id", "refund", "status", "reason", "reviewed_by",
+        "resolution_journal", "created_at", "resolved_at",
+    )
+    list_filter = ("status", "created_at")
+    search_fields = (
+        "refund__id", "refund__booking__id", "refund__payment__id",
+        "reason", "review_note",
+    )
+    readonly_fields = tuple(field.name for field in RefundFinanceReview._meta.fields)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_staff and obj is None
+
+    def has_delete_permission(self, request, obj=None):
+        return False
