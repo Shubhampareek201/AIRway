@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import Address, User
 from apps.catalog.models import Category, Service
 from apps.bookings.models import AppointmentGroup, Booking, BookingAssignment, BookingExtraWork, Order, OrderItem
-from apps.payments.models import Payment, PaymentRefund
+from apps.payments.models import Payment, PaymentRefund, RefundFinanceReview
 from apps.finance.models import FinanceJournal
 from apps.workers.earnings import (
     calculate_worker_earning_net,
@@ -506,6 +506,91 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(retried.payout_reference, "")
         self.assertIsNone(retried.paid_at)
         self.assertIsNone(retried.paid_by)
+
+    def test_future_earning_offset_is_not_recorded_as_a_bank_payout(self):
+        from apps.finance.services import create_worker_recovery_case, get_worker_recovery_due
+
+        self.booking.pricing_snapshot = {"total": "1000.00"}
+        self.booking.save(update_fields=["pricing_snapshot", "updated_at"])
+        self.payment.amount = Decimal("1000.00")
+        self.payment.save(update_fields=["amount", "updated_at"])
+        original = sync_worker_earning(self.booking.pk, self.payment.pk)
+        self.assertEqual(original.net_amount, Decimal("800.00"))
+
+        withdrawal = create_worker_withdrawal_request(self.worker.pk)
+        self.assertEqual(withdrawal.amount, Decimal("800.00"))
+        mark_worker_withdrawal_paid(
+            withdrawal.pk, "UTR-RECOVERY-ORIGINAL-800", self.admin_user,
+        )
+        original.refresh_from_db()
+        self.assertEqual(original.status, WorkerEarning.Status.PAID)
+
+        refund = PaymentRefund.objects.create(
+            payment=self.payment,
+            booking=self.booking,
+            amount=Decimal("100.00"),
+            wallet_amount=Decimal("0.00"),
+            gateway_amount=Decimal("100.00"),
+            reason=PaymentRefund.Reason.ADMIN_ADJUSTMENT,
+            status=PaymentRefund.Status.PENDING,
+        )
+        review = RefundFinanceReview.objects.create(
+            refund=refund,
+            reason="Worker payout already settled.",
+            context_snapshot={
+                "earnings": [{
+                    "earning_id": original.pk,
+                    "worker_id": self.worker.pk,
+                    "status": WorkerEarning.Status.PAID,
+                    "net_amount": "800.00",
+                    "gross_amount": "1000.00",
+                    "payment_id": self.payment.pk,
+                }],
+                "cod_allocation_items": [],
+                "cod_remittance_offsets": [],
+            },
+        )
+        create_worker_recovery_case(
+            refund_review=review,
+            worker=self.worker,
+            items=[{"earning_id": original.pk, "amount": "100.00"}],
+            created_by=self.admin_user,
+            note="Recover the already-paid worker amount for the approved customer refund.",
+        )
+
+        future_booking = Booking.objects.create(
+            customer=self.customer,
+            address=self.booking.address,
+            service=self.booking.service,
+            booking_mode=Booking.BookingMode.SCHEDULED,
+            scheduled_at=timezone.now() + timedelta(days=2),
+            status=Booking.Status.COMPLETED,
+            pricing_snapshot={"total": "100.00"},
+            completed_at=timezone.now(),
+        )
+        BookingAssignment.objects.create(
+            booking=future_booking,
+            worker=self.worker,
+            completed_at=timezone.now(),
+        )
+        future_payment = Payment.objects.create(
+            booking=future_booking,
+            customer=self.customer,
+            stage=Payment.Stage.LEGACY,
+            amount=Decimal("100.00"),
+            method=Payment.Method.RAZORPAY,
+            status=Payment.Status.PAID,
+            paid_at=timezone.now(),
+        )
+
+        future_earning = sync_worker_earning(future_booking.pk, future_payment.pk)
+
+        self.assertEqual(future_earning.net_amount, Decimal("0.00"))
+        self.assertEqual(future_earning.status, WorkerEarning.Status.RECOVERED)
+        self.assertEqual(future_earning.payout_reference, "")
+        self.assertIsNone(future_earning.paid_at)
+        self.assertIsNone(future_earning.paid_by)
+        self.assertEqual(get_worker_recovery_due(worker_id=self.worker.pk), Decimal("20.00"))
 
     def test_missing_commission_rate_holds_earning_without_guessing_net(self):
         self.worker.commission_rate = None
