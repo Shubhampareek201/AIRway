@@ -304,7 +304,8 @@ class _AddressSearchScreenState
                 decoration: InputDecoration(
                   hintText: AirwayText.tr('Search area, address or PIN', 'इलाका, पता या PIN खोजें'),
                   prefixIcon: const Icon(Icons.search),
-                  suffixIcon: IconButton(
+                  suffixIcon: _controller.text.isEmpty ? null : IconButton(
+                    tooltip: AirwayText.tr('Clear search', 'खोज हटाएँ'),
                     onPressed: () {
                       _controller.clear();
                       _onQueryChanged('');
@@ -328,11 +329,12 @@ class _AddressSearchScreenState
                         final place = _places[index];
 
                         return ListTile(
-                          leading: Icon(
-                            place.type == 'zone'
+                          leading: CircleAvatar(
+                            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                            child: Icon(place.type == 'zone'
                                 ? Icons.home_work_outlined
                                 : Icons.location_on_outlined,
-                            color: color,
+                            color: color),
                           ),
                           title: Text(place.name),
                           subtitle: place.hasLocation
@@ -346,7 +348,7 @@ class _AddressSearchScreenState
                         );
                       },
                     )
-                  : Center(
+                  : _loading ? const SizedBox.shrink() : Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
