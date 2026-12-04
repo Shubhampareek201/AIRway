@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'order_statement.dart';
+import 'package:airway/core/theme/airway_colors.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,12 +23,12 @@ class CustomerOrderScreen extends StatefulWidget {
 }
 
 class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
-  static const violet = Color(0xFF6C4AE3);
+  static const accent = AirwayColors.primary;
   static const ink = Color(0xFF1E2923);
-  static const sub = Color(0xFF748078);
+  static const sub = AirwayColors.textSecondary;
   static const bg = Color(0xFFFFFFFF);
-  static const pale = Color(0xFFF1EDFF);
-  static const line = Color(0xFFE8E2F5);
+  static const pale = AirwayColors.primarySoft;
+  static const line = AirwayColors.border;
 
   final Razorpay razorpay = Razorpay();
   final TextEditingController walletAmountController = TextEditingController(text: '0.00');
@@ -218,7 +219,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Icon(Icons.account_balance_wallet_outlined, size: 16, color: violet),
+            const Icon(Icons.account_balance_wallet_outlined, size: 16, color: accent),
             const SizedBox(width: 6),
             const Text(
               'Refund for this additional work',
@@ -244,10 +245,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       for (final proposal in proposals)
         Container(
           margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(color: const Color(0xFFFBFAFF), borderRadius: BorderRadius.circular(15), border: Border.all(color: const Color(0xFFE8E2F5))),
+          decoration: BoxDecoration(color: const Color(0xFFFBFAFF), borderRadius: BorderRadius.circular(15), border: Border.all(color: const AirwayColors.border)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              const Icon(Icons.add_task_rounded, color: violet, size: 18), const SizedBox(width: 7),
+              const Icon(Icons.add_task_rounded, color: accent, size: 18), const SizedBox(width: 7),
               const Expanded(child: Text('Additional work request', style: TextStyle(fontWeight: FontWeight.w900, color: ink))),
               Text('₹' + amount(proposal['total_amount']).toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
             ]),
@@ -264,7 +265,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
-                color: const Color(0xFFF1EDFF),
+                color: const AirwayColors.primarySoft,
                 borderRadius: BorderRadius.circular(9),
               ),
               child: Text(
@@ -272,7 +273,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                   : proposal['status'] == 'approved'
                     ? 'Approved • ' + (proposal['payment_choice'] == 'separate' ? 'Separate payment' : 'Added to appointment balance') + ' • ' + (proposal['payment_status'] == 'paid' ? 'Paid' : 'Payment pending')
                     : 'Request ' + proposal['status'].toString(),
-                style: const TextStyle(color: violet, fontSize: 12, fontWeight: FontWeight.w800),
+                style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w800),
               ),
             ),
             _extraWorkRefundSection(row, proposal),
@@ -382,7 +383,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            icon: const Icon(Icons.verified_rounded, color: violet, size: 48),
+            icon: const Icon(Icons.verified_rounded, color: accent, size: 48),
             title: Text(AirwayText.tr('Payment successful', 'भुगतान सफल')),
             content: Text(
               paidByWallet
@@ -457,7 +458,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            icon: Icon(extraPaid ? Icons.verified_rounded : Icons.hourglass_top_rounded, color: extraPaid ? violet : sub, size: 44),
+            icon: Icon(extraPaid ? Icons.verified_rounded : Icons.hourglass_top_rounded, color: extraPaid ? accent : sub, size: 44),
             title: Text(extraPaid ? 'Extra-work payment successful' : 'Extra-work payment not confirmed'),
             content: Text(extraPaid
                 ? 'Your approved additional work payment has been verified.'
@@ -493,7 +494,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                 : refunded
                     ? Icons.currency_rupee_rounded
                     : Icons.hourglass_top_rounded,
-            color: paid ? violet : sub,
+            color: paid ? accent : sub,
             size: 48,
           ),
           title: Text(title),
@@ -692,7 +693,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Row(children: [
-          Icon(Icons.support_agent_rounded, color: violet, size: 17),
+          Icon(Icons.support_agent_rounded, color: accent, size: 17),
           SizedBox(width: 7),
           Text('Your AIRway support reports', style: TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12)),
         ]),
@@ -705,7 +706,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             )),
             Text(
               (item['status']?.toString() ?? 'open').replaceAll('_', ' ').toUpperCase(),
-              style: const TextStyle(fontWeight: FontWeight.w800, color: violet, fontSize: 10),
+              style: const TextStyle(fontWeight: FontWeight.w800, color: accent, fontSize: 10),
             ),
           ]),
           if ((item['resolution_note']?.toString() ?? '').isNotEmpty) ...[
@@ -750,7 +751,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Row(children: [
-          Icon(Icons.replay_circle_filled_rounded, color: violet, size: 17),
+          Icon(Icons.replay_circle_filled_rounded, color: accent, size: 17),
           SizedBox(width: 7),
           Expanded(child: Text('No-charge service recovery', style: TextStyle(fontWeight: FontWeight.w900, color: ink, fontSize: 12))),
         ]),
@@ -771,7 +772,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             )),
             const SizedBox(width: 8),
             Expanded(child: FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: violet),
+              style: FilledButton.styleFrom(backgroundColor: accent),
               onPressed: responding ? null : () => _respondToRework(proposalId, int.tryParse(item['id']?.toString() ?? '') ?? 0, true),
               child: responding
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
@@ -1118,7 +1119,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         IconButton(onPressed: loading ? null : () => loadOrder(), icon: const Icon(Icons.refresh_rounded))],
     ),
     body: loading
-      ? const Center(child: CircularProgressIndicator(color: violet))
+      ? const Center(child: CircularProgressIndicator(color: accent))
       : error != null
         ? emptyState('Could not load order', error!, Icons.error_outline, () => loadOrder())
         : orderBody(),
@@ -1279,7 +1280,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                     height: 30,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(9)),
-                    child: Text('${visit['visit_number'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w900, color: violet)),
+                    child: Text('${visit['visit_number'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w900, color: accent)),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -1361,7 +1362,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             )),
           ),
           Text(formatted, style: TextStyle(
-            color: valueColor ?? (isTotal ? violet : ink),
+            color: valueColor ?? (isTotal ? accent : ink),
             fontWeight: isTotal ? FontWeight.w900 : FontWeight.w700,
             fontSize: isTotal ? 16 : 12,
           )),
@@ -1452,7 +1453,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                               : 'Pay the $initialPaymentLabel to start worker matching. This page refreshes automatically.',
                   style: const TextStyle(color: sub, height: 1.4)),
               const SizedBox(height: 12),
-              Text(AirwayText.tr('Order total ₹${total.toStringAsFixed(0)}', 'ऑर्डर कुल ₹${total.toStringAsFixed(0)}'), style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w900, color: violet)),
+              Text(AirwayText.tr('Order total ₹${total.toStringAsFixed(0)}', 'ऑर्डर कुल ₹${total.toStringAsFixed(0)}'), style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w900, color: accent)),
             ]),
           ),
           if (orderSubtotal > 0 || orderDiscount > 0 || orderTax > 0) ...[
@@ -1566,7 +1567,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                 const SizedBox(height: 5),
                 Text(AirwayText.tr('Order total ₹${total.toStringAsFixed(2)}', 'ऑर्डर कुल ₹${total.toStringAsFixed(2)}'), style: const TextStyle(color: sub)),
                 const SizedBox(height: 3),
-                Text(AirwayText.tr('Due now ₹${dueNow.toStringAsFixed(2)}', 'अभी देय ₹${dueNow.toStringAsFixed(2)}'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: violet)),
+                Text(AirwayText.tr('Due now ₹${dueNow.toStringAsFixed(2)}', 'अभी देय ₹${dueNow.toStringAsFixed(2)}'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: accent)),
               ]),
             ),
             const SizedBox(height: 10),
@@ -1624,7 +1625,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                       Text(AirwayText.tr('Pay online', 'ऑनलाइन भुगतान करें'), style: TextStyle(fontWeight: FontWeight.w900, color: ink)),
                       Text(
                         '₹${(dueNow - selectedWalletAmount).clamp(0, dueNow).toStringAsFixed(2)}',
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: violet),
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: accent),
                       ),
                     ],
                   ),
@@ -1681,7 +1682,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            Icon(Icons.calendar_month_rounded, color: violet, size: 19),
+            Icon(Icons.calendar_month_rounded, color: accent, size: 19),
             const SizedBox(width: 8),
             Text(AirwayText.tr('Your appointments', 'आपके अपॉइंटमेंट'),
                 style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
@@ -1716,7 +1717,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                       height: 28,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(9)),
-                      child: Text(groupNumber, style: const TextStyle(color: violet, fontWeight: FontWeight.w900)),
+                      child: Text(groupNumber, style: const TextStyle(color: accent, fontWeight: FontWeight.w900)),
                     ),
                     const SizedBox(width: 9),
                     Expanded(child: Column(
@@ -1732,7 +1733,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                         ),
                       ],
                     )),
-                    Text(statusLabel(groupStatus), style: const TextStyle(color: violet, fontSize: 11, fontWeight: FontWeight.w700)),
+                    Text(statusLabel(groupStatus), style: const TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w700)),
                   ]),
                   if (serviceNames.isNotEmpty)
                     Padding(
@@ -1819,7 +1820,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: line)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Icon(Icons.calendar_month_rounded, color: violet, size: 19),
+          Icon(Icons.calendar_month_rounded, color: accent, size: 19),
           SizedBox(width: 8),
           Text(AirwayText.tr('Your service schedule', 'आपका सेवा शेड्यूल'), style: TextStyle(fontWeight: FontWeight.w900, color: ink)),
         ]),
@@ -1833,7 +1834,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
               width: 28, height: 28,
               alignment: Alignment.center,
               decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(9)),
-              child: Text('${i + 1}', style: const TextStyle(color: violet, fontWeight: FontWeight.w900)),
+              child: Text('${i + 1}', style: const TextStyle(color: accent, fontWeight: FontWeight.w900)),
             ),
             const SizedBox(width: 10),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1920,7 +1921,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                 'Appointment ${row['appointment_group_number']}',
                 'अपॉइंटमेंट ${row['appointment_group_number']}',
               ),
-              style: const TextStyle(color: violet, fontSize: 11, fontWeight: FontWeight.w800),
+              style: const TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w800),
             ),
           ),
         if (row['appointment_group_message']?.toString().trim().isNotEmpty == true)
@@ -1938,7 +1939,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         if (snapshot['unit_label']?.toString().isNotEmpty ?? false)
           Text('${row['quantity']} ${snapshot['unit_label']}', style: const TextStyle(color: sub, fontSize: 12)),
         const SizedBox(height: 6),
-        Text(statusLabel(status), style: const TextStyle(color: violet, fontWeight: FontWeight.w700, fontSize: 12)),
+        Text(statusLabel(status), style: const TextStyle(color: accent, fontWeight: FontWeight.w700, fontSize: 12)),
         if (row['form_responses'] is List && (row['form_responses'] as List).isNotEmpty) ...[
           const SizedBox(height: 10),
           Text(AirwayText.tr('Service details', 'सेवा का विवरण'), style: TextStyle(fontWeight: FontWeight.w800, color: ink)),
@@ -2043,14 +2044,14 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
               border: Border.all(color: const Color(0xFFB9D4C0)),
             ),
             child: Row(children: [
-              const Icon(Icons.lock_clock_outlined, color: violet),
+              const Icon(Icons.lock_clock_outlined, color: accent),
               const SizedBox(width: 10),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(AirwayText.tr('Service completion code', 'सेवा पूरी करने का कोड'), style: TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12)),
                 const SizedBox(height: 3),
                 SelectableText(
                   row['completion_otp']['code'].toString(),
-                  style: const TextStyle(fontSize: 24, letterSpacing: 5, fontWeight: FontWeight.w900, color: violet),
+                  style: const TextStyle(fontSize: 24, letterSpacing: 5, fontWeight: FontWeight.w900, color: accent),
                 ),
                 Text(AirwayText.tr('Share with your assigned professional after the service is finished.', 'सेवा पूरी होने के बाद यह कोड अपने असाइन किए गए प्रोफ़ेशनल को बताएँ।'), style: TextStyle(fontSize: 11, color: sub)),
               ])),
@@ -2068,7 +2069,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         if (scheduled.isNotEmpty) ...[
           const SizedBox(height: 8),
           Row(children: [
-            const Icon(Icons.event_available_rounded, size: 15, color: violet),
+            const Icon(Icons.event_available_rounded, size: 15, color: accent),
             const SizedBox(width: 6),
             Expanded(child: Text(AirwayText.tr('Service time: $scheduled', 'सेवा का समय: $scheduled'), style: const TextStyle(color: sub, fontSize: 12, fontWeight: FontWeight.w600))),
           ]),
@@ -2192,7 +2193,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             Text(AirwayText.tr('Repair estimate including tax', 'टैक्स सहित मरम्मत अनुमान'), style: TextStyle(fontWeight: FontWeight.w800, color: ink)),
             Text('₹${amount(quote['total_amount']).toStringAsFixed(2)}',
-                style: const TextStyle(fontWeight: FontWeight.w900, color: violet, fontSize: 16)),
+                style: const TextStyle(fontWeight: FontWeight.w900, color: accent, fontSize: 16)),
           ]),
           if (amount(quote['inspection_fee_credit']) > 0) ...[
             const Divider(height: 16),
@@ -2203,7 +2204,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             const SizedBox(height: 5),
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Text(AirwayText.tr('Remaining repair balance', 'मरम्मत का बाकी भुगतान'), style: const TextStyle(color: ink, fontWeight: FontWeight.w900, fontSize: 13)),
-              Text('₹${(amount(quote['total_amount']) - amount(quote['inspection_fee_credit'])).clamp(0, double.infinity).toStringAsFixed(2)}', style: const TextStyle(color: violet, fontWeight: FontWeight.w900, fontSize: 15)),
+              Text('₹${(amount(quote['total_amount']) - amount(quote['inspection_fee_credit'])).clamp(0, double.infinity).toStringAsFixed(2)}', style: const TextStyle(color: accent, fontWeight: FontWeight.w900, fontSize: 15)),
             ]),
           ],
           if (quote['notes']?.toString().isNotEmpty == true) ...[
@@ -2401,7 +2402,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.account_balance_wallet_outlined, color: violet, size: 19),
+              Icon(Icons.account_balance_wallet_outlined, color: accent, size: 19),
               SizedBox(width: 7),
               Text(AirwayText.tr('Refund updates', 'रिफंड अपडेट'), style: TextStyle(fontWeight: FontWeight.w900, color: ink)),
             ],
@@ -2447,7 +2448,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         Row(
           children: [
             Expanded(child: Text(statusText, style: TextStyle(fontWeight: FontWeight.w800, color: statusColor))),
-            Text('₹${amountValue.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w900, color: violet)),
+            Text('₹${amountValue.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w900, color: accent)),
           ],
         ),
         const SizedBox(height: 4),
@@ -2466,7 +2467,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     child: Padding(
       padding: const EdgeInsets.all(28),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 58, color: violet),
+        Icon(icon, size: 58, color: accent),
         const SizedBox(height: 16),
         Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: ink)),
         const SizedBox(height: 8),
