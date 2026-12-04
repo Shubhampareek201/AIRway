@@ -947,11 +947,14 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
     normalized = {}
     for row in items or []:
         try:
-            earning_id = int(row["earning_id"])
+            raw_earning_id = Decimal(str(row["earning_id"]))
+            if not raw_earning_id.is_finite() or raw_earning_id != raw_earning_id.to_integral_value():
+                raise InvalidJournal("Recovery earning IDs must be whole positive integers.")
+            earning_id = int(raw_earning_id)
             amount = _money(row["amount"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, InvalidOperation):
             raise InvalidJournal("Each recovery item needs a valid earning ID and amount.")
-        if amount <= 0 or earning_id in normalized:
+        if earning_id <= 0 or amount <= 0 or earning_id in normalized:
             raise InvalidJournal("Recovery amounts must be positive and each earning may appear only once.")
         normalized[earning_id] = amount
     if not normalized:
