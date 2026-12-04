@@ -2,7 +2,9 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
+
+from .admin import WorkerRecoveryCaseAdminForm
 
 from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
 from .services import (
@@ -373,3 +375,30 @@ class FinanceLedgerTests(TestCase):
         self.assertEqual(recovery_codes, {"1040", "5030"})
         self.assertEqual(offset_codes, {"1040", "2000"})
         self.assertNotIn("1020", recovery_codes | offset_codes)
+
+
+
+class WorkerRecoveryAdminFormTests(SimpleTestCase):
+    def test_recovery_items_json_normalizes_amounts(self):
+        form = WorkerRecoveryCaseAdminForm()
+        form.cleaned_data = {
+            "items_json": '[{"earning_id": 123, "amount": "250.5"}]'
+        }
+        items = form.clean_items_json()
+        self.assertEqual(items, [{"earning_id": 123, "amount": "250.50"}])
+
+    def test_recovery_items_json_rejects_duplicate_shape_and_non_positive_amounts(self):
+        form = WorkerRecoveryCaseAdminForm()
+        form.cleaned_data = {"items_json": '[{"earning_id": 123, "amount": "0"}]'}
+        with self.assertRaises(ValidationError):
+            form.clean_items_json()
+
+        form.cleaned_data = {"items_json": '[{"earning_id": 123, "amount": "5", "worker_id": 9}]'}
+        with self.assertRaises(ValidationError):
+            form.clean_items_json()
+
+    def test_recovery_items_json_requires_a_non_empty_list(self):
+        form = WorkerRecoveryCaseAdminForm()
+        form.cleaned_data = {"items_json": "[]"}
+        with self.assertRaises(ValidationError):
+            form.clean_items_json()
