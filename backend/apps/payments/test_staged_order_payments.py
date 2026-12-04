@@ -846,6 +846,108 @@ class StagedOrderPaymentServiceTests(TestCase):
             )
 
 
+    def test_refund_pauses_before_customer_credit_when_cod_cash_was_allocated(self):
+        from apps.finance.models import CODCashAllocation, CODCashAllocationItem
+        from apps.payments.models import PaymentRefund
+        from apps.payments.refunds import process_payment_refund
+        from apps.workers.models import WorkerEarning
+        from apps.wallet.models import Wallet
+
+        now = timezone.now()
+        payment = Payment.objects.create(
+            order=self.order,
+            customer=self.customer,
+            stage=Payment.Stage.BALANCE,
+            amount=Decimal("100.00"),
+            method=Payment.Method.COD,
+            status=Payment.Status.PAID,
+            paid_at=now,
+        )
+        earning = WorkerEarning.objects.create(
+            worker=self.worker,
+            booking=self.booking,
+            payment=payment,
+            gross_amount=Decimal("1000.00"),
+            net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.AVAILABLE,
+        )
+        allocation = CODCashAllocation.objects.create(
+            payment=payment,
+            worker=self.worker,
+            cash_collected=Decimal("100.00"),
+            worker_cash_retained=Decimal("100.00"),
+            airway_remittance_due=Decimal("0.00"),
+            additional_worker_payout_due=Decimal("100.00"),
+            cash_received_at=now,
+        )
+        CODCashAllocationItem.objects.create(
+            allocation=allocation,
+            earning=earning,
+            worker_payout=Decimal("200.00"),
+            worker_cash_retained=Decimal("100.00"),
+            additional_worker_payout_due=Decimal("100.00"),
+        )
+        refund = PaymentRefund.objects.create(
+            payment=payment,
+            booking=self.booking,
+            amount=Decimal("20.00"),
+            wallet_amount=Decimal("20.00"),
+            gateway_amount=Decimal("0.00"),
+            reason=PaymentRefund.Reason.ADMIN_ADJUSTMENT,
+            status=PaymentRefund.Status.PENDING,
+        )
+
+        result = process_payment_refund(refund.pk)
+        result.refresh_from_db()
+        earning.refresh_from_db()
+        self.assertEqual(result.status, PaymentRefund.Status.PENDING)
+        self.assertIn("COD cash/offset history", result.failure_reason)
+        self.assertFalse(Wallet.objects.filter(user=self.customer).exists())
+        self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
+
+    def test_refund_pauses_before_customer_credit_when_worker_earning_is_paid(self):
+        from apps.payments.models import PaymentRefund
+        from apps.payments.refunds import process_payment_refund
+        from apps.workers.models import WorkerEarning
+        from apps.wallet.models import Wallet
+
+        payment = Payment.objects.create(
+            order=self.order,
+            customer=self.customer,
+            stage=Payment.Stage.BALANCE,
+            amount=Decimal("100.00"),
+            method=Payment.Method.RAZORPAY,
+            status=Payment.Status.PAID,
+            razorpay_payment_id="pay_refund_finance_safety",
+            paid_at=timezone.now(),
+        )
+        WorkerEarning.objects.create(
+            worker=self.worker,
+            booking=self.booking,
+            payment=payment,
+            gross_amount=Decimal("1000.00"),
+            net_amount=Decimal("200.00"),
+            status=WorkerEarning.Status.PAID,
+            paid_at=timezone.now(),
+            payout_reference="UTR-ALREADY-PAID",
+        )
+        refund = PaymentRefund.objects.create(
+            payment=payment,
+            booking=self.booking,
+            amount=Decimal("20.00"),
+            wallet_amount=Decimal("20.00"),
+            gateway_amount=Decimal("0.00"),
+            reason=PaymentRefund.Reason.ADMIN_ADJUSTMENT,
+            status=PaymentRefund.Status.PENDING,
+        )
+
+        result = process_payment_refund(refund.pk)
+        result.refresh_from_db()
+        self.assertEqual(result.status, PaymentRefund.Status.PENDING)
+        self.assertIn("already reserved/paid", result.failure_reason)
+        self.assertFalse(Wallet.objects.filter(user=self.customer).exists())
+
+
 class GatewayFeeSnapshotTests(TestCase):
     def test_records_confirmed_gateway_fee_and_fee_gst_in_rupees(self):
         from types import SimpleNamespace
