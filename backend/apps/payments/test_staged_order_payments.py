@@ -12,6 +12,7 @@ from apps.core.models import City, Zone
 from apps.workers.models import WorkerProfile, WorkerService, WorkerZone, WorkerSchedule
 from apps.payments.models import Payment
 from apps.payments.views import create_or_get_order_payment
+from apps.wallet.models import WalletTransaction
 
 
 @override_settings(ORDER_ADVANCE_PERCENTAGE=30)
