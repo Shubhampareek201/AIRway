@@ -906,6 +906,16 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
     if len(earnings) != len(normalized):
         raise InvalidJournal("Every recovery earning must belong to the selected worker.")
     from .models import CODCashAllocationItem, CODCashRemittanceOffset
+    from apps.payments.models import Payment
+    snapshot_rows = {
+        int(row.get("earning_id")): row
+        for row in (review.context_snapshot or {}).get("earnings", [])
+        if row.get("earning_id") is not None
+    }
+    if set(snapshot_rows) != set(normalized):
+        raise InvalidJournal("Recovery items must exactly match the worker earnings frozen in this refund review.")
+    if review.refund.amount <= 0:
+        raise InvalidJournal("The linked refund amount is invalid.")
     if CODCashAllocationItem.objects.filter(earning_id__in=normalized).exists() or CODCashRemittanceOffset.objects.filter(earning_id__in=normalized).exists():
         raise InvalidJournal("COD-retained or COD-offset earnings require separate COD reconciliation and cannot enter this recovery workflow.")
     total = Decimal("0.00")
@@ -913,6 +923,10 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
     for earning in earnings:
         if earning.status != WorkerEarning.Status.PAID or earning.paid_at is None or not earning.payout_reference:
             raise InvalidJournal(f"Earning #{earning.pk} has no verified completed payout.")
+        if earning.payment_id and earning.payment.method == Payment.Method.COD:
+            raise InvalidJournal("COD earnings cannot be treated as a direct AIRway payout recovery.")
+        if int(snapshot_rows[earning.pk].get("worker_id") or 0) != worker.pk:
+            raise InvalidJournal("The refund review snapshot does not match the selected worker.")
         payout = FinanceJournal.objects.filter(
             idempotency_key=f"worker-earning:{earning.pk}:payout",
             status=FinanceJournal.Status.POSTED,
@@ -932,6 +946,8 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
         refund_review=review, worker=worker, created_by=created_by,
         note=clean_note, total_amount=total,
     )
+    if total > _money(review.refund.amount):
+        raise InvalidJournal("Total worker recovery cannot exceed the linked customer refund amount.")
     for earning in earnings:
         amount = normalized[earning.pk]
         journal = post_journal(
