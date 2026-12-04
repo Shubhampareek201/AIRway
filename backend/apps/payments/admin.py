@@ -168,7 +168,7 @@ class PaymentRefundAdmin(ModelAdmin):
     form = PaymentRefundAdminForm
     list_display = (
         "id", "booking", "dispute", "extra_work", "payment", "amount", "wallet_amount",
-        "gateway_amount", "reason", "status", "requested_by",
+        "gateway_amount", "reason", "status", "wallet_component_status", "gateway_component_status", "requested_by",
         "gateway_refund_id", "failure_summary", "created_at",
     )
     list_filter = ("status", "reason", "created_at")
@@ -178,8 +178,9 @@ class PaymentRefundAdmin(ModelAdmin):
     )
     readonly_fields = (
         "payment", "booking", "dispute", "extra_work", "order_item", "amount", "wallet_amount",
-        "gateway_amount", "reason", "status", "gateway_refund_id",
-        "failure_reason", "processed_at", "requested_by", "admin_note",
+        "gateway_amount", "reason", "status", "wallet_component_status",
+        "gateway_component_status", "wallet_credited_at", "gateway_processed_at",
+        "gateway_refund_id", "failure_reason", "processed_at", "requested_by", "admin_note",
         "idempotency_key", "created_at", "updated_at",
     )
 
