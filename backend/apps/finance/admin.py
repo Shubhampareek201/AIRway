@@ -1,4 +1,7 @@
-from decimal import Decimal
+import json
+from decimal import Decimal, InvalidOperation
+
+from django import forms
 
 from django.contrib import admin
 from django.core.exceptions import ValidationError
@@ -190,22 +193,109 @@ class WorkerRecoveryItemInline(admin.TabularInline):
         return False
 
 
+class WorkerRecoveryCaseAdminForm(forms.ModelForm):
+    items_json = forms.CharField(
+        label="Paid earning recovery amounts (JSON)",
+        widget=forms.Textarea(attrs={"rows": 6, "spellcheck": "false"}),
+        help_text=(
+            'Enter a JSON array such as [{"earning_id": 123, "amount": "250.00"}]. '
+            "Use only earning IDs shown in the refund review snapshot. Amounts must be "
+            "within the verified bank/UPI payout and the linked refund amount."
+        ),
+    )
+
+    class Meta:
+        model = WorkerRecoveryCase
+        fields = ("refund_review", "worker", "note")
+        widgets = {"note": forms.Textarea(attrs={"rows": 3})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from apps.payments.models import RefundFinanceReview
+        self.fields["refund_review"].queryset = RefundFinanceReview.objects.filter(
+            status__in=(
+                RefundFinanceReview.Status.OPEN,
+                RefundFinanceReview.Status.IN_REVIEW,
+            ),
+            worker_recovery_case__isnull=True,
+        ).select_related("refund", "refund__booking")
+        self.fields["note"].required = True
+        self.fields["note"].help_text = (
+            "Required audit explanation for the worker-side recovery decision."
+        )
+
+    def clean_items_json(self):
+        raw = self.cleaned_data["items_json"]
+        try:
+            items = json.loads(raw, parse_float=Decimal, parse_int=int)
+        except (TypeError, ValueError, InvalidOperation):
+            raise forms.ValidationError("Enter valid JSON containing a list of earning IDs and amounts.")
+        if not isinstance(items, list) or not items:
+            raise forms.ValidationError("At least one paid earning recovery item is required.")
+        for item in items:
+            if not isinstance(item, dict) or set(item) != {"earning_id", "amount"}:
+                raise forms.ValidationError(
+                    'Each item must contain exactly "earning_id" and "amount".'
+                )
+            try:
+                earning_id = int(item["earning_id"])
+                amount = Decimal(str(item["amount"])).quantize(Decimal("0.01"))
+            except (TypeError, ValueError, InvalidOperation, OverflowError):
+                raise forms.ValidationError("Every earning ID and amount must be valid.")
+            if earning_id <= 0 or not amount.is_finite() or amount <= 0:
+                raise forms.ValidationError("Earning IDs and recovery amounts must be positive.")
+            item["earning_id"] = earning_id
+            item["amount"] = str(amount)
+        return items
+
+
 @admin.register(WorkerRecoveryCase)
 class WorkerRecoveryCaseAdmin(ModelAdmin):
+    form = WorkerRecoveryCaseAdminForm
     list_display = ("id", "refund_review", "worker", "total_amount", "created_by", "created_at")
     list_filter = ("created_at",)
     search_fields = ("refund_review__refund__id", "worker__user__phone", "note")
     readonly_fields = tuple(field.name for field in WorkerRecoveryCase._meta.fields)
     inlines = (WorkerRecoveryItemInline,)
 
+    def get_fields(self, request, obj=None):
+        if obj is None:
+            return ("refund_review", "worker", "items_json", "note")
+        return self.readonly_fields
+
+    def get_readonly_fields(self, request, obj=None):
+        return () if obj is None else self.readonly_fields
+
     def has_add_permission(self, request):
-        return False
+        return request.user.is_staff and request.user.has_perm("finance.add_workerrecoverycase")
 
     def has_change_permission(self, request, obj=None):
         return False
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            raise ValidationError("Worker recovery cases are immutable.")
+        from .services import IdempotencyConflict, InvalidJournal, create_worker_recovery_case
+        try:
+            case = create_worker_recovery_case(
+                refund_review=form.cleaned_data["refund_review"],
+                worker=obj.worker,
+                items=form.cleaned_data["items_json"],
+                created_by=request.user,
+                note=form.cleaned_data["note"],
+            )
+        except (IdempotencyConflict, InvalidJournal) as exc:
+            raise ValidationError(str(exc))
+        obj.pk = case.pk
+        obj._state.adding = False
+        obj._state.db = case._state.db
+        obj.created_by = case.created_by
+        obj.total_amount = case.total_amount
+        obj.created_at = case.created_at
+        obj.updated_at = case.updated_at
 
 
 @admin.register(WorkerRecoveryOffset)
