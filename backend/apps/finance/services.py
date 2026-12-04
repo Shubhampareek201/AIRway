@@ -882,6 +882,8 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
         raise InvalidJournal("Only an open refund finance review can receive a recovery case.")
     WorkerProfile.objects.select_for_update().get(pk=worker.pk)
     review = RefundFinanceReview.objects.select_for_update().get(pk=refund_review.pk)
+    if review.status not in (RefundFinanceReview.Status.OPEN, RefundFinanceReview.Status.IN_REVIEW):
+        raise InvalidJournal("The locked refund review is no longer open for recovery.")
     if hasattr(review, "worker_recovery_case"):
         raise IdempotencyConflict("This refund review already has a worker recovery case.")
 
@@ -942,12 +944,12 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
         payout_journals[earning.pk] = payout
         total += normalized[earning.pk]
 
+    if total > _money(review.refund.amount):
+        raise InvalidJournal("Total worker recovery cannot exceed the linked customer refund amount.")
     case = WorkerRecoveryCase.objects.create(
         refund_review=review, worker=worker, created_by=created_by,
         note=clean_note, total_amount=total,
     )
-    if total > _money(review.refund.amount):
-        raise InvalidJournal("Total worker recovery cannot exceed the linked customer refund amount.")
     for earning in earnings:
         amount = normalized[earning.pk]
         journal = post_journal(
