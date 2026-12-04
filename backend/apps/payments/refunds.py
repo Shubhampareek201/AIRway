@@ -505,19 +505,38 @@ def process_payment_refund(refund_id):
                     status=WalletTransaction.Status.COMPLETED,
                     reference_id=reference,
                 )
+            refund.wallet_component_status = PaymentRefund.ComponentStatus.CREDITED
+            if not refund.wallet_credited_at:
+                refund.wallet_credited_at = timezone.now()
+        else:
+            refund.wallet_component_status = PaymentRefund.ComponentStatus.NOT_APPLICABLE
 
         if refund.gateway_amount <= 0:
+            refund.gateway_component_status = PaymentRefund.ComponentStatus.NOT_APPLICABLE
             refund.status = PaymentRefund.Status.PROCESSED
             refund.processed_at = timezone.now()
-            refund.save(update_fields=["status", "processed_at", "updated_at"])
+            refund.save(update_fields=[
+                "wallet_component_status", "wallet_credited_at",
+                "gateway_component_status", "status", "processed_at", "updated_at",
+            ])
             _notify_refund(refund)
             return refund
 
         if not payment.razorpay_payment_id:
+            refund.gateway_component_status = PaymentRefund.ComponentStatus.FAILED
             refund.status = PaymentRefund.Status.FAILED
             refund.failure_reason = "Captured Razorpay payment ID is unavailable."
-            refund.save(update_fields=["status", "failure_reason", "updated_at"])
+            refund.save(update_fields=[
+                "wallet_component_status", "wallet_credited_at",
+                "gateway_component_status", "status", "failure_reason", "updated_at",
+            ])
             return refund
+
+        refund.gateway_component_status = PaymentRefund.ComponentStatus.PENDING
+        refund.save(update_fields=[
+            "wallet_component_status", "wallet_credited_at",
+            "gateway_component_status", "updated_at",
+        ])
 
     try:
         gateway = razorpay.Client(
@@ -538,17 +557,24 @@ def process_payment_refund(refund_id):
             locked = PaymentRefund.objects.select_for_update().get(pk=refund_id)
             locked.gateway_refund_id = response.get("id", "")
             gateway_status = response.get("status", "").lower()
-            locked.status = (
-                PaymentRefund.Status.PROCESSED
-                if gateway_status == "processed"
-                else PaymentRefund.Status.PENDING
-            )
             if gateway_status == "processed":
+                locked.gateway_component_status = PaymentRefund.ComponentStatus.PROCESSED
+                locked.gateway_processed_at = timezone.now()
+                locked.status = PaymentRefund.Status.PROCESSED
                 locked.processed_at = timezone.now()
+            elif gateway_status in ("failed", "rejected"):
+                locked.gateway_component_status = PaymentRefund.ComponentStatus.FAILED
+                locked.status = PaymentRefund.Status.FAILED
+                locked.failure_reason = "Razorpay reported that the gateway refund failed."
+            else:
+                locked.gateway_component_status = PaymentRefund.ComponentStatus.SUBMITTED
+                locked.status = PaymentRefund.Status.PENDING
             locked.save(update_fields=[
-                "gateway_refund_id", "status", "processed_at", "updated_at"
+                "gateway_refund_id", "gateway_component_status",
+                "gateway_processed_at", "status", "processed_at",
+                "failure_reason", "updated_at",
             ])
-            if gateway_status == "processed":
+            if locked.status == PaymentRefund.Status.PROCESSED:
                 _notify_refund(locked)
             return locked
     except Exception as exc:
@@ -562,6 +588,7 @@ def process_payment_refund(refund_id):
         )[:500]
         PaymentRefund.objects.filter(pk=refund_id).update(
             status=PaymentRefund.Status.PROCESSING,
+            gateway_component_status=PaymentRefund.ComponentStatus.UNCERTAIN,
             failure_reason=failure_reason,
             updated_at=timezone.now(),
         )
@@ -600,14 +627,18 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
         if refund_id and not refund.gateway_refund_id:
             refund.gateway_refund_id = refund_id
         if event_type == "refund.processed" or gateway_status == "processed":
+            refund.gateway_component_status = PaymentRefund.ComponentStatus.PROCESSED
+            refund.gateway_processed_at = timezone.now()
             refund.status = PaymentRefund.Status.PROCESSED
             refund.processed_at = timezone.now()
             refund.failure_reason = ""
         elif event_type == "refund.failed" or gateway_status == "failed":
+            refund.gateway_component_status = PaymentRefund.ComponentStatus.FAILED
             refund.status = PaymentRefund.Status.FAILED
             refund.failure_reason = "Razorpay reported that this refund failed."
         refund.save(update_fields=[
-            "gateway_refund_id", "status", "processed_at",
+            "gateway_refund_id", "gateway_component_status",
+            "gateway_processed_at", "status", "processed_at",
             "failure_reason", "updated_at",
         ])
         if refund.status == PaymentRefund.Status.PROCESSED:
