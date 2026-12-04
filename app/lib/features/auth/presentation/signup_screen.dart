@@ -129,7 +129,7 @@ class _SignupScreenState extends State<SignupScreen> {
             children: [
               const SizedBox(height: 10),
               Text(
-                t('Sign Up', 'साइन अप'),
+                t('Your details', 'आपकी जानकारी'),
                 style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
@@ -141,6 +141,7 @@ class _SignupScreenState extends State<SignupScreen> {
               TextField(
                 controller: _nameController,
                 decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.person_outline),
                   labelText: t('Full Name', 'पूरा नाम'),
                   border: OutlineInputBorder(),
                 ),
