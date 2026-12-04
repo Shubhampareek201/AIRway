@@ -118,3 +118,41 @@ class PaymentWebhookInboxTests(TestCase):
         event = PaymentWebhookEvent.objects.get(event_id="evt_failed")
         self.assertEqual(event.status, PaymentWebhookEvent.Status.FAILED)
         self.assertIn("gateway reconciliation required", event.last_error)
+
+
+    @override_settings(RAZORPAY_WEBHOOK_SECRET="test-webhook-secret")
+    def test_recent_concurrent_delivery_returns_retryable_response(self):
+        PaymentWebhookEvent.objects.create(
+            event_id="evt_inflight",
+            event_type="payment.captured",
+            signature_verified=True,
+            status=PaymentWebhookEvent.Status.PROCESSING,
+            attempt_count=1,
+            last_attempt_at=timezone.now(),
+            payload={"event": "payment.captured", "payload": {}},
+        )
+        payload = {"event": "payment.captured", "payload": {}}
+        with patch.object(PaymentWebhookView, "_process_webhook") as processor:
+            response = self.view(self._request(payload, event_id="evt_inflight"))
+
+        self.assertEqual(response.status_code, 503)
+        processor.assert_not_called()
+
+    @override_settings(RAZORPAY_WEBHOOK_SECRET="test-webhook-secret")
+    def test_same_event_id_with_different_signed_payload_is_rejected(self):
+        first_payload = {"event": "payment.captured", "payload": {}}
+        second_payload = {"event": "payment.failed", "payload": {}}
+        with patch.object(
+            PaymentWebhookView,
+            "_process_webhook",
+            return_value=Response({"status": "ok"}),
+        ) as processor:
+            first = self.view(self._request(first_payload, event_id="evt_collision"))
+            second = self.view(self._request(second_payload, event_id="evt_collision"))
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(processor.call_count, 1)
+        event = PaymentWebhookEvent.objects.get(event_id="evt_collision")
+        self.assertEqual(event.status, PaymentWebhookEvent.Status.FAILED)
+        self.assertIn("reused", event.last_error)
