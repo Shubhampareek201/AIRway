@@ -429,6 +429,19 @@ def process_payment_refund(refund_id):
                     for item in cod_offsets
                 ],
             }
+            # Freeze any still-unpaid portion while finance reviews the exposure.
+            # Row locks above serialize this with withdrawal reservation; paid/reserved
+            # earnings are never mutated or clawed back here.
+            earning_rows.filter(
+                status__in=(WorkerEarning.Status.PENDING, WorkerEarning.Status.AVAILABLE)
+            ).update(
+                status=WorkerEarning.Status.ON_HOLD,
+                hold_reason=(
+                    "Refund is under finance review; worker-side settlement must be "
+                    "reconciled before this earning can be released."
+                ),
+                updated_at=timezone.now(),
+            )
             reason = (
                 "Related worker earnings are already reserved/paid or have COD cash/offset history. "
                 "Customer credit and gateway refund are blocked until an audited worker-side adjustment "
