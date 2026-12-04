@@ -8,7 +8,7 @@ from django.utils import timezone
 from unfold.admin import ModelAdmin
 
 from apps.bookings.models import BookingExtraWork, BookingDispute
-from .models import Payment, PaymentRefund, RefundFinanceReview
+from .models import Payment, PaymentRefund, PaymentWebhookEvent, RefundFinanceReview
 from .refunds import (
     _existing_refund_components,
     _line_stage_amount,
@@ -366,3 +366,33 @@ class RefundFinanceReviewAdmin(ModelAdmin):
             obj.resolution_journal = None
         obj.reviewed_by = request.user
         super().save_model(request, obj, form, change)
+
+
+
+@admin.register(PaymentWebhookEvent)
+class PaymentWebhookEventAdmin(ModelAdmin):
+    list_display = (
+        "event_id", "event_type", "status", "attempt_count",
+        "signature_verified", "created_at", "processed_at",
+    )
+    list_filter = ("status", "event_type", "signature_verified", "created_at")
+    search_fields = (
+        "event_id", "event_type", "gateway_payment_id",
+        "gateway_order_id", "gateway_refund_id", "last_error",
+    )
+    readonly_fields = tuple(field.name for field in PaymentWebhookEvent._meta.fields)
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_staff and (
+            request.user.is_superuser
+            or request.user.has_perm("payments.view_paymentwebhookevent")
+        )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
