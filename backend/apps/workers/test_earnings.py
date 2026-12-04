@@ -488,6 +488,25 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(retried.net_amount, Decimal("75.00"))
         self.assertEqual(retried.adjustment_amount, Decimal("-5.00"))
 
+    def test_recovery_settled_earning_is_not_reopened_or_marked_as_bank_paid(self):
+        earning = sync_worker_earning(self.booking.pk, self.payment.pk)
+        earning.status = WorkerEarning.Status.RECOVERED
+        earning.net_amount = Decimal("0.00")
+        earning.payout_reference = ""
+        earning.paid_at = None
+        earning.paid_by = None
+        earning.save(update_fields=[
+            "status", "net_amount", "payout_reference", "paid_at", "paid_by", "updated_at",
+        ])
+
+        retried = sync_worker_earning(self.booking.pk, self.payment.pk)
+
+        self.assertEqual(retried.status, WorkerEarning.Status.RECOVERED)
+        self.assertEqual(retried.net_amount, Decimal("0.00"))
+        self.assertEqual(retried.payout_reference, "")
+        self.assertIsNone(retried.paid_at)
+        self.assertIsNone(retried.paid_by)
+
     def test_missing_commission_rate_holds_earning_without_guessing_net(self):
         self.worker.commission_rate = None
         self.worker.save(update_fields=["commission_rate", "updated_at"])
