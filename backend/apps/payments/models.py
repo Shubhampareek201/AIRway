@@ -287,8 +287,8 @@ class RefundFinanceReview(TimeStampedModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    models.Q(status="resolved", resolution_journal__isnull=False, resolved_at__isnull=False)
-                    | models.Q(status__in=("open", "in_review"), resolution_journal__isnull=True, resolved_at__isnull=True)
+                    models.Q(("status", "resolved"), ("resolution_journal__isnull", False), ("resolved_at__isnull", False))
+                    | models.Q(("status__in", ("open", "in_review")), ("resolution_journal__isnull", True), ("resolved_at__isnull", True))
                 ),
                 name="refund_finance_review_resolution_consistent",
             ),
