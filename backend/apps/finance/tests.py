@@ -3,13 +3,14 @@ from types import SimpleNamespace
 
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from .admin import WorkerRecoveryCaseAdminForm
 
 from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
 from .services import (
     IdempotencyConflict, InvalidJournal, calculate_cod_cash_allocation,
-    post_journal, record_payment_capture,
+    post_journal, record_payment_capture, record_payment_refund_component,
 )
 
 
@@ -402,3 +403,68 @@ class WorkerRecoveryAdminFormTests(SimpleTestCase):
         form.cleaned_data = {"items_json": "[]"}
         with self.assertRaises(ValidationError):
             form.clean_items_json()
+
+
+
+class PaymentRefundLedgerTests(TestCase):
+    def _payment(self, *, payment_id, method, gateway_amount, wallet_amount):
+        return SimpleNamespace(
+            pk=payment_id,
+            amount=Decimal(gateway_amount),
+            wallet_amount=Decimal(wallet_amount),
+            order_id=payment_id + 1000,
+            booking_id=None,
+            stage="advance",
+            method=method,
+            paid_at=timezone.now(),
+            gateway_fee_recorded_at=None,
+            gateway_fee_amount=None,
+            gateway_fee_tax_amount=None,
+            razorpay_payment_id=(f"pay_{payment_id}" if gateway_amount != "0.00" else ""),
+        )
+
+    def test_confirmed_wallet_refund_is_journalled_once(self):
+        payment = self._payment(
+            payment_id=9301, method="wallet",
+            gateway_amount="0.00", wallet_amount="45.00",
+        )
+        record_payment_capture(payment, source="test")
+        refund = SimpleNamespace(
+            pk=9401, payment=payment, booking_id=9501,
+            wallet_amount=Decimal("45.00"), gateway_amount=Decimal("0.00"),
+            wallet_component_status="credited",
+            wallet_credited_at=timezone.now(), gateway_refund_id="",
+        )
+
+        first = record_payment_refund_component(refund, component="wallet")
+        second = record_payment_refund_component(refund, component="wallet")
+        self.assertEqual(first.pk, second.pk)
+        entries = list(first.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            [(row.account.code, row.debit, row.credit) for row in entries],
+            [("2030", Decimal("45.00"), Decimal("0.00")),
+             ("2020", Decimal("0.00"), Decimal("45.00"))],
+        )
+
+    def test_confirmed_gateway_refund_is_journalled_once(self):
+        payment = self._payment(
+            payment_id=9302, method="razorpay",
+            gateway_amount="75.00", wallet_amount="0.00",
+        )
+        record_payment_capture(payment, source="test")
+        refund = SimpleNamespace(
+            pk=9402, payment=payment, booking_id=9502,
+            wallet_amount=Decimal("0.00"), gateway_amount=Decimal("75.00"),
+            gateway_component_status="processed",
+            gateway_processed_at=timezone.now(), gateway_refund_id="rfnd_9302",
+        )
+
+        first = record_payment_refund_component(refund, component="gateway")
+        second = record_payment_refund_component(refund, component="gateway")
+        self.assertEqual(first.pk, second.pk)
+        entries = list(first.entries.select_related("account").order_by("line_number"))
+        self.assertEqual(
+            [(row.account.code, row.debit, row.credit) for row in entries],
+            [("2030", Decimal("75.00"), Decimal("0.00")),
+             ("1010", Decimal("0.00"), Decimal("75.00"))],
+        )
