@@ -118,21 +118,21 @@ class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
               TextFormField(
                 controller: _fullAddress,
                 maxLines: 2,
-                decoration: const InputDecoration(labelText: 'Full address'),
+                decoration: const InputDecoration(prefixIcon: Icon(Icons.location_on_outlined), labelText: 'Full address'),
                 validator: (v) => v == null || v.trim().isEmpty
                     ? 'Address is required' : null,
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: _house,
-                decoration: const InputDecoration(labelText: 'House / Flat / Floor'),
+                decoration: const InputDecoration(prefixIcon: Icon(Icons.home_outlined), labelText: 'House / Flat / Floor'),
                 validator: (v) => v == null || v.trim().isEmpty
                     ? 'House details are required' : null,
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: _landmark,
-                decoration: const InputDecoration(labelText: 'Nearby landmark'),
+                decoration: const InputDecoration(prefixIcon: Icon(Icons.flag_outlined), labelText: 'Nearby landmark'),
                 validator: (v) => v == null || v.trim().isEmpty
                     ? 'Landmark is required' : null,
               ),
