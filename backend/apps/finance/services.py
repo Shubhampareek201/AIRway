@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
-from .models import FinanceAccount, FinanceJournal, FinanceJournalEntry
+from .models import (\n    FinanceAccount, FinanceJournal, FinanceJournalEntry,\n    WorkerRecoveryCase, WorkerRecoveryItem, WorkerRecoveryOffset, WorkerRecoveryRemittance,\n)
 
 
 class InvalidJournal(ValueError):
@@ -864,3 +864,218 @@ def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
             "currency": "INR",
         },
     )
+
+
+@transaction.atomic
+def create_worker_recovery_case(*, refund_review, worker, items, created_by, note):
+    """Record only verified, already-paid worker exposure; never infer COD as paid cash."""
+    from apps.workers.models import WorkerEarning, WorkerProfile
+    from apps.payments.models import RefundFinanceReview
+
+    clean_note = str(note or "").strip()
+    if not clean_note or not getattr(created_by, "is_staff", False):
+        raise InvalidJournal("An authorized staff member and an audit note are required.")
+    if refund_review.status not in (RefundFinanceReview.Status.OPEN, RefundFinanceReview.Status.IN_REVIEW):
+        raise InvalidJournal("Only an open refund finance review can receive a recovery case.")
+    WorkerProfile.objects.select_for_update().get(pk=worker.pk)
+    review = RefundFinanceReview.objects.select_for_update().get(pk=refund_review.pk)
+    if hasattr(review, "worker_recovery_case"):
+        raise IdempotencyConflict("This refund review already has a worker recovery case.")
+
+    normalized = {}
+    for row in items or []:
+        try:
+            earning_id = int(row["earning_id"])
+            amount = _money(row["amount"])
+        except (KeyError, TypeError, ValueError):
+            raise InvalidJournal("Each recovery item needs a valid earning ID and amount.")
+        if amount <= 0 or earning_id in normalized:
+            raise InvalidJournal("Recovery amounts must be positive and each earning may appear only once.")
+        normalized[earning_id] = amount
+    if not normalized:
+        raise InvalidJournal("At least one paid worker earning must be included.")
+
+    earnings = list(
+        WorkerEarning.objects.select_for_update().filter(
+            pk__in=sorted(normalized), worker_id=worker.pk,
+        ).order_by("pk")
+    )
+    if len(earnings) != len(normalized):
+        raise InvalidJournal("Every recovery earning must belong to the selected worker.")
+    from .models import CODCashAllocationItem, CODCashRemittanceOffset
+    if CODCashAllocationItem.objects.filter(earning_id__in=normalized).exists() or CODCashRemittanceOffset.objects.filter(earning_id__in=normalized).exists():
+        raise InvalidJournal("COD-retained or COD-offset earnings require separate COD reconciliation and cannot enter this recovery workflow.")
+    total = Decimal("0.00")
+    payout_journals = {}
+    for earning in earnings:
+        if earning.status != WorkerEarning.Status.PAID or earning.paid_at is None or not earning.payout_reference:
+            raise InvalidJournal(f"Earning #{earning.pk} has no verified completed payout.")
+        payout = FinanceJournal.objects.filter(
+            idempotency_key=f"worker-earning:{earning.pk}:payout",
+            status=FinanceJournal.Status.POSTED,
+        ).first()
+        if payout is None:
+            raise InvalidJournal(f"Earning #{earning.pk} has no posted bank/UPI payout journal.")
+        paid_amount = sum(
+            FinanceJournalEntry.objects.filter(journal=payout, account__code="1000")
+            .values_list("credit", flat=True), Decimal("0.00")
+        )
+        if normalized[earning.pk] > paid_amount:
+            raise InvalidJournal(f"Recovery for earning #{earning.pk} exceeds its verified payout.")
+        payout_journals[earning.pk] = payout
+        total += normalized[earning.pk]
+
+    case = WorkerRecoveryCase.objects.create(
+        refund_review=review, worker=worker, created_by=created_by,
+        note=clean_note, total_amount=total,
+    )
+    for earning in earnings:
+        amount = normalized[earning.pk]
+        journal = post_journal(
+            idempotency_key=f"worker-recovery:{review.pk}:earning:{earning.pk}",
+            source_type="worker_recovery",
+            source_id=f"{review.pk}:{earning.pk}",
+            description=f"Worker payout recovery for refund review #{review.pk}",
+            lines=[
+                {"account_code": "1040", "debit": amount, "credit": 0,
+                 "memo": f"Recover paid worker earning #{earning.pk}"},
+                {"account_code": "5030", "debit": 0, "credit": amount,
+                 "memo": "Reverse worker payout expense recoverable after customer refund"},
+            ],
+            metadata={
+                "refund_review_id": review.pk, "earning_id": earning.pk,
+                "worker_id": worker.pk, "verified_payout_journal_id": payout_journals[earning.pk].pk,
+                "amount": str(amount), "currency": "INR",
+            },
+        )
+        WorkerRecoveryItem.objects.create(
+            recovery_case=case, earning=earning, amount=amount, journal=journal,
+        )
+    return case
+
+
+def _worker_recovery_item_outstanding(item):
+    offsets = item.offsets.aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    remittances = item.remittances.aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    outstanding = item.amount - offsets - remittances
+    if outstanding < 0:
+        raise InvalidJournal("Worker recovery offsets and receipts exceed the original recovery amount.")
+    return outstanding
+
+
+@transaction.atomic
+def apply_worker_recovery_offsets(*, earning):
+    """Offset future payable earnings against older worker recovery receivables."""
+    from apps.workers.models import WorkerEarning, WorkerProfile
+
+    WorkerProfile.objects.select_for_update().get(pk=earning.worker_id)
+    locked = WorkerEarning.objects.select_for_update().get(pk=earning.pk)
+    if locked.status != WorkerEarning.Status.AVAILABLE or locked.net_amount is None or locked.net_amount <= 0:
+        return locked
+    if locked.withdrawal_request_id or locked.settlement_batch_id:
+        raise InvalidJournal("Reserved earnings cannot be offset for worker recovery.")
+    remaining = _money(locked.net_amount)
+    recovery_items = list(
+        WorkerRecoveryItem.objects.select_for_update()
+        .filter(recovery_case__worker_id=locked.worker_id)
+        .select_related("recovery_case")
+        .order_by("created_at", "pk")
+    )
+    for item in recovery_items:
+        if remaining <= 0:
+            break
+        if item.earning_id == locked.pk:
+            continue
+        already = item.offsets.filter(earning=locked).exists()
+        if already:
+            continue
+        due = _worker_recovery_item_outstanding(item)
+        amount = min(remaining, due).quantize(Decimal("0.01"))
+        if amount <= 0:
+            continue
+        journal = post_journal(
+            idempotency_key=f"worker-recovery-offset:{item.pk}:earning:{locked.pk}",
+            source_type="worker_recovery_offset",
+            source_id=f"{item.pk}:{locked.pk}",
+            description=f"Offset worker recovery from earning #{locked.pk}",
+            lines=[
+                {"account_code": "2000", "debit": amount, "credit": 0,
+                 "memo": "Apply future worker payable against recovery receivable"},
+                {"account_code": "1040", "debit": 0, "credit": amount,
+                 "memo": "Clear worker refund recovery receivable"},
+            ],
+            effective_at=locked.available_at or timezone.now(),
+            metadata={
+                "recovery_item_id": item.pk, "earning_id": locked.pk,
+                "worker_id": locked.worker_id, "amount": str(amount), "currency": "INR",
+            },
+        )
+        WorkerRecoveryOffset.objects.create(
+            recovery_item=item, earning=locked, amount=amount, journal=journal,
+        )
+        remaining -= amount
+    locked.net_amount = remaining
+    if remaining == 0:
+        locked.status = WorkerEarning.Status.PAID
+        locked.payout_reference = f"RECOVERY-OFFSET-{locked.pk}"[:100]
+        locked.paid_at = timezone.now()
+        locked.save(update_fields=["net_amount", "status", "payout_reference", "paid_at", "updated_at"])
+    else:
+        locked.save(update_fields=["net_amount", "updated_at"])
+    return locked
+
+
+@transaction.atomic
+def record_worker_recovery_remittance(*, recovery_item, amount, reference, recorded_by, received_at=None, note=""):
+    """Record verified worker UPI/bank repayment against an outstanding recovery."""
+    from apps.workers.models import WorkerProfile
+
+    value = _money(amount)
+    normalized_reference = str(reference or "").strip().upper()
+    if value <= 0 or not normalized_reference or len(normalized_reference) > 120:
+        raise InvalidJournal("A positive amount and valid UTR/bank reference are required.")
+    if not getattr(recorded_by, "is_staff", False):
+        raise InvalidJournal("Only authorized Admin staff can record worker recovery receipts.")
+    WorkerProfile.objects.select_for_update().get(pk=recovery_item.recovery_case.worker_id)
+    item = WorkerRecoveryItem.objects.select_for_update().select_related("recovery_case").get(pk=recovery_item.pk)
+    if WorkerRecoveryRemittance.objects.filter(reference=normalized_reference).exists():
+        raise IdempotencyConflict("This UTR/reference has already been recorded.")
+    from .models import CODCashRemittance
+    if CODCashRemittance.objects.filter(reference=normalized_reference).exists():
+        raise IdempotencyConflict("This UTR/reference is already used by a COD remittance.")
+    outstanding = _worker_recovery_item_outstanding(item)
+    if value > outstanding:
+        raise InvalidJournal("Recovery receipt exceeds the outstanding worker recovery amount.")
+    journal = post_journal(
+        idempotency_key=f"worker-recovery-remittance:{item.pk}:{normalized_reference}",
+        source_type="worker_recovery_remittance",
+        source_id=f"{item.pk}:{normalized_reference}",
+        description=f"Worker recovery receipt for recovery item #{item.pk}",
+        lines=[
+            {"account_code": "1000", "debit": value, "credit": 0,
+             "memo": f"Verified worker recovery receipt {normalized_reference}"},
+            {"account_code": "1040", "debit": 0, "credit": value,
+             "memo": "Clear worker refund recovery receivable"},
+        ],
+        effective_at=received_at or timezone.now(),
+        metadata={
+            "recovery_item_id": item.pk, "worker_id": item.recovery_case.worker_id,
+            "reference": normalized_reference, "amount": str(value), "currency": "INR",
+        },
+    )
+    return WorkerRecoveryRemittance.objects.create(
+        recovery_item=item, amount=value, reference=normalized_reference,
+        received_at=received_at or timezone.now(), recorded_by=recorded_by,
+        note=str(note or "").strip(), journal=journal,
+    )
+
+
+def get_worker_recovery_due(*, worker_id):
+    items = WorkerRecoveryItem.objects.filter(recovery_case__worker_id=worker_id)
+    total = items.aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    offsets = WorkerRecoveryOffset.objects.filter(recovery_item__recovery_case__worker_id=worker_id).aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    remittances = WorkerRecoveryRemittance.objects.filter(recovery_item__recovery_case__worker_id=worker_id).aggregate(total=models.Sum("amount"))["total"] or Decimal("0.00")
+    due = total - offsets - remittances
+    if due < 0:
+        raise InvalidJournal("Worker recovery ledger is over-settled.")
+    return due
