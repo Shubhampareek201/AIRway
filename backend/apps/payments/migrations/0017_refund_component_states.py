@@ -1,7 +1,4 @@
 from django.db import migrations, models
-from django.utils import timezone
-
-
 def backfill_refund_components(apps, schema_editor):
     PaymentRefund = apps.get_model("payments", "PaymentRefund")
     WalletTransaction = apps.get_model("wallet", "WalletTransaction")
@@ -45,7 +42,7 @@ def backfill_refund_components(apps, schema_editor):
 class Migration(migrations.Migration):
     dependencies = [
         ("payments", "0016_refund_finance_review_queue"),
-        ("wallet", "0001_initial"),
+        ("wallet", "0006_promotional_wallet_transaction"),
     ]
 
     operations = [
