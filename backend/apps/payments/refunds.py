@@ -377,6 +377,18 @@ def process_payment_refund(refund_id):
         # worker, COD cash already retained, or future earnings already offset
         # against a COD receivable. Those flows need a dedicated, audited finance
         # adjustment before customer money can leave AIRway.
+        # Use the same worker -> earning lock order as withdrawal creation and
+        # payout. This closes the race where a withdrawal could reserve/pay an
+        # earning while a refund was creating its finance-review hold.
+        worker_ids = list(
+            earning_rows.order_by("worker_id").values_list("worker_id", flat=True).distinct()
+        )
+        if worker_ids:
+            from apps.workers.models import WorkerProfile
+            list(
+                WorkerProfile.objects.select_for_update()
+                .filter(pk__in=worker_ids).order_by("pk").values_list("pk", flat=True)
+            )
         locked_earnings = list(
             earning_rows.select_for_update().order_by("pk")
         )
