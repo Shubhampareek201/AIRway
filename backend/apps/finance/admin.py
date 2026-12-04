@@ -271,7 +271,7 @@ class WorkerRecoveryCaseAdmin(ModelAdmin):
 
     def has_view_permission(self, request, obj=None):
         return request.user.is_staff and (
-            request.user.has_superuser
+            request.user.is_superuser
             or request.user.has_perm("finance.view_workerrecoverycase")
             or request.user.has_perm("finance.add_workerrecoverycase")
         )
