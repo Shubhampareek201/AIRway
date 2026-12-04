@@ -25,8 +25,6 @@ class AirwayTheme {
       brightness: Brightness.light,
       colorScheme: _scheme,
       scaffoldBackgroundColor: AirwayColors.background,
-      splashFactory: NoSplash.splashFactory,
-      highlightColor: Colors.transparent,
       hoverColor: AirwayColors.surfaceVariant,
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
@@ -71,18 +69,34 @@ class AirwayTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: AirwayColors.sage,
+          foregroundColor: AirwayColors.primary,
           textStyle: const TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.w600,
           ),
         ),
       ),
-      inputDecorationTheme: const InputDecorationTheme(),
+      inputDecorationTheme: const InputDecorationTheme(
+        filled: true,
+        fillColor: AirwayColors.surfaceVariant,
+        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(14)),
+          borderSide: BorderSide(color: AirwayColors.borderStrong),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(14)),
+          borderSide: BorderSide(color: AirwayColors.primary, width: 2),
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(14)),
+        ),
+      ),
       cardTheme: CardThemeData(
         color: AirwayColors.surface,
         elevation: 0,
-        shape: const ContinuousRectangleBorder(
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(16)),
           side: BorderSide(color: AirwayColors.border),
         ),
       ),
@@ -96,8 +110,9 @@ class AirwayTheme {
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: AirwayColors.surface,
         indicatorColor: AirwayColors.primary.withValues(alpha: 0.16),
-        iconTheme: const WidgetStatePropertyAll<IconThemeData?>(
-          IconThemeData(color: AirwayColors.textTertiary),
+        iconTheme: WidgetStateProperty.resolveWith((states) =>
+          IconThemeData(color: states.contains(WidgetState.selected)
+              ? AirwayColors.primary : AirwayColors.textSecondary),
         ),
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
       ),
