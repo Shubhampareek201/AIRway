@@ -912,8 +912,8 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
         for row in (review.context_snapshot or {}).get("earnings", [])
         if row.get("earning_id") is not None
     }
-    if set(snapshot_rows) != set(normalized):
-        raise InvalidJournal("Recovery items must exactly match the worker earnings frozen in this refund review.")
+    if not set(normalized).issubset(snapshot_rows):
+        raise InvalidJournal("Every recovery earning must be present in the worker earnings frozen in this refund review.")
     if review.refund.amount <= 0:
         raise InvalidJournal("The linked refund amount is invalid.")
     if CODCashAllocationItem.objects.filter(earning_id__in=normalized).exists() or CODCashRemittanceOffset.objects.filter(earning_id__in=normalized).exists():
