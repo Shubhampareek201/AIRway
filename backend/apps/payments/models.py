@@ -143,6 +143,15 @@ class PaymentRefund(TimeStampedModel):
         PROCESSED = "processed", "Processed"
         FAILED = "failed", "Failed"
 
+    class ComponentStatus(models.TextChoices):
+        NOT_APPLICABLE = "not_applicable", "Not applicable"
+        PENDING = "pending", "Pending"
+        CREDITED = "credited", "Credited to wallet"
+        SUBMITTED = "submitted", "Submitted to gateway"
+        PROCESSED = "processed", "Processed by gateway"
+        FAILED = "failed", "Failed"
+        UNCERTAIN = "uncertain", "Outcome uncertain"
+
     class Reason(models.TextChoices):
         CUSTOMER_CANCELLATION = "customer_cancellation", "Customer cancellation"
         PLATFORM_UNFULFILLED = "platform_unfulfilled", "AIRway unable to fulfil"
@@ -195,6 +204,20 @@ class PaymentRefund(TimeStampedModel):
     status = models.CharField(
         max_length=12, choices=Status.choices, default=Status.PROCESSING, db_index=True
     )
+    wallet_component_status = models.CharField(
+        max_length=16,
+        choices=ComponentStatus.choices,
+        default=ComponentStatus.NOT_APPLICABLE,
+        db_index=True,
+    )
+    gateway_component_status = models.CharField(
+        max_length=16,
+        choices=ComponentStatus.choices,
+        default=ComponentStatus.NOT_APPLICABLE,
+        db_index=True,
+    )
+    wallet_credited_at = models.DateTimeField(null=True, blank=True)
+    gateway_processed_at = models.DateTimeField(null=True, blank=True)
     gateway_refund_id = models.CharField(max_length=100, blank=True, db_index=True)
     failure_reason = models.CharField(max_length=500, blank=True)
     processed_at = models.DateTimeField(null=True, blank=True)
