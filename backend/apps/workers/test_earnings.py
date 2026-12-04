@@ -584,6 +584,9 @@ class WorkerEarningLedgerTests(TestCase):
         )
 
         future_earning = sync_worker_earning(future_booking.pk, future_payment.pk)
+        # Recovery offset locks and updates its own earning instance; refresh
+        # the sync result before asserting the persisted ledger balance.
+        future_earning.refresh_from_db()
 
         self.assertEqual(future_earning.net_amount, Decimal("0.00"))
         self.assertEqual(future_earning.status, WorkerEarning.Status.RECOVERED)
