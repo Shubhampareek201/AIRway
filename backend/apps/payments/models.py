@@ -296,3 +296,38 @@ class RefundFinanceReview(TimeStampedModel):
 
     def __str__(self):
         return f"Finance review for refund #{self.refund_id} ({self.status})"
+
+
+class PaymentWebhookEvent(TimeStampedModel):
+    """Durable, signature-verified Razorpay webhook inbox with replay protection."""
+
+    class Status(models.TextChoices):
+        RECEIVED = "received", "Received"
+        PROCESSING = "processing", "Processing"
+        PROCESSED = "processed", "Processed"
+        FAILED = "failed", "Failed"
+        IGNORED = "ignored", "Ignored"
+
+    event_id = models.CharField(max_length=128, unique=True)
+    event_type = models.CharField(max_length=64, db_index=True)
+    gateway_payment_id = models.CharField(max_length=100, blank=True, db_index=True)
+    gateway_order_id = models.CharField(max_length=100, blank=True, db_index=True)
+    gateway_refund_id = models.CharField(max_length=100, blank=True, db_index=True)
+    payload = models.JSONField(default=dict, blank=True)
+    signature_verified = models.BooleanField(default=False)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.RECEIVED, db_index=True
+    )
+    attempt_count = models.PositiveIntegerField(default=0)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["status", "last_attempt_at"], name="payment_webhook_recovery_idx"),
+        ]
+
+    def __str__(self):
+        return f"Razorpay webhook {self.event_id} ({self.event_type}) - {self.status}"
