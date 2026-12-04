@@ -851,7 +851,7 @@ class StagedOrderPaymentServiceTests(TestCase):
         from apps.payments.models import PaymentRefund
         from apps.payments.refunds import process_payment_refund
         from apps.workers.models import WorkerEarning
-        from apps.wallet.models import Wallet
+        from apps.wallet.models import Wallet, WalletTransaction
 
         now = timezone.now()
         payment = Payment.objects.create(
@@ -917,7 +917,7 @@ class StagedOrderPaymentServiceTests(TestCase):
         from apps.payments.models import PaymentRefund
         from apps.payments.refunds import process_payment_refund
         from apps.workers.models import WorkerEarning
-        from apps.wallet.models import Wallet
+        from apps.wallet.models import Wallet, WalletTransaction
 
         payment = Payment.objects.create(
             order=self.order,
