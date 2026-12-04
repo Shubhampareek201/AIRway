@@ -82,6 +82,7 @@ class PaymentWebhookInboxTests(TestCase):
     @override_settings(RAZORPAY_WEBHOOK_SECRET="test-webhook-secret")
     def test_stale_processing_event_can_be_retried(self):
         old_attempt = timezone.now() - timedelta(minutes=11)
+        payload = {"event": "payment.captured", "payload": {}}
         PaymentWebhookEvent.objects.create(
             event_id="evt_stale",
             event_type="payment.captured",
@@ -89,8 +90,8 @@ class PaymentWebhookInboxTests(TestCase):
             status=PaymentWebhookEvent.Status.PROCESSING,
             attempt_count=1,
             last_attempt_at=old_attempt,
+            payload=payload,
         )
-        payload = {"event": "payment.captured", "payload": {}}
         with patch.object(
             PaymentWebhookView,
             "_process_webhook",
