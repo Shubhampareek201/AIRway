@@ -172,3 +172,67 @@ class CODCashAllocationAdmin(ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+
+class WorkerRecoveryItemInline(admin.TabularInline):
+    model = WorkerRecoveryItem
+    extra = 0
+    can_delete = False
+    fields = ("earning", "amount", "journal", "created_at")
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(WorkerRecoveryCase)
+class WorkerRecoveryCaseAdmin(ModelAdmin):
+    list_display = ("id", "refund_review", "worker", "total_amount", "created_by", "created_at")
+    list_filter = ("created_at",)
+    search_fields = ("refund_review__refund__id", "worker__user__phone", "note")
+    readonly_fields = tuple(field.name for field in WorkerRecoveryCase._meta.fields)
+    inlines = (WorkerRecoveryItemInline,)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(WorkerRecoveryOffset)
+class WorkerRecoveryOffsetAdmin(ModelAdmin):
+    list_display = ("id", "recovery_item", "earning", "amount", "journal", "created_at")
+    list_filter = ("created_at",)
+    search_fields = ("recovery_item__recovery_case__refund_review__refund__id", "earning__booking__id")
+    readonly_fields = tuple(field.name for field in WorkerRecoveryOffset._meta.fields)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(WorkerRecoveryRemittance)
+class WorkerRecoveryRemittanceAdmin(ModelAdmin):
+    list_display = ("id", "recovery_item", "amount", "reference", "received_at", "recorded_by", "journal")
+    list_filter = ("received_at",)
+    search_fields = ("reference", "recovery_item__recovery_case__refund_review__refund__id")
+    readonly_fields = tuple(field.name for field in WorkerRecoveryRemittance._meta.fields)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
