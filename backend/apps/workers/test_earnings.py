@@ -365,9 +365,11 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(withdrawal.amount, Decimal("580.00"))
 
     def test_refund_during_withdrawal_blocks_payment_and_rejection_keeps_earning_on_hold(self):
+        from apps.payments.models import RefundFinanceReview
+
         self._add_withdrawable_balance()
         withdrawal = create_worker_withdrawal_request(self.worker.pk)
-        PaymentRefund.objects.create(
+        refund = PaymentRefund.objects.create(
             payment=self.payment,
             booking=self.booking,
             amount=Decimal("10.00"),
@@ -375,6 +377,11 @@ class WorkerEarningLedgerTests(TestCase):
             gateway_amount=Decimal("0.00"),
             reason=PaymentRefund.Reason.ADMIN_ADJUSTMENT,
             status=PaymentRefund.Status.PENDING,
+        )
+        RefundFinanceReview.objects.create(
+            refund=refund,
+            reason="Worker withdrawal overlaps a protected refund.",
+            context_snapshot={"earnings": [{"earning_id": 1, "status": WorkerEarning.Status.RESERVED}]},
         )
 
         held_earning = sync_worker_earning(self.booking.pk, self.payment.pk)
