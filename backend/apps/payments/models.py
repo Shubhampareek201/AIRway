@@ -220,3 +220,56 @@ class PaymentRefund(TimeStampedModel):
 
     def __str__(self):
         return f"Refund #{self.pk} - Booking #{self.booking_id} - ₹{self.amount} ({self.status})"
+
+class RefundFinanceReview(TimeStampedModel):
+    """Audited queue record for refunds blocked by settled worker/COD money."""
+
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        IN_REVIEW = "in_review", "In review"
+        RESOLVED = "resolved", "Resolved"
+
+    refund = models.OneToOneField(
+        PaymentRefund,
+        on_delete=models.PROTECT,
+        related_name="finance_review",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.OPEN,
+        db_index=True,
+    )
+    reason = models.CharField(max_length=500)
+    context_snapshot = models.JSONField(default=dict, blank=True)
+    resolution_journal = models.ForeignKey(
+        "finance.FinanceJournal",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="refund_finance_reviews",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reviewed_refund_finance_cases",
+    )
+    review_note = models.TextField(blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["status", "-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="resolved", resolution_journal__isnull=False, resolved_at__isnull=False)
+                    | models.Q(status__in=("open", "in_review"), resolution_journal__isnull=True, resolved_at__isnull=True)
+                ),
+                name="refund_finance_review_resolution_consistent",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Finance review for refund #{self.refund_id} ({self.status})"
