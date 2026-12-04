@@ -245,7 +245,13 @@ class WorkerRecoveryCaseAdminForm(forms.ModelForm):
                 ):
                     raise forms.ValidationError("Earning IDs must be whole positive integers.")
                 earning_id = int(raw_earning_id)
-                amount = Decimal(str(item["amount"])).quantize(Decimal("0.01"))
+                raw_amount = Decimal(str(item["amount"]))
+                if (
+                    not raw_amount.is_finite()
+                    or raw_amount != raw_amount.quantize(Decimal("0.01"))
+                ):
+                    raise forms.ValidationError("Recovery amounts must use exact paise precision (two decimal places).")
+                amount = raw_amount.quantize(Decimal("0.01"))
             except (TypeError, ValueError, InvalidOperation, OverflowError):
                 raise forms.ValidationError("Every earning ID and amount must be valid.")
             if earning_id <= 0 or not amount.is_finite() or amount <= 0:
