@@ -381,7 +381,6 @@ class WorkerWithdrawalRequest(TimeStampedModel):
     class Status(models.TextChoices):
         PENDING = "pending", "Awaiting manual payment"
         PAID = "paid", "Paid"
-        RECOVERED = "recovered", "Settled through recovery offset"
         REJECTED = "rejected", "Rejected"
 
     worker = models.ForeignKey(
@@ -448,6 +447,7 @@ class WorkerEarning(TimeStampedModel):
         AVAILABLE = "available", "Available for payout"
         RESERVED = "reserved", "Reserved for withdrawal"
         PAID = "paid", "Paid"
+        RECOVERED = "recovered", "Settled through recovery offset"
 
     worker = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="earnings")
     booking = models.ForeignKey("bookings.Booking", on_delete=models.PROTECT, related_name="worker_earnings")
