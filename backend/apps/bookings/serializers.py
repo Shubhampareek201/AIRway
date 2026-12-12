@@ -791,6 +791,8 @@ class BookingCancelSerializer(serializers.Serializer):
 
 
 class WorkerOfferSerializer(serializers.ModelSerializer):
+    expires_at = serializers.DateTimeField(source="response_deadline", read_only=True)
+
     booking_status = serializers.CharField(source="booking.status", read_only=True)
     worker_name = serializers.CharField(source="worker.user.name", read_only=True)
     worker_phone = serializers.CharField(source="worker.user.phone", read_only=True)

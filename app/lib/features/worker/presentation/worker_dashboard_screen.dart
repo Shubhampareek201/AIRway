@@ -62,6 +62,24 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   String? _missionWithdrawalAmount;
   int _selectedTab = 0;
   Timer? _offerPollTimer;
+  Timer? _expiryTimer;
+
+  void _replaceOffers(List<WorkerOffer> offers) {
+    _offers = offers;
+    _expiryTimer?.cancel();
+    final now = DateTime.now();
+    DateTime? next;
+    for (final offer in offers) {
+      final deadline = offer.expiresAt ?? offer.scheduledAt;
+      if (offer.status != WorkerOffer.pending || deadline == null || !deadline.isAfter(now)) continue;
+      if (next == null || deadline.isBefore(next)) next = deadline;
+    }
+    if (next != null) {
+      _expiryTimer = Timer(next.difference(now), () {
+        if (mounted) setState(() => _replaceOffers(_offers));
+      });
+    }
+  }
   final Set<int> _knownOfferIds = {};
   final Set<int> _offerActionsInProgress = {};
   final Set<int> _startOtpSubmitting = {};
@@ -87,7 +105,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       _knownOfferIds.addAll(_offers.map((offer) => offer.id));
       _startOfferPolling();
       final recentOffers = _offers.where((offer) =>
-          offer.status == WorkerOffer.pending &&
+          offer.currentStatus == WorkerOffer.pending &&
           (offer.expiresAt == null || offer.expiresAt!.isAfter(DateTime.now())) &&
           DateTime.now().difference(offer.offeredAt).abs() <= const Duration(minutes: 5)).toList();
       if (recentOffers.isNotEmpty) {
@@ -102,6 +120,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _offerPollTimer?.cancel();
+    _expiryTimer?.cancel();
     _pushOpenSubscription?.cancel();
     _pushForegroundSubscription?.cancel();
     for (final controller in _startOtpControllers.values) {
@@ -121,9 +140,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     try {
       final latest = await WorkerApi.getJobOffers();
       if (!mounted) return;
-      setState(() => _offers = latest);
+      setState(() => _replaceOffers(latest));
       final matching = latest.where((item) =>
-          item.id == offerId && item.status == WorkerOffer.pending).toList();
+          item.id == offerId && item.currentStatus == WorkerOffer.pending).toList();
       if (matching.isNotEmpty) {
         if (!_incomingOfferDialogOpen) {
           _knownOfferIds.add(matching.first.id);
@@ -148,11 +167,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       final latest = await WorkerApi.getJobOffers();
       if (!mounted) return;
       final incoming = latest.where((offer) =>
-          offer.status == WorkerOffer.pending && !_knownOfferIds.contains(offer.id)).toList();
+          offer.currentStatus == WorkerOffer.pending && !_knownOfferIds.contains(offer.id)).toList();
       _knownOfferIds.addAll(
-        latest.where((offer) => offer.status != WorkerOffer.pending).map((offer) => offer.id),
+        latest.where((offer) => offer.currentStatus != WorkerOffer.pending).map((offer) => offer.id),
       );
-      setState(() => _offers = latest);
+      setState(() => _replaceOffers(latest));
       if (incoming.isNotEmpty && !_incomingOfferDialogOpen) {
         _knownOfferIds.add(incoming.first.id);
         _showIncomingOffer(incoming.first);
@@ -247,7 +266,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               } catch (error) {
                 if (mounted) await _refresh();
                 final latestMatches = _offers.where((item) => item.id == offer.id).toList();
-                if (latestMatches.isNotEmpty && latestMatches.first.status != WorkerOffer.pending) {
+                if (latestMatches.isNotEmpty && latestMatches.first.currentStatus != WorkerOffer.pending) {
                   if (dialogContext.mounted) Navigator.of(dialogContext).pop();
                   return;
                 }
@@ -446,7 +465,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
       setState(() {
         _profile = profile;
-        if (results[0] != null) _offers = results[0] as List<WorkerOffer>;
+        if (results[0] != null) _replaceOffers(results[0] as List<WorkerOffer>);
         if (results[1] != null) {
           _assignedJobs = results[1] as List<Map<String, dynamic>>;
         }
@@ -705,7 +724,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       );
 
   Widget _buildHomeTab(WorkerProfile profile) {
-    final pendingOffers = _offers.where((o) => o.status == WorkerOffer.pending).toList();
+    final pendingOffers = _offers.where((o) => o.currentStatus == WorkerOffer.pending).toList();
     final activeJobs = _assignedJobs.where((j) {
       final status = j['status']?.toString();
       return status != 'completed' && status != 'cancelled';
@@ -717,7 +736,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       final local = scheduled.toLocal();
       return local.year == now.year && local.month == now.month && local.day == now.day;
     }).toList();
-    final upcomingJobs = activeJobs.where((job) => !todayJobs.contains(job)).toList();
+    final upcomingJobs = activeJobs.where((job) {
+      final start = DateTime.tryParse(job['scheduled_at']?.toString() ?? '');
+      return start != null && start.isAfter(now) && !todayJobs.contains(job);
+    }).toList();
+    final earlierJobs = activeJobs.where((job) =>
+        !todayJobs.contains(job) && !upcomingJobs.contains(job)).toList();
     final arrivedJobs = activeJobs.where((job) =>
         job['arrived_at'] != null &&
         (job['status']?.toString() == 'assigned' ||
@@ -727,6 +751,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       _buildWelcomeCard(profile),
       const SizedBox(height: 12),
       _buildAvailabilityCard(profile),
+      if (earlierJobs.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        Text(AirwayText.tr('Earlier jobs still open', 'पिछले अधूरे काम'),
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        for (final job in earlierJobs) _buildJobPreview(job),
+      ],
       if (arrivedJobs.isNotEmpty) ...[
         const SizedBox(height: 14),
         _sectionHeading('Ready to start', action: 'Enter customer OTP'),
@@ -833,7 +863,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   Widget _buildJobsTab() {
     final active = _assignedJobs.where((j) => j['status']?.toString() != 'completed' && j['status']?.toString() != 'cancelled').toList();
     final completed = _assignedJobs.where((j) => j['status']?.toString() == 'completed').toList();
-    final pendingOffers = _offers.where((o) => o.status == WorkerOffer.pending).toList();
+    final pendingOffers = _offers.where((o) => o.currentStatus == WorkerOffer.pending).toList();
 
     return _page([
       Row(

@@ -460,6 +460,23 @@ class JobOfferAPITest(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertFalse(BookingAssignment.objects.filter(booking=self.booking).exists())
 
+    def test_pending_offer_expires_on_read_without_scheduler(self):
+        self.client.force_authenticate(user=self.worker_user)
+        self.booking.scheduled_at = timezone.now() - timedelta(minutes=1)
+        self.booking.save(update_fields=["scheduled_at"])
+        offer = WorkerOffer.objects.create(
+            booking=self.booking, worker=self.worker_profile, expires_at=timezone.now() + timedelta(hours=1),
+        )
+        response = self.client.get("/api/v1/workers/offers/")
+        self.assertEqual(response.status_code, 200)
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, WorkerOffer.Status.EXPIRED)
+        detail = self.client.get(f"/api/v1/workers/offers/{offer.pk}/")
+        self.assertEqual(detail.data["status"], "expired")
+        self.assertFalse(detail.data["can_accept"])
+        self.assertFalse(detail.data["can_decline"])
+        self.assertFalse(detail.data["can_withdraw"])
+
     def test_accept_does_not_expire_offer_during_launch(self):
         self.client.force_authenticate(user=self.worker_user)
         offer = WorkerOffer.objects.create(

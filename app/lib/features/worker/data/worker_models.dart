@@ -196,6 +196,14 @@ class WorkerOffer {
     required this.canWithdraw,
   });
 
+  String get currentStatus {
+    final deadline = expiresAt ?? scheduledAt;
+    if (status == pending && deadline != null && !deadline.isAfter(DateTime.now())) {
+      return expired;
+    }
+    return status;
+  }
+
   factory WorkerOffer.fromMap(Map<String, dynamic> map) {
     return WorkerOffer(
       id: map['id'] as int,

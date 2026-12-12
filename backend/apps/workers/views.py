@@ -2713,7 +2713,14 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                 {"detail": "Worker profile is not approved."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        WorkerOffer.expire_due(worker=profile)
         return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        offer = self.get_object()
+        if WorkerOffer.expire_due(pk=offer.pk):
+            offer.refresh_from_db()
+        return Response(self.get_serializer(offer).data)
 
     @action(detail=True, methods=["post"], url_path="accept")
     def accept(self, request, pk=None):
@@ -2762,15 +2769,8 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                 else:
                     detail = f"Offer is already {offer.get_status_display().lower()}."
                 return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
-            scheduled_service_at = (
-                offer.appointment_group.scheduled_at
-                if offer.appointment_group_id
-                else offer.booking.scheduled_at
-            )
-            if scheduled_service_at <= now:
-                offer.status = WorkerOffer.Status.EXPIRED
-                offer.responded_at = now
-                offer.save(update_fields=["status", "responded_at", "updated_at"])
+            now = timezone.now()
+            if WorkerOffer.expire_due(pk=offer.pk):
                 return Response(
                     {"detail": "This request has expired because its scheduled service time has arrived."},
                     status=status.HTTP_409_CONFLICT,
@@ -3095,6 +3095,8 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                 return Response({"detail": "This offer does not belong to you."}, status=status.HTTP_404_NOT_FOUND)
             if offer.status != WorkerOffer.Status.PENDING:
                 return Response({"detail": f"Offer is already {offer.get_status_display().lower()}."}, status=status.HTTP_400_BAD_REQUEST)
+            if WorkerOffer.expire_due(pk=offer.pk):
+                return Response({"detail": "This request has expired."}, status=status.HTTP_409_CONFLICT)
             offer.status = WorkerOffer.Status.DECLINED
             offer.responded_at = timezone.now()
             offer.save(update_fields=["status", "responded_at", "updated_at"])
@@ -3125,6 +3127,8 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
             # A worker-initiated withdrawal is a terminal decline for this
             # booking. WITHDRAWN is reserved for system-driven cancellation
             # and can be safely re-opened during an assignment replacement.
+            if WorkerOffer.expire_due(pk=offer.pk):
+                return Response({"detail": "This request has expired."}, status=status.HTTP_409_CONFLICT)
             offer.status = WorkerOffer.Status.DECLINED
             offer.responded_at = timezone.now()
             offer.save(update_fields=["status", "responded_at", "updated_at"])

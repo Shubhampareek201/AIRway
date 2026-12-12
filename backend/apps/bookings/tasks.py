@@ -20,16 +20,7 @@ def expire_pending_offers():
     """Expire unanswered worker offers when their scheduled service time arrives."""
     from apps.bookings.models import WorkerOffer
 
-    now = timezone.now()
-    expired_count = WorkerOffer.objects.filter(
-        status=WorkerOffer.Status.PENDING,
-    ).filter(
-        Q(appointment_group__scheduled_at__lte=now)
-        | Q(appointment_group__isnull=True, booking__scheduled_at__lte=now)
-    ).update(
-        status=WorkerOffer.Status.EXPIRED,
-        responded_at=now,
-    )
+    expired_count = WorkerOffer.expire_due()
     logger.info("Expired %s worker offers at or after their scheduled service time.", expired_count)
     return expired_count
 

@@ -482,6 +482,18 @@ class WorkerOffer(TimeStampedModel):
     responded_at = models.DateTimeField(null=True, blank=True)
     accepted_at = models.DateTimeField(null=True, blank=True)
 
+    @property
+    def response_deadline(self):
+        return self.appointment_group.scheduled_at if self.appointment_group_id else self.booking.scheduled_at
+
+    @classmethod
+    def expire_due(cls, **filters):
+        now = timezone.now()
+        return cls.objects.filter(status=cls.Status.PENDING, **filters).filter(
+            Q(appointment_group__scheduled_at__lte=now)
+            | Q(appointment_group__isnull=True, booking__scheduled_at__lte=now)
+        ).update(status=cls.Status.EXPIRED, responded_at=now, updated_at=now)
+
     class Meta:
         ordering = ["offered_at"]
         constraints = [

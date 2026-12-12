@@ -158,9 +158,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       );
     }
 
-    final pendingOffers = _offers.where((o) => o.status == WorkerOffer.pending).toList();
-    final acceptedOffers = _offers.where((o) => o.status == WorkerOffer.accepted).toList();
-    final otherOffers = _offers.where((o) => [WorkerOffer.declined, WorkerOffer.expired, WorkerOffer.withdrawn].contains(o.status)).toList();
+    final pendingOffers = _offers.where((o) => o.currentStatus == WorkerOffer.pending).toList();
+    final acceptedOffers = _offers.where((o) => o.currentStatus == WorkerOffer.accepted).toList();
+    final otherOffers = _offers.where((o) => [WorkerOffer.declined, WorkerOffer.expired, WorkerOffer.withdrawn].contains(o.currentStatus)).toList();
 
     if (_offers.isEmpty) {
       return ListView(
@@ -221,12 +221,12 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
 
   Widget _buildOfferCard(WorkerOffer offer, {required bool isAccepted}) {
     final inProgress = _actionInProgress == offer.id;
-    final pending = offer.status == WorkerOffer.pending;
+    final pending = offer.currentStatus == WorkerOffer.pending;
     final serviceName = offer.serviceTitle?.trim().isNotEmpty == true
         ? offer.serviceTitle!.trim()
         : 'AIRway service';
     final address = offer.serviceAddress?.trim() ?? '';
-    final statusLabel = switch (offer.status) {
+    final statusLabel = switch (offer.currentStatus) {
       WorkerOffer.accepted => AirwayText.tr('Accepted', 'स्वीकृत'),
       WorkerOffer.declined => AirwayText.tr('Declined', 'अस्वीकृत'),
       WorkerOffer.expired => AirwayText.tr('Expired', 'समय समाप्त'),
@@ -436,7 +436,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
               ],
             ),
           ],
-          if (offer.status == WorkerOffer.accepted)
+          if (offer.currentStatus == WorkerOffer.accepted)
             Padding(padding: const EdgeInsets.only(top: 10), child: Text(AirwayText.tr('You accepted this request. Open Assigned Jobs to continue.', 'आपने यह रिक्वेस्ट स्वीकार की है। आगे बढ़ने के लिए Assigned Jobs खोलें।'), style: const TextStyle(color: AirwayColors.success, fontSize: 12, fontWeight: FontWeight.w700))),
           if (pending) ...[
             const SizedBox(height: 14),
@@ -496,7 +496,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   }
 
   Widget _buildActionButtons(WorkerOffer offer, bool inProgress, bool isAccepted) {
-    final status = offer.status;
+    final status = offer.currentStatus;
 
     // Accepted offers show status only
     if (status == WorkerOffer.accepted) {
