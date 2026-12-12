@@ -245,7 +245,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       for (final proposal in proposals)
         Container(
           margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(color: const Color(0xFFFBFAFF), borderRadius: BorderRadius.circular(15), border: Border.all(color: const AirwayColors.border)),
+          decoration: BoxDecoration(color: const Color(0xFFFBFAFF), borderRadius: BorderRadius.circular(15), border: Border.all(color: AirwayColors.border)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               const Icon(Icons.add_task_rounded, color: accent, size: 18), const SizedBox(width: 7),
@@ -265,7 +265,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
-                color: const AirwayColors.primarySoft,
+                color: AirwayColors.primarySoft,
                 borderRadius: BorderRadius.circular(9),
               ),
               child: Text(
