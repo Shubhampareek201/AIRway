@@ -11,6 +11,7 @@ void main() {
       ),
     );
 
+    await tester.pumpAndSettle();
     expect(find.text('AIRway'), findsOneWidget);
     expect(
       find.text('Home services, made simple.'),
@@ -18,8 +19,21 @@ void main() {
     );
     expect(find.text('Get Started'), findsOneWidget);
     expect(
-      find.byIcon(Icons.home_repair_service_rounded),
+      find.byIcon(Icons.arrow_forward_rounded),
       findsOneWidget,
     );
+  });
+
+  testWidgets('Compact welcome allows scrolling to login', (tester) async {
+    tester.view.physicalSize = const Size(320, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MaterialApp(home: WelcomeScreen()));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Get Started'));
+    await tester.pumpAndSettle();
+    expect(find.text('Get Started').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

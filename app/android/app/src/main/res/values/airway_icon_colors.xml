@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="airway_icon_background">#E7E6DD</color>
+    <color name="airway_launch">#163E32</color>
 </resources>

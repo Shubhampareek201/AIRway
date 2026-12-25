@@ -30,6 +30,7 @@ class _StartupRoute {
 
 class _StartupGateState extends State<StartupGate> {
   late Future<_StartupRoute> _startup;
+  bool _introComplete = false;
 
   static const int routeWelcome = 0;
   static const int routeLocation = 1;
@@ -42,6 +43,13 @@ class _StartupGateState extends State<StartupGate> {
   void initState() {
     super.initState();
     _startup = _decide();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (!MediaQuery.disableAnimationsOf(context)) {
+        await Future<void>.delayed(const Duration(milliseconds: 850));
+      }
+      if (mounted) setState(() => _introComplete = true);
+    });
   }
 
   Future<_StartupRoute> _decide() async {
@@ -184,58 +192,61 @@ class _StartupGateState extends State<StartupGate> {
     return FutureBuilder<_StartupRoute>(
       future: _startup,
       builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
-        if (snapshot.hasError) {
-          return Scaffold(
-            body: SafeArea(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.wifi_off_outlined, size: 40),
-                      const SizedBox(height: 14),
-                      const Text('Unable to connect to AIRway.'),
-                      const SizedBox(height: 12),
-                      FilledButton(
-                        onPressed: () {
-                          setState(() {
-                            _startup = _decide();
-                          });
-                        },
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        }
-
-        final route = snapshot.data!;
-        switch (route.route) {
-          case routeWelcome:
-            return const WelcomeScreen();
-          case routeLocation:
-            return const LocationSelectionScreen();
-          case routeCustomerHome:
-            return const CustomerHomeScreen();
-          case routeProfileComplete:
-            return const ProfileCompletionScreen();
-          case routeWorkerDashboard:
-            return const WorkerDashboardScreen();
-          case routeWorkerRejected:
-            return _buildWorkerRejectedScreen(route.workerProfile!);
-          default:
-            return const Scaffold(body: Center(child: Text('Unable to start AIRway.')));
-        }
+        final ready = _introComplete && snapshot.connectionState == ConnectionState.done;
+        return AnimatedSwitcher(
+          duration: Duration(milliseconds: MediaQuery.disableAnimationsOf(context) ? 0 : 280),
+          child: ready ? _destination(snapshot) : const AirwayEntrance(),
+        );
       },
     );
+  }
+
+  Widget _destination(AsyncSnapshot<_StartupRoute> snapshot) {
+    if (snapshot.hasError) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.wifi_off_outlined, size: 40),
+                  const SizedBox(height: 14),
+                  const Text('Unable to connect to AIRway.'),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () {
+                      setState(() {
+                        _startup = _decide();
+                      });
+                    },
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final route = snapshot.data!;
+    switch (route.route) {
+      case routeWelcome:
+        return const WelcomeScreen();
+      case routeLocation:
+        return const LocationSelectionScreen();
+      case routeCustomerHome:
+        return const CustomerHomeScreen();
+      case routeProfileComplete:
+        return const ProfileCompletionScreen();
+      case routeWorkerDashboard:
+        return const WorkerDashboardScreen();
+      case routeWorkerRejected:
+        return _buildWorkerRejectedScreen(route.workerProfile!);
+      default:
+        return const Scaffold(body: Center(child: Text('Unable to start AIRway.')));
+    }
   }
 }
