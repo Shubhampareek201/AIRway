@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:airway/features/location/presentation/address_picker_screen.dart';
+import 'package:airway/features/location/presentation/location_widgets.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/core/theme/airway_spacing.dart';
 import 'package:airway/core/theme/airway_typography.dart';
@@ -840,61 +842,68 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     ]),
   );
 
+  Future<void> _chooseCartAddress(Map<String, dynamic>? current) async {
+    if (busy) return;
+    final address = await chooseServiceAddress(context, current: current, forBooking: true);
+    if (!mounted || address == null) return;
+    final id = int.tryParse('${address['id']}');
+    if (id == null) return;
+    if (id == int.tryParse('${cart?['address']}')) {
+      setState(() => addresses = [address, ...addresses.where((a) => a['id'] != id)]);
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final updated = await BookingApi.updateCartAddress(id);
+      if (!mounted) return;
+      CustomerCartState.updateFromCart(updated);
+      setState(() {
+        cart = updated;
+        addresses = [address, ...addresses.where((a) => a['id'] != id)];
+        // Slots depend on the service area. Keep them until the server accepts the change.
+        dates.clear();
+        times.clear();
+        dropTimes.clear();
+        _slotConfirmed.clear();
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(airway_localization.AirwayText.tr(
+            'Could not change the service address. Check availability and try again.',
+            'सेवा का पता नहीं बदल पाए। उपलब्धता जाँचकर फिर कोशिश करें।',
+          )),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Widget addressCard() {
-    final selectedId = cart?['address'] is int ? cart!['address'] as int : int.tryParse(cart?['address']?.toString() ?? '');
-    final selected = addresses.where((a) => a['id'] == selectedId).toList();
-    final label = selected.isEmpty
-      ? (selectedId == null ? 'Choose where your service is needed' : 'Saved address #' + selectedId.toString())
-      : (selected.first['label']?.toString() ?? 'Service address') + ' • ' + (selected.first['full_address']?.toString() ?? '');
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(AirwaySpacing.cardRadius),
-        border: Border.all(color: line),
-        boxShadow: [BoxShadow(color: AirwayColors.ink.withOpacity(.035), blurRadius: 12, offset: const Offset(0, 4))],
-      ),
-      child: Row(children: [
-        Container(
-          height: 46, width: 46,
-          decoration: BoxDecoration(gradient: const LinearGradient(colors: [AirwayColors.primarySoft, AirwayColors.primarySoft]), borderRadius: BorderRadius.circular(15)),
-          child: const Icon(Icons.location_on_rounded, color: violet, size: 23),
-        ),
-        const SizedBox(width: 12),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(airway_localization.AirwayText.tr('SERVICE LOCATION', 'सेवा का पता'), style: TextStyle(color: sub, fontSize: 9, letterSpacing: 1, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 4),
-          Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: ink, fontSize: 12, height: 1.35, fontWeight: FontWeight.w700)),
-        ])),
-        if (addresses.isNotEmpty)
-          PopupMenuButton<int>(
-            tooltip: airway_localization.AirwayText.tr('Change address', 'पता बदलें'),
-            icon: const Icon(Icons.edit_location_alt_rounded, color: violet),
-            onSelected: (id) async {
-              setState(() {
-                busy = true;
-                dates.clear();
-                times.clear();
-                dropTimes.clear();
-                _slotConfirmed.clear();
-              });
-              try {
-                final updated = await BookingApi.updateCartAddress(id);
-                if (mounted) setState(() { cart = updated; busy = false; });
-              } catch (e) {
-                if (mounted) {
-                  setState(() => busy = false);
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-                }
-              }
-            },
-            itemBuilder: (context) => addresses.map((a) => PopupMenuItem<int>(
-              value: a['id'] as int,
-              child: SizedBox(width: 230, child: Text((a['label']?.toString() ?? 'Address') + ' — ' + (a['full_address']?.toString() ?? ''), maxLines: 2, overflow: TextOverflow.ellipsis)),
-            )).toList(),
+    final t = airway_localization.AirwayText.tr;
+    final id = int.tryParse('${cart?['address']}');
+    final selected = addresses.where((a) => a['id'] == id).firstOrNull;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(t('Service address', 'सेवा का पता'), style: LocationLook.title),
+      const SizedBox(height: 12),
+      if (selected == null)
+        OutlinedButton.icon(
+          onPressed: busy ? null : () => _chooseCartAddress(null),
+          icon: const Icon(Icons.add_location_alt_outlined),
+          label: Text(t('Choose an address', 'पता चुनें')),
+        )
+      else
+        ServiceAddressCard(
+          address: selected,
+          onTap: busy ? null : () => _chooseCartAddress(selected),
+          trailing: IconButton(
+            tooltip: t('Change address', 'पता बदलें'),
+            onPressed: busy ? null : () => _chooseCartAddress(selected),
+            icon: const Icon(Icons.edit_location_alt_outlined, color: LocationLook.forest),
           ),
-      ]),
-    );
+        ),
+    ]);
   }
 
   Widget _cartPhotoPreview({

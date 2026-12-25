@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart' as ll;
+import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/catalog/data/catalog_api.dart';
 import 'package:airway/features/catalog/data/catalog_models.dart';
@@ -7,7 +7,7 @@ import 'package:airway/features/catalog/data/catalog_image_resolver.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
 import 'package:airway/features/location/presentation/address_picker_screen.dart';
-import 'package:airway/features/location/presentation/location_selection_screen.dart';
+import 'package:airway/features/location/presentation/location_widgets.dart';
 
 class _Ui {
   static const violet = Color(0xFF315C46);
@@ -86,8 +86,9 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
         (a) => a['is_default'] == true,
         orElse: () => addresses.isNotEmpty ? addresses[0] : <String, dynamic>{},
       );
-      final selectedAddressId =
-          widget.addressId ?? (defaultAddress.isEmpty ? null : defaultAddress['id']) as int?;
+      final requested = addresses.where((a) => a['id'] == widget.addressId).firstOrNull;
+      final selected = requested ?? defaultAddress;
+      final selectedAddressId = addressPoint(selected) == null ? null : selected['id'] as int?;
       final service = await CatalogApi.getService(
         widget.serviceId,
         addressId: selectedAddressId,
@@ -122,7 +123,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
   }
 
   Future<void> _changeAddress(int addressId) async {
-    if (addressId == _selectedAddressId) return;
+    if (_addressCheckBusy || addressId == _selectedAddressId) return;
     setState(() => _addressCheckBusy = true);
     try {
       final service = await CatalogApi.getService(
@@ -132,35 +133,46 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
         categoryAnswers: widget.initialCategoryAnswers,
       );
       if (!mounted) return;
-      final professionalPreference = _categoryAnswers['professional_preference'];
+      // The address step comes after packages, extras and service questions.
+      // Keep compatible choices and revisit a step only if it now needs input.
+      final previousFields = {for (final field in _service!.formFields) field.key: field};
+      final variants = _availableVariants(service);
+      final previousVariant = _selectedVariantId;
       setState(() {
         _selectedAddressId = addressId;
         _service = service;
-        _selectedVariantId = _availableVariants(service).length == 1
-            ? _availableVariants(service).first.id
-            : null;
-        _selectedAddonIds.clear();
-        _formAnswers.clear();
-        _categoryAnswers
-          ..clear()
-          ..addAll(widget.initialCategoryAnswers);
-        if (professionalPreference != null) {
-          _categoryAnswers['professional_preference'] = professionalPreference;
+        if (!variants.any((v) => v.id == previousVariant)) {
+          _selectedVariantId = previousVariant == null && variants.length == 1
+              ? variants.single.id : null;
         }
-        _professionalPreference =
-            _categoryAnswers['professional_preference']?.toString() ?? 'any';
+        _selectedAddonIds.removeWhere((id) => !service.addons.any((addon) => addon.id == id));
+        _formAnswers.removeWhere((key, value) {
+          final field = service.formFields.where((f) => f.key == key).firstOrNull;
+          if (field == null || previousFields[key]?.fieldType != field.fieldType) return true;
+          if (field.fieldType != 'select' && field.fieldType != 'choice') return false;
+          return !field.options.any((option) {
+            final choice = option is Map ? option['value'] ?? option['label'] : option;
+            return choice?.toString() == value?.toString();
+          });
+        });
+        _removeHiddenAnswers();
+        final steps = _flowSteps(service);
+        final needDetails = _visibleFormFields().any((field) =>
+            field.isRequired && (_formAnswers[field.key]?.toString().trim() ?? '').isEmpty);
+        final requiredStep = service.variants.isNotEmpty && _selectedVariantId == null
+            ? 'Package' : needDetails ? 'Service Details' : 'Address';
+        _flowStep = steps.indexOf(requiredStep);
         _addressCheckBusy = false;
       });
       _updateSummary();
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() => _addressCheckBusy = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'This service is not available at the selected address. $e',
-          ),
-        ),
+        SnackBar(content: Text(AirwayText.tr(
+          'Could not confirm service at this address. Try again or choose another address.',
+          'इस पते पर सेवा की पुष्टि नहीं हो पाई। फिर कोशिश करें या दूसरा पता चुनें।',
+        ))),
       );
     }
   }
@@ -212,22 +224,18 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
   void _setFormAnswer(String key, dynamic value) {
     setState(() {
       _formAnswers[key] = value;
-      // Remove stale answers when a parent choice makes a question irrelevant.
-      var changed = true;
-      while (changed) {
-        changed = false;
-        final visibleKeys = _visibleFormFields().map((field) => field.key).toSet();
-        final staleKeys = _formAnswers.keys
-            .where((answerKey) => !visibleKeys.contains(answerKey))
-            .toList();
-        if (staleKeys.isNotEmpty) {
-          for (final staleKey in staleKeys) {
-            _formAnswers.remove(staleKey);
-          }
-          changed = true;
-        }
-      }
+      _removeHiddenAnswers();
     });
+  }
+
+  void _removeHiddenAnswers() {
+    // Removing one answer may hide dependent fields as well.
+    int previousCount;
+    do {
+      previousCount = _formAnswers.length;
+      final visible = _visibleFormFields().map((field) => field.key).toSet();
+      _formAnswers.removeWhere((key, _) => !visible.contains(key));
+    } while (_formAnswers.length < previousCount);
   }
 
   List<String> _flowSteps(Service service) => [
@@ -250,7 +258,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
       case 'Professional preference':
         return 'Choose who you would be comfortable having for this Beauty service.';
       case 'Address':
-        return 'Where should our service professional visit?';
+        return AirwayText.tr('Where should our service professional visit?', 'सेवा के लिए किस पते पर आना है?');
       default:
         return 'Review your selections before adding this service to your cart.';
     }
@@ -400,7 +408,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
         break;
       case 'Address':
         slivers.addAll([
-          _sectionHeader('Select service address'),
+          _sectionHeader(AirwayText.tr('Select service address', 'सेवा का पता चुनें')),
           _addressPicker(),
           _addAddressButton(),
         ]);
@@ -449,7 +457,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
                 if (_flowStep > 0) ...[
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => setState(() => _flowStep--),
+                      onPressed: _addressCheckBusy ? null : () => setState(() => _flowStep--),
                       child: const Text('Back'),
                     ),
                   ),
@@ -508,121 +516,58 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
   }
 
   Future<void> _addAddress() async {
-    final current = _addresses.firstWhere(
-      (address) => address['id'] == _selectedAddressId,
-      orElse: () => <String, dynamic>{},
-    );
-    final latitude = double.tryParse(current['latitude']?.toString() ?? '') ?? 24.93;
-    final longitude = double.tryParse(current['longitude']?.toString() ?? '') ?? 75.59;
-    final result = await Navigator.of(context).push<AddressPickerResult>(
-      MaterialPageRoute(
-        builder: (_) => AddressPickerScreen(
-          mapCenter: ll.LatLng(latitude, longitude),
-        ),
-      ),
-    );
-    if (result?.location == null || !mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => LocationSelectionScreen(initialLocation: result!.location),
-      ),
-    );
-    if (!mounted) return;
-    final refreshed = await _loadAddresses();
-    if (refreshed.isEmpty || !mounted) return;
-    setState(() => _addresses = refreshed);
-    final preferred = refreshed.firstWhere(
-      (address) => address['is_default'] == true,
-      orElse: () => refreshed.last,
-    );
-    final id = int.tryParse(preferred['id']?.toString() ?? '');
-    if (id != null) await _changeAddress(id);
+    if (_addressCheckBusy) return;
+    final current = _addresses.where((a) => a['id'] == _selectedAddressId).firstOrNull;
+    final address = await chooseServiceAddress(context, current: current, forBooking: true);
+    if (!mounted || address == null) return;
+    final id = int.tryParse('${address['id']}');
+    if (id == null) return;
+    setState(() => _addresses = [
+      address, ..._addresses.where((row) => row['id'] != id),
+    ]);
+    await _changeAddress(id);
   }
 
   Widget _addAddressButton() => SliverToBoxAdapter(
     child: Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
       child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          side: const BorderSide(color: LocationLook.forest),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        ),
         onPressed: _addressCheckBusy ? null : _addAddress,
         icon: const Icon(Icons.add_location_alt_outlined),
-        label: const Text('Add a new address'),
+        label: Text(AirwayText.tr('Search or add an address', 'पता खोजें या जोड़ें')),
       ),
     ),
   );
 
   Widget _addressPicker() {
-    if (_addresses.isEmpty) {
-      return const SliverToBoxAdapter(
-        child: Padding(
-          padding: EdgeInsets.all(20),
-          child: Text(
-            'No addresses saved. Please add an address first.',
-            style: TextStyle(color: _Ui.sub),
-          ),
-        ),
-      );
-    }
-
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: _addresses.map((addr) {
-            final isSelected = addr['id'] == _selectedAddressId;
-            return GestureDetector(
-              onTap: _addressCheckBusy
-                  ? null
-                  : () => _changeAddress(addr['id'] as int),
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: isSelected ? _Ui.violet : _Ui.line,
-                    width: isSelected ? 2 : 1,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.location_on,
-                          size: 16,
-                          color: isSelected ? _Ui.violet : _Ui.sub,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            addr['label'] ?? 'Home',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: isSelected ? _Ui.violet : _Ui.ink,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      addr['full_address'] ?? '',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: _Ui.sub,
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (_addresses.isEmpty)
+            Text(AirwayText.tr('Add an address for this service.', 'इस सेवा के लिए पता जोड़ें।'),
+                style: const TextStyle(color: LocationLook.muted)),
+          if (_addressCheckBusy) const LinearProgressIndicator(minHeight: 3),
+          for (final address in _addresses)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: ServiceAddressCard(
+                address: address,
+                selected: address['id'] == _selectedAddressId,
+                onTap: _addressCheckBusy ? null : () {
+                  if (addressPoint(address) == null) {
+                    _addAddress();
+                    return;
+                  }
+                  _changeAddress(address['id'] as int);
+                },
               ),
-            );
-          }).toList(),
-        ),
+            ),
+        ]),
       ),
     );
   }

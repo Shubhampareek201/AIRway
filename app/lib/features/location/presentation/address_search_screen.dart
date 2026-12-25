@@ -1,368 +1,198 @@
-
 import 'dart:async';
-import 'package:airway/core/localization/airway_text.dart';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 
-import 'package:airway/core/network/auth_api.dart';
-import 'package:airway/core/storage/secure_session_storage.dart';
+import 'package:airway/core/localization/airway_text.dart';
+import 'package:airway/features/location/data/location_api.dart';
 
-class AddressSearchScreen extends StatefulWidget {
-  const AddressSearchScreen({
-    super.key,
-    required this.mapCenter,
-  });
-
-  final LatLng mapCenter;
-
-  @override
-  State<AddressSearchScreen> createState() =>
-      _AddressSearchScreenState();
-}
+import 'location_widgets.dart';
 
 class _Place {
-  const _Place({
-    required this.name,
-    required this.type,
-    this.latitude,
-    this.longitude,
-  });
-
+  _Place(this.name, this.type, this.point);
   final String name;
   final String type;
-  final double? latitude;
-  final double? longitude;
-
-  bool get hasLocation =>
-      latitude != null && longitude != null;
+  final LatLng? point;
 }
 
-class _AddressSearchScreenState
-    extends State<AddressSearchScreen> {
-  final _controller = TextEditingController();
+/// Local results can be shown while the external provider is still loading.
+class AddressSuggestions extends StatefulWidget {
+  const AddressSuggestions({
+    super.key, required this.query, required this.mapCenter,
+    required this.onPick, required this.onMap,
+  });
+
+  final String query;
+  final LatLng mapCenter;
+  final ValueChanged<ServicePin> onPick;
+  final VoidCallback onMap;
+
+  @override
+  State<AddressSuggestions> createState() => _AddressSuggestionsState();
+}
+
+class _AddressSuggestionsState extends State<AddressSuggestions> {
   Timer? _debounce;
-  int _searchVersion = 0;
+  int _version = 0;
+  int _waiting = 0;
+  int _failed = 0;
+  final _sources = <String, List<_Place>>{};
 
-  List<_Place> _places = [];
-  bool _loading = false;
-  String? _error;
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
 
-  void _onQueryChanged(String value) {
+  @override
+  void didUpdateWidget(AddressSuggestions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.query != oldWidget.query || widget.mapCenter != oldWidget.mapCenter) {
+      _schedule();
+    }
+  }
+
+  void _schedule() {
     _debounce?.cancel();
-    final version = ++_searchVersion;
-    final query = value.trim();
-
-    if (query.length < 2) {
-      setState(() {
-        _places = [];
-        _loading = false;
-        _error = null;
-      });
-      return;
-    }
-
-    setState(() {
-      _loading = true;
-      _error = null;
+    final version = ++_version;
+    _sources.clear();
+    _failed = 0;
+    final query = widget.query;
+    _waiting = query.length < 2 ? 0 : (query.length < 3 ? 1 : 2);
+    if (_waiting == 0) return;
+    _debounce = Timer(const Duration(milliseconds: 320), () {
+      final q = Uri.encodeQueryComponent(query);
+      _fetch('search', 'q=$q', version);
+      if (query.length >= 3) {
+        final center = widget.mapCenter;
+        _fetch('autocomplete', 'q=$q&lat=${center.latitude}&lon=${center.longitude}', version);
+      }
     });
-
-    _debounce = Timer(
-      const Duration(milliseconds: 550),
-      () => _search(query, version),
-    );
   }
 
-  Future<Map<String, dynamic>> _getJson(
-    String path,
-    String token,
-  ) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
-
+  Future<void> _fetch(String source, String params, int version) async {
     try {
-      final request = await client.getUrl(
-        Uri.parse('${AuthApi.baseUrl}$path'),
-      );
-
-      request.headers.set(
-        HttpHeaders.authorizationHeader,
-        'Bearer $token',
-      );
-
-      final response = await request.close().timeout(
-        const Duration(seconds: 12),
-      );
-
-      final body = await utf8.decoder.bind(response).join();
-
-      if (response.statusCode == 401) {
-        throw const HttpException('Session expired');
-      }
-
-      if (response.statusCode != 200) {
-        throw HttpException(
-          'Search unavailable (${response.statusCode})',
-        );
-      }
-
-      final decoded = jsonDecode(body);
-
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Invalid search response');
-      }
-
-      return decoded;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  Future<List<_Place>> _fetchPlaces(
-    String path,
-    String token,
-  ) async {
-    final data = await _getJson(path, token);
-    final results = data['results'];
-
-    if (results is! List) return [];
-
-    final places = <_Place>[];
-
-    for (final item in results) {
-      if (item is! Map) continue;
-
-      final name = (item['display_name'] ??
-              item['name'] ??
-              '')
-          .toString();
-
-      if (name.trim().isEmpty) continue;
-
-      final lat = double.tryParse(
-        item['latitude']?.toString() ?? '',
-      );
-      final lon = double.tryParse(
-        item['longitude']?.toString() ?? '',
-      );
-
-      places.add(
-        _Place(
-          name: name,
-          type: (item['type'] ?? 'external').toString(),
-          latitude: lat,
-          longitude: lon,
-        ),
-      );
-    }
-
-    return places;
-  }
-
-  Future<void> _search(
-    String query,
-    int version,
-  ) async {
-    try {
-      var session = await SecureSessionStorage.readSession();
-
-      if (session == null) {
-        throw const HttpException('Please log in again.');
-      }
-
-      final localPath =
-          '/api/v1/auth/locations/search/'
-          '?q=${Uri.encodeQueryComponent(query)}';
-
-      final externalPath =
-          '/api/v1/auth/locations/autocomplete/'
-          '?q=${Uri.encodeQueryComponent(query)}'
-          '&lat=${widget.mapCenter.latitude}'
-          '&lon=${widget.mapCenter.longitude}';
-
-      // Try both providers independently, so one failure
-      // does not hide all the results.
-      Future<List<_Place>> load(String path) async {
-        try {
-          return await _fetchPlaces(
-            path,
-            session!.accessToken,
-          );
-        } on HttpException catch (error) {
-          if (error.message != 'Session expired') rethrow;
-
-          final refreshed = await AuthApi.refreshSession(
-            refreshToken: session!.refreshToken,
-          );
-
-          if (refreshed == null) {
-            throw const HttpException('Please log in again.');
-          }
-
-          final access = refreshed['access'] as String;
-          final refresh =
-              refreshed['refresh'] as String? ??
-              session!.refreshToken;
-
-          await SecureSessionStorage.saveSession(
-            accessToken: access,
-            refreshToken: refresh,
-          );
-
-          session = await SecureSessionStorage.readSession();
-
-          return _fetchPlaces(path, access);
+      final data = await LocationApi.request('/api/v1/auth/locations/$source/?$params');
+      if (!mounted || version != _version) return;
+      if (data is! Map || data['results'] is! List) throw const FormatException();
+      final places = <_Place>[];
+      for (final row in (data['results'] as List).whereType<Map>()) {
+        final name = (row['display_name'] ?? row['name'] ?? '').toString().trim();
+        if (name.isNotEmpty) {
+          places.add(_Place(name, '${row['type']}', addressPoint(row)));
         }
       }
-
-      final responses = await Future.wait([
-        load(localPath).catchError(
-          (Object _) => <_Place>[],
-        ),
-        load(externalPath).catchError(
-          (Object _) => <_Place>[],
-        ),
-      ]);
-
-      if (!mounted || version != _searchVersion) return;
-
-      final combined = <_Place>[
-        ...responses[0],
-        ...responses[1],
-      ];
-
-      final seen = <String>{};
-      final unique = combined.where((place) {
-        final key = place.name.trim().toLowerCase();
-        return seen.add(key);
-      }).toList();
-
-      setState(() {
-        _places = unique;
-        _loading = false;
-        _error = unique.isEmpty
-            ? 'No matching places found. Try a nearby area.'
-            : null;
-      });
+      _sources[source] = places;
     } catch (_) {
-      if (!mounted || version != _searchVersion) return;
-
-      setState(() {
-        _loading = false;
-        _error = 'Unable to search locations. Try again.';
-      });
+      if (mounted && version == _version) _failed++;
+    } finally {
+      if (mounted && version == _version) setState(() => _waiting--);
     }
-  }
-
-  void _selectPlace(_Place place) {
-    if (!place.hasLocation) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'This locality is registered in AIRway, '
-            'but its map pin is not configured yet. '
-            'Use GPS or select the location on the map.',
-          ),
-        ),
-      );
-      return;
-    }
-
-    Navigator.pop(
-      context,
-      LatLng(place.latitude!, place.longitude!),
-    );
   }
 
   @override
   void dispose() {
-    _searchVersion++;
     _debounce?.cancel();
-    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(AirwayText.tr('Search location', 'जगह खोजें')),
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: TextField(
-                controller: _controller,
-                autofocus: true,
-                onChanged: _onQueryChanged,
-                decoration: InputDecoration(
-                  hintText: AirwayText.tr('Search area, address or PIN', 'इलाका, पता या PIN खोजें'),
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: _controller.text.isEmpty ? null : IconButton(
-                    tooltip: AirwayText.tr('Clear search', 'खोज हटाएँ'),
-                    onPressed: () {
-                      _controller.clear();
-                      _onQueryChanged('');
-                    },
-                    icon: const Icon(Icons.close),
-                  ),
-                ),
-              ),
-            ),
-
-            if (_loading)
-              const LinearProgressIndicator(),
-
-            Expanded(
-              child: _places.isNotEmpty
-                  ? ListView.separated(
-                      itemCount: _places.length,
-                      separatorBuilder: (_, _) =>
-                          const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final place = _places[index];
-
-                        return ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                            child: Icon(place.type == 'zone'
-                                ? Icons.home_work_outlined
-                                : Icons.location_on_outlined,
-                            color: color),
-                          ),
-                          title: Text(place.name),
-                          subtitle: place.hasLocation
-                              ? null
-                              : const Text(
-                                  'Map pin not configured',
-                                ),
-                          trailing:
-                              const Icon(Icons.chevron_right),
-                          onTap: () => _selectPlace(place),
-                        );
-                      },
-                    )
-                  : _loading ? const SizedBox.shrink() : Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          _error ??
-                              'Start typing to see nearby '
-                                  'and matching locations.',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ),
-            ),
-          ],
+    final t = AirwayText.tr;
+    final unique = <String, _Place>{};
+    for (final source in ['search', 'autocomplete']) {
+      for (final place in _sources[source] ?? const <_Place>[]) {
+        final key = place.name.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+        if (unique[key]?.point == null) unique[key] = place;
+      }
+    }
+    final places = [
+      ...unique.values.where((p) => p.point != null),
+      ...unique.values.where((p) => p.point == null),
+    ];
+    final empty = places.isEmpty && _waiting == 0;
+    final incomplete = _failed > 0 && _waiting == 0;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(t('Places', 'जगहें'), style: LocationLook.title),
+      const SizedBox(height: 12),
+      if (_waiting > 0)
+        LinearProgressIndicator(
+          minHeight: 3,
+          semanticsLabel: t('Searching for places', 'जगहें खोज रहे हैं'),
         ),
+      if (places.isNotEmpty)
+        Material(
+          color: Colors.white,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: LocationLook.outline),
+          ),
+          child: Column(children: [
+            for (int i = 0; i < places.length; i++) ...[
+              if (i > 0) const Divider(height: 1, indent: 72, color: LocationLook.outline),
+              _placeTile(places[i]),
+            ],
+          ]),
+        ),
+      if (empty || incomplete)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              widget.query.length < 2
+                  ? t('Type at least two characters.', 'कम से कम दो अक्षर लिखें।')
+                  : incomplete
+                      ? t('Some places could not be loaded. Try again or use the map.',
+                          'कुछ जगहें नहीं मिल पाईं। दोबारा कोशिश करें या मैप का उपयोग करें।')
+                      : widget.query.length == 2
+                          ? t('Type one more character for street results.', 'सड़क खोजने के लिए एक और अक्षर लिखें।')
+                          : t('No matches. Try a nearby landmark or PIN code.',
+                              'कोई जगह नहीं मिली। पास की कोई जगह या पिन कोड खोजें।'),
+              style: const TextStyle(color: LocationLook.muted, height: 1.45),
+            ),
+            Wrap(children: [
+              if (incomplete)
+                TextButton.icon(
+                  onPressed: () => setState(_schedule),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: Text(t('Retry', 'फिर कोशिश करें')),
+                ),
+              if (empty)
+                TextButton.icon(
+                  onPressed: widget.onMap,
+                  icon: const Icon(Icons.map_outlined),
+                  label: Text(t('Choose on map', 'मैप पर चुनें')),
+                ),
+            ]),
+          ]),
+        ),
+    ]);
+  }
+
+  Widget _placeTile(_Place place) {
+    final t = AirwayText.tr;
+    final point = place.point;
+    final parts = place.name.split(',');
+    final detail = parts.skip(1).join(',').trim();
+    final pinNeeded = t('No pin available. Choose on map', 'पिन उपलब्ध नहीं है। मैप पर चुनें');
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 6, horizontal: 14),
+      leading: PlaceIcon(switch (place.type) {
+        'city' => Icons.location_city_rounded,
+        'zone' => Icons.home_work_outlined,
+        _ => Icons.place_outlined,
+      }),
+      title: Text(parts.first.trim(), style: const TextStyle(
+        color: LocationLook.forest, fontSize: 16, fontWeight: FontWeight.w700,
+      )),
+      subtitle: detail.isEmpty && point != null ? null : Text(
+        [if (detail.isNotEmpty) detail, if (point == null) pinNeeded].join('\n'),
+        style: const TextStyle(color: LocationLook.muted, height: 1.4),
       ),
+      trailing: Icon(point == null ? Icons.map_outlined : Icons.north_west_rounded,
+        size: 19, color: LocationLook.muted),
+      onTap: point == null ? widget.onMap : () => widget.onPick(ServicePin(point, place.name)),
     );
   }
 }

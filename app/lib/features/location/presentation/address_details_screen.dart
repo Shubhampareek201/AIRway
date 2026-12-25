@@ -1,172 +1,330 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'package:airway/core/localization/airway_text.dart';
+import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/location/data/location_api.dart';
 
-/// Shared form for both adding and editing an AIRway address.
+import 'location_selection_screen.dart';
+import 'location_widgets.dart';
+
 class AddressDetailsScreen extends StatefulWidget {
   const AddressDetailsScreen({
-    super.key,
-    required this.latitude,
-    required this.longitude,
-    required this.address,
-    this.existingAddress,
+    super.key, required this.pin, this.existingAddress, this.forBooking = false,
   });
 
-  final double latitude;
-  final double longitude;
-  final String address;
+  final ServicePin? pin;
   final Map<String, dynamic>? existingAddress;
+  final bool forBooking;
 
   @override
   State<AddressDetailsScreen> createState() => _AddressDetailsScreenState();
 }
 
 class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
-  final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _house;
-  late final TextEditingController _landmark;
-  late final TextEditingController _fullAddress;
-
-  String _label = 'home';
-  bool _loading = false;
+  final _form = GlobalKey<FormState>();
+  final _scroll = ScrollController();
+  late final TextEditingController _house, _landmark, _address;
+  late ServicePin? _pin;
+  late String _label;
+  Map<String, dynamic>? _created;
   bool _saving = false;
+  bool _submitted = false;
   String? _error;
 
   bool get _editing => widget.existingAddress != null;
-
-  int? _toInt(Object? value) => value is int ? value : int.tryParse('$value');
+  bool get _locked => _saving || _created != null;
 
   @override
   void initState() {
     super.initState();
-    final existing = widget.existingAddress ?? {};
-    _house = TextEditingController(text: '${existing['house_details'] ?? ''}');
-    _landmark = TextEditingController(text: '${existing['landmark'] ?? ''}');
-    _fullAddress = TextEditingController(
-      text: '${existing['full_address'] ?? widget.address}',
+    _pin = widget.pin;
+    final existing = widget.existingAddress;
+    _house = TextEditingController(text: '${existing?['house_details'] ?? ''}');
+    _landmark = TextEditingController(text: '${existing?['landmark'] ?? ''}');
+    _address = TextEditingController(text: '${existing?['full_address'] ?? _pin?.address ?? ''}');
+    _label = '${existing?['label'] ?? 'home'}';
+    if (!const ['home', 'work', 'other'].contains(_label)) _label = 'other';
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _house.dispose();
+    _address.dispose();
+    _landmark.dispose();
+    super.dispose();
+  }
+
+  Future<void> _changePin() async {
+    FocusScope.of(context).unfocus();
+    final pin = await Navigator.push<ServicePin>(
+      context,
+      MaterialPageRoute(builder: (_) => LocationSelectionScreen(
+        initialLocation: _pin?.point,
+        initialAddress: _address.text.trim(),
+        pinOnly: true,
+      )),
     );
-    final storedLabel = '${existing['label'] ?? 'home'}';
-    _label = const ['home', 'work', 'other'].contains(storedLabel)
-        ? storedLabel
-        : 'other';
-    // Zone is resolved by the backend from the confirmed map coordinates.
+    if (!mounted || pin == null) return;
+    final previous = _address.text.trim();
+    final changed = _pin?.point != pin.point;
+    final typed = previous.isNotEmpty && previous != _pin?.address;
+    if (changed && typed && pin.address != previous) {
+      final t = AirwayText.tr;
+      final usePin = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(t('Update the street address?', 'सड़क का पता बदलें?')),
+          content: Text(pin.address.isEmpty
+              ? t('The new pin has no street address. Keep the one you typed?',
+                  'नए पिन का पता नहीं मिला। लिखा हुआ पता रखें?')
+              : pin.address),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+                child: Text(t('Keep typed address', 'लिखा हुआ पता रखें'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                child: Text(pin.address.isEmpty ? t('Enter again', 'फिर लिखें') : t('Use new address', 'नया पता लें'))),
+          ],
+        ),
+      );
+      if (!mounted || usePin == null) return;
+      if (usePin) _address.text = pin.address;
+    } else if (changed || previous.isEmpty) {
+      _address.text = pin.address;
+    }
+    setState(() {
+      _pin = pin;
+      _error = null;
+    });
   }
 
   Future<void> _save() async {
-    if (_saving || _loading || !_formKey.currentState!.validate()) return;
-    setState(() { _saving = true; _error = null; });
+    if (_saving) return;
+    FocusScope.of(context).unfocus();
+    final t = AirwayText.tr;
+    final pin = _pin;
+    if (pin == null) {
+      _scroll.jumpTo(0);
+      setState(() => _error = t('Choose the address on the map first.', 'पहले मैप पर पता चुनें।'));
+      return;
+    }
+    if (_created == null) {
+      setState(() {
+        _submitted = true;
+        _error = null;
+      });
+      final first = _form.currentState!.validateGranularly().firstOrNull;
+      if (first != null) {
+        Scrollable.ensureVisible(first.context, alignment: .2, duration: LocationLook.motion(context));
+        return;
+      }
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
       final data = <String, dynamic>{
         'label': _label,
         'house_details': _house.text.trim(),
+        'full_address': _address.text.trim(),
         'landmark': _landmark.text.trim(),
-        'full_address': _fullAddress.text.trim(),
+        'latitude': pin.point.latitude.toStringAsFixed(6),
+        'longitude': pin.point.longitude.toStringAsFixed(6),
       };
-      Map<String, dynamic>? newAddress;
+      Map<String, dynamic> result;
       if (_editing) {
-        final id = _toInt(widget.existingAddress!['id']);
-        if (id == null) throw const FormatException('Missing saved address ID.');
-        await LocationApi.request(
-          '/api/v1/auth/addresses/$id/',
-          method: 'PATCH',
-          data: data,
+        final id = widget.existingAddress!['id'];
+        final response = await LocationApi.request(
+          '/api/v1/auth/addresses/$id/', method: 'PATCH', data: data,
         );
+        result = Map<String, dynamic>.from(response as Map);
       } else {
-        data['latitude'] = widget.latitude.toStringAsFixed(6);
-        data['longitude'] = widget.longitude.toStringAsFixed(6);
-        newAddress = await LocationApi.saveAddress(data);
-        final id = _toInt(newAddress['id']);
-        if (id == null) {
-          throw const FormatException('Address ID missing in save response.');
+        // If activation fails after POST, retry only activation, never creation.
+        _created ??= await LocationApi.saveAddress(data);
+        result = _created!;
+        if (!widget.forBooking && result['is_default'] != true) {
+          result = await LocationApi.setDefault(result['id']);
         }
-        await LocationApi.request(
-          '/api/v1/auth/addresses/$id/set-default/',
-          method: 'POST',
-        );
       }
+      if (mounted) Navigator.pop(context, result);
+    } catch (_) {
       if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (mounted) setState(() => _error = 'Could not save address: $e');
+      setState(() {
+        _error = _created != null
+            ? t('Address saved. Try again to set it as your default.',
+                'पता सेव हो गया है। डिफ़ॉल्ट बनाने के लिए फिर कोशिश करें।')
+            : t('Could not save this address. Check your connection and try again.',
+                'पता सेव नहीं हुआ। कनेक्शन जाँचकर फिर कोशिश करें।');
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        if (MediaQuery.disableAnimationsOf(context)) {
+          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        } else {
+          _scroll.animateTo(_scroll.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+        }
+      });
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  @override
-  void dispose() {
-    _house.dispose();
-    _landmark.dispose();
-    _fullAddress.dispose();
-    super.dispose();
+  Widget _field(TextEditingController controller, String label, String hint, IconData icon,
+      {bool street = false, bool last = false}) {
+    return TextFormField(
+      controller: controller,
+      enabled: !_locked,
+      textCapitalization: TextCapitalization.words,
+      textInputAction: last ? TextInputAction.done : TextInputAction.next,
+      maxLines: street ? 4 : 1,
+      minLines: street ? 2 : 1,
+      keyboardType: street ? TextInputType.multiline : TextInputType.streetAddress,
+      inputFormatters: street ? null : [LengthLimitingTextInputFormatter(255)],
+      decoration: InputDecoration(
+        labelText: label, hintText: hint, fillColor: Colors.white,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        prefixIcon: Icon(icon, size: 21, color: LocationLook.muted),
+        alignLabelWithHint: street,
+        errorMaxLines: 2,
+      ),
+      validator: (value) => (value ?? '').trim().isEmpty
+          ? AirwayText.tr('Please fill in this field.', 'यह जानकारी भरें।') : null,
+    );
+  }
+
+  Widget _pinCard() {
+    final t = AirwayText.tr;
+    final pin = _pin;
+    return Material(
+      color: LocationLook.soft,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _locked ? null : _changePin,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(children: [
+            const PlaceIcon(Icons.pin_drop_outlined, active: true),
+            const SizedBox(width: 12),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(pin == null ? t('Add a map pin', 'मैप पर पिन लगाएँ')
+                  : t('Selected location', 'चुनी हुई लोकेशन'),
+                  style: const TextStyle(color: LocationLook.forest, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text(pin == null ? t('Required to save', 'सेव करने के लिए ज़रूरी')
+                  : pin.address.isEmpty ? t('Pin set on the map', 'मैप पर पिन लगा है') : pin.address,
+                  maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, color: LocationLook.muted, height: 1.35)),
+            ])),
+            const SizedBox(width: 8),
+            Text(pin == null ? t('Set pin', 'चुनें') : t('Change', 'बदलें'),
+                style: const TextStyle(fontWeight: FontWeight.w700, color: LocationLook.forest)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _labels() {
+    return Wrap(spacing: 8, runSpacing: 8, children: [
+      for (final label in ['home', 'work', 'other'])
+        ChoiceChip(
+          showCheckmark: false,
+          avatar: Icon(addressIcon(label), size: 19,
+              color: _label == label ? Colors.white : LocationLook.forest),
+          label: Text(addressLabel(label)),
+          labelStyle: TextStyle(
+            fontWeight: FontWeight.w700,
+            color: _label == label ? Colors.white : LocationLook.forest,
+          ),
+          selected: _label == label,
+          selectedColor: LocationLook.forest,
+          backgroundColor: Colors.white,
+          side: BorderSide(color: _label == label ? LocationLook.forest : LocationLook.outline),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          onSelected: _locked ? null : (_) => setState(() => _label = label),
+        ),
+    ]);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(_editing ? 'Edit address' : 'Complete address')),
-      body: SafeArea(
-        child: Form(
-          key: _formKey,
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              Text(
-                _editing ? 'Update your saved address' : 'Where should we provide the service?',
-                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+    final t = AirwayText.tr;
+    return PopScope<Map<String, dynamic>>(
+      canPop: !_saving,
+      child: Scaffold(
+        backgroundColor: LocationLook.paper,
+        body: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(children: [
+              LocationHeader(
+                title: _editing ? t('Edit address', 'पता बदलें') : t('Address details', 'पते की जानकारी'),
+                locked: _saving,
               ),
-              const SizedBox(height: 20),
-              TextFormField(
-                controller: _fullAddress,
-                maxLines: 2,
-                decoration: const InputDecoration(prefixIcon: Icon(Icons.location_on_outlined), labelText: 'Full address'),
-                validator: (v) => v == null || v.trim().isEmpty
-                    ? 'Address is required' : null,
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _house,
-                decoration: const InputDecoration(prefixIcon: Icon(Icons.home_outlined), labelText: 'House / Flat / Floor'),
-                validator: (v) => v == null || v.trim().isEmpty
-                    ? 'House details are required' : null,
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _landmark,
-                decoration: const InputDecoration(prefixIcon: Icon(Icons.flag_outlined), labelText: 'Nearby landmark'),
-                validator: (v) => v == null || v.trim().isEmpty
-                    ? 'Landmark is required' : null,
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'AIRway checks service availability automatically from your selected map location.',
-                style: TextStyle(color: Colors.grey),
-              ),
-              const SizedBox(height: 18),
-              const Text('Save as', style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 10),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'home', label: Text('Home')),
-                  ButtonSegment(value: 'work', label: Text('Work')),
-                  ButtonSegment(value: 'other', label: Text('Other')),
-                ],
-                selected: {_label},
-                onSelectionChanged: _saving ? null : (values) => setState(() => _label = values.first),
-              ),
-              if (_loading) const Padding(
-                padding: EdgeInsets.all(14),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              if (_error != null) Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-              ),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: _loading || _saving ? null : _save,
-                child: Text(_saving ? 'Saving...' : _editing ? 'Update Address' : 'Save Address'),
-              ),
-            ],
+              Center(child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 590),
+                child: Form(
+                  key: _form,
+                  autovalidateMode: _submitted ? AutovalidateMode.onUserInteraction : AutovalidateMode.disabled,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      _pinCard(),
+                      if (_pin == null && _error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
+                        ),
+                      const SizedBox(height: 24),
+                      Text(t('Help us find your door', 'आप तक कैसे पहुँचें?'), style: LocationLook.title),
+                      const SizedBox(height: 20),
+                      _field(_house, t('House, flat or floor', 'मकान, फ्लैट या मंज़िल'),
+                          t('e.g. Flat 302, Block B', 'जैसे फ्लैट 302, ब्लॉक B'), Icons.apartment_rounded),
+                      const SizedBox(height: 18),
+                      _field(_address, t('Street and area', 'सड़क और इलाका'),
+                          t('Street, locality, city and PIN', 'सड़क, इलाका, शहर और पिन कोड'),
+                          Icons.map_outlined, street: true),
+                      const SizedBox(height: 18),
+                      _field(_landmark, t('Nearby landmark', 'पास की पहचान'),
+                          t('e.g. Opposite the park', 'जैसे पार्क के सामने'),
+                          Icons.flag_outlined, last: true),
+                      const SizedBox(height: 22),
+                      Text(t('Save as', 'किस नाम से सेव करें?'), style: LocationLook.title),
+                      const SizedBox(height: 10),
+                      _labels(),
+                      if (!_editing && !widget.forBooking)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 14),
+                          child: Text(t('This will be your default service address.',
+                              'यह आपकी सेवा का डिफ़ॉल्ट पता होगा।'),
+                              style: const TextStyle(color: LocationLook.muted, fontSize: 13)),
+                        ),
+                      if (_error != null && _pin != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: Semantics(liveRegion: true,
+                              child: Text(_error!, style: const TextStyle(color: AirwayColors.error))),
+                        ),
+                      const SizedBox(height: 22),
+                      LocationButton(
+                        text: _saving ? t('Saving…', 'सेव कर रहे हैं…')
+                            : _created != null ? t('Retry setting default', 'फिर डिफ़ॉल्ट बनाएँ')
+                            : _editing ? t('Save changes', 'बदलाव सेव करें')
+                            : t('Save and use address', 'पता सेव करें और चुनें'),
+                        busy: _saving, onPressed: _save, icon: Icons.check_rounded,
+                      ),
+                    ]),
+                  ),
+                ),
+              )),
+            ]),
           ),
         ),
       ),
