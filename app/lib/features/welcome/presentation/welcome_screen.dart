@@ -185,7 +185,7 @@ class _Doorway extends CustomPainter {
     fill(Path()..moveTo(144, 122)..lineTo(199, 122)..lineTo(246, 177)
       ..lineTo(199, 177), AirwayColors.clay);
     stroke(Path()..moveTo(80, 180)..lineTo(144, 120)..lineTo(205, 180), _forest, 8, 1);
-    canvas.drawRRect(const RRect.fromLTRBAndCorners(124, 186, 164, 249,
+    canvas.drawRRect(RRect.fromLTRBAndCorners(124, 186, 164, 249,
       topLeft: Radius.circular(20), topRight: Radius.circular(20)), paint..style = PaintingStyle.fill..color = _forest);
     canvas.drawCircle(const Offset(155, 222), 2.8, paint..color = _gold);
     for (final x in [96.0, 174.0, 210.0]) {
