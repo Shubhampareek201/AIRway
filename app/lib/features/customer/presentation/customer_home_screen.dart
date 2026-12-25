@@ -86,6 +86,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   String? _workersMessage;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
+  final _bannerController = PageController(viewportFraction: 0.96);
   final _homeScroll = ScrollController();
   final _recentTerms = <String>[];
   bool _searching = false;
@@ -142,6 +143,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _search.dispose();
     _searchFocus.dispose();
     _homeScroll.dispose();
+    _bannerController.dispose();
     super.dispose();
   }
 
@@ -1031,7 +1033,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         Spacer(),
         Expanded(child: _PulseBlock(height: 42)),
       ]),
-      for (final h in [36.0, 54.0, 182.0, 24.0]) ...[
+      for (final h in [28.0, 52.0, 174.0, 24.0]) ...[
         const SizedBox(height: 18),
         _PulseBlock(height: h),
       ],
@@ -1132,7 +1134,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     child: _buildWorkerHomeStatusCard(),
                   ),
                 if (_homeBanners.isNotEmpty || _catalogCategories.isNotEmpty)
-                  _offers(addressId),
+                  _offerCarousel(),
                 _sectionTitle(t('Explore services', 'सेवाएँ देखें'),
                     action: t('View all', 'सभी देखें'), onTap: _openAllServices),
                 if (_catalogCategories.isNotEmpty)
@@ -1174,83 +1176,80 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
     final name = _customerName == 'there' || _customerName.isEmpty ? '' : ', $_customerName';
     final summary = addressText(address, landmark: false);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
-      decoration: const BoxDecoration(gradient: LinearGradient(
-        begin: Alignment.topCenter, end: Alignment.bottomCenter,
-        colors: [LocationLook.paper, Color(0xFFF0F6F0), Colors.white],
-      )),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Expanded(child: Align(
-            alignment: Alignment.centerLeft,
-            child: SizedBox(
-              width: 138, height: 54,
-              child: FittedBox(alignment: Alignment.centerLeft, child: SizedBox(
-                width: 190, height: 80, child: _AnimatedAirwayBrand(),
-              )),
+          Expanded(
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _selectAddress,
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      const Icon(Icons.location_on_outlined, size: 20, color: _Ui.green),
+                      const SizedBox(width: 5),
+                      Flexible(child: Text(
+                        addressLabel(address['label']),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w700, color: _Ui.ink,
+                        ),
+                      )),
+                      const SizedBox(width: 3),
+                      const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: _Ui.ink),
+                    ]),
+                    const SizedBox(height: 3),
+                    Text(
+                      summary.isEmpty ? t('Select address', 'पता चुनें') : summary,
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF626865), fontSize: 13, height: 1.35,
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
             ),
-          )),
-          const Material(
-            color: Colors.white, shape: CircleBorder(),
-            child: NotificationBellButton(color: LocationLook.forest),
           ),
-          const SizedBox(width: 10),
-          Material(
-            color: Colors.white, shape: const CircleBorder(),
-            child: CustomerCartBadge(
-              color: LocationLook.forest,
-              onTap: () async {
-                _searchFocus.unfocus();
-                await Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => const CustomerCartScreen(),
-                ));
-                if (mounted) {
-                  unawaited(CustomerCartState.refresh());
-                  unawaited(_loadHomeOrders());
-                }
-              },
-            ),
+          const SizedBox(width: 8),
+          const NotificationBellButton(color: _Ui.ink),
+          CustomerCartBadge(
+            color: _Ui.ink,
+            onTap: () async {
+              _searchFocus.unfocus();
+              await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const CustomerCartScreen(),
+              ));
+              if (mounted) {
+                unawaited(CustomerCartState.refresh());
+                unawaited(_loadHomeOrders());
+              }
+            },
           ),
         ]),
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: _selectAddress,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 46),
-              child: Row(children: [
-                Icon(addressIcon(address['label']), size: 21, color: LocationLook.forest),
-                const SizedBox(width: 7),
-                Text(addressLabel(address['label']), style: const TextStyle(
-                  color: LocationLook.forest, fontSize: 14, fontWeight: FontWeight.w800,
-                )),
-                const Padding(padding: EdgeInsets.symmetric(horizontal: 7),
-                    child: Text('·', style: TextStyle(color: LocationLook.muted, fontWeight: FontWeight.bold))),
-                Expanded(child: Text(
-                  summary.isEmpty ? t('Select address', 'पता चुनें') : summary,
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: LocationLook.muted, fontSize: 13),
-                )),
-                const Icon(Icons.expand_more_rounded, color: LocationLook.forest),
-              ]),
+        const SizedBox(height: 16),
+        if (!_searching) ...[
+          Text(
+            t('$greeting$name!', 'नमस्ते$name!'),
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: _Ui.ink, fontSize: 23, fontWeight: FontWeight.w700,
+              letterSpacing: -.5, height: 1.25,
             ),
           ),
-        ),
-        if (!_searching) ...[
-          const SizedBox(height: 4),
-          Text(t('$greeting$name!', 'नमस्ते$name!'), maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: LocationLook.forest, fontSize: 25,
-                  fontWeight: FontWeight.w800, letterSpacing: -.7, height: 1.25)),
-          const SizedBox(height: 14),
+          const SizedBox(height: 13),
         ],
         AnimatedContainer(
           duration: LocationLook.motion(context),
           decoration: BoxDecoration(
-            color: Colors.white, borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: _searching ? LocationLook.forest : LocationLook.outline),
-            boxShadow: const [BoxShadow(color: Color(0x0F163E32), blurRadius: 18, offset: Offset(0, 6))],
+            color: _searching ? Colors.white : const Color(0xFFF7F8F7),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _searching ? _Ui.green : const Color(0xFFE7E9E8)),
           ),
           child: Row(children: [
             if (_searching)
@@ -1326,7 +1325,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   Widget _sectionTitle(String title, {String? action, VoidCallback? onTap}) => Padding(
     padding: EdgeInsets.fromLTRB(18, action == null ? 22 : 10, 14, action == null ? 12 : 4),
     child: Row(children: [
-      Expanded(child: Text(title, style: LocationLook.title)),
+      Expanded(child: Text(
+        title,
+        style: const TextStyle(
+          color: _Ui.ink, fontSize: 18, fontWeight: FontWeight.w700, letterSpacing: -.35,
+        ),
+      )),
       if (action != null)
         TextButton(onPressed: onTap, child: Text(action, style: const TextStyle(
           color: _Ui.green, fontSize: 13, fontWeight: FontWeight.w700,
@@ -1337,19 +1341,26 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   Widget _categoryGrid(List<Category> categories, int? addressId) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 18),
     child: LayoutBuilder(builder: (context, box) {
-      final scaled = MediaQuery.textScalerOf(context).scale(12);
-      final columns = (box.maxWidth / math.max(68.0, scaled * 5.4))
-          .floor().clamp(2, box.maxWidth < 500 ? 4 : 6);
-      final width = ((box.maxWidth - (columns - 1) * 10) / columns).floorToDouble();
-      return Wrap(spacing: 10, runSpacing: 16, children: [
+      const gap = 12.0;
+      final labelSize = MediaQuery.textScalerOf(context).scale(12);
+      final minWidth = math.max(67.0, labelSize * 5.5);
+      final maxColumns = box.maxWidth >= 540 ? 6 : 4;
+      final columns = ((box.maxWidth + gap) / (minWidth + gap))
+          .floor().clamp(1, maxColumns);
+      final width = (box.maxWidth - gap * (columns - 1)) / columns;
+      return Wrap(spacing: gap, runSpacing: 18, children: [
         for (final category in categories)
-          SizedBox(key: ValueKey(category.id), width: width, child: _CategoryTile(
-            category: category,
-            onTap: () {
-              if (_searching) _remember(_query);
-              _openCatalogCategory(category, addressId);
-            },
-          )),
+          SizedBox(
+            key: ValueKey(category.id),
+            width: width,
+            child: _CategoryTile(
+              category: category,
+              onTap: () {
+                if (_searching) _remember(_query);
+                _openCatalogCategory(category, addressId);
+              },
+            ),
+          ),
       ]);
     }),
   );
@@ -1382,36 +1393,132 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     );
   }
 
-  Widget _offers(int? addressId) {
+  Widget _offerCarousel() {
     final t = AirwayText.tr;
-    final slides = <_Spotlight>[];
-    for (final banner in _homeBanners) {
-      final service = banner.linkServiceId;
-      slides.add(_Spotlight(
-        title: banner.title.trim().isEmpty ? t('Services at home', 'घर पर सेवाएँ') : banner.title,
-        label: t('FEATURED', 'खास पेशकश'),
-        image: banner.image?.isNotEmpty == true
-            ? banner.image : _photoForBanner(banner.title, slides.length),
-        action: service == null ? t('Explore', 'देखें') : t('Book now', 'बुक करें'),
-        busy: service != null && service == _openingService,
-        onTap: service == null ? _openAllServices : () => _openServiceId(service),
-      ));
-    }
-    if (slides.isEmpty) {
-      for (final c in _catalogCategories.take(3)) {
-        slides.add(_Spotlight(
-          title: c.displayTitle,
-          label: t('AT YOUR DOORSTEP', 'आपके घर पर'),
-          image: c.image?.isNotEmpty == true ? c.image :
-              CatalogCategoryImageResolver.forCategory(slug: c.slug, title: c.title),
-          action: t('Explore', 'देखें'), busy: false,
-          onTap: () => _openCatalogCategory(c, addressId),
-        ));
-      }
-    }
-    return _Spotlights(
-      key: ValueKey('offers-$addressId-${_homeBanners.isEmpty}-${slides.length}'),
-      slides: slides,
+    final adminBanners = _homeBanners;
+    final fallbackTitles = [
+      t('Clean Spaces, Happier Days', 'साफ़ घर, खुशहाल दिन'),
+      t('Repairs Made Simple', 'मरम्मत अब आसान'),
+      t('Professional Care at Your Doorstep', 'आपके घर पर प्रोफ़ेशनल सेवाएँ'),
+    ];
+    final count = adminBanners.isNotEmpty ? adminBanners.length : fallbackTitles.length;
+    final scale = MediaQuery.textScalerOf(context);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: SizedBox(
+        height: math.max(174.0, 70.0 + scale.scale(21) * 2.24 + scale.scale(11.5) * 1.5),
+        child: PageView.builder(
+          itemCount: count,
+          controller: _bannerController,
+          itemBuilder: (context, index) {
+            final banner = adminBanners.isNotEmpty ? adminBanners[index] : null;
+            final title = banner?.title.trim().isNotEmpty == true
+                ? banner!.title
+                : fallbackTitles[index % fallbackTitles.length];
+            final imageUrl = banner?.image?.isNotEmpty == true
+                ? banner!.image!
+                : _photoForBanner(title, index);
+            final serviceId = banner?.linkServiceId;
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: Material(
+                  color: const Color(0xFFE7F2EC),
+                  child: InkWell(
+                    onTap: serviceId == null
+                        ? _openAllServices
+                        : () => _openServiceId(serviceId),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          imageUrl,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Image.network(
+                            _photoForBanner(title, index),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) =>
+                                const ColoredBox(color: Color(0xFF245C45)),
+                          ),
+                        ),
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.centerLeft,
+                              end: Alignment.centerRight,
+                              colors: [
+                                Color(0xE6000000),
+                                Color(0x88000000),
+                                Colors.transparent,
+                              ],
+                              stops: [0, 0.58, 1],
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 18, 18, 16),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: SizedBox(
+                              width: 225,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 21,
+                                      height: 1.12,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: serviceId != null && _openingService == serviceId
+                                        ? const SizedBox.square(
+                                            dimension: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2, color: _Ui.green,
+                                            ),
+                                          )
+                                        : Text(
+                                            t('Book Now', 'अभी बुक करें'),
+                                            style: const TextStyle(
+                                              color: _Ui.green,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -2098,413 +2205,6 @@ class _PulseBlockState extends State<_PulseBlock>
       ),
     );
   }
-}
-
-
-/// Compact AIRway brand built only from the supplied original logo artwork.
-class _AnimatedAirwayBrand extends StatefulWidget {
-  const _AnimatedAirwayBrand();
-
-  @override
-  State<_AnimatedAirwayBrand> createState() => _AnimatedAirwayBrandState();
-}
-
-class _AnimatedAirwayBrandState extends State<_AnimatedAirwayBrand>
-    with SingleTickerProviderStateMixin {
-  static const _growthDuration = Duration(milliseconds: 3600);
-
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1350),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.forward();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) _controller.value = 1;
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  double _leafProgress(double startMs) {
-    final totalMs = _growthDuration.inMilliseconds.toDouble();
-    final start = (startMs / totalMs).clamp(0.0, 1.0).toDouble();
-    final end = ((startMs + 520) / totalMs).clamp(0.0, 1.0).toDouble();
-    if (_controller.value <= start) return 0;
-    return Curves.easeOutBack.transform(
-      Interval(start, end > start ? end : 1).transform(_controller.value),
-    ).clamp(0.0, 1.0).toDouble();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 80,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final vineProgress = Curves.easeInOutCubic.transform(
-            Interval(0.08, 0.94).transform(_controller.value),
-          );
-          return Stack(
-            fit: StackFit.expand,
-            clipBehavior: Clip.hardEdge,
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: SizedBox(
-                  width: 48,
-                  height: 54,
-                  child: CustomPaint(
-                    painter: _AirwaySymbolPainter(
-                      innerLeafProgress: _leafProgress(260),
-                    ),
-                  ),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    'AIRway',
-                    textScaler: TextScaler.noScaling,
-                    maxLines: 1,
-                    style: const TextStyle(
-                      fontFamily: 'Georgia',
-                      fontSize: 32,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: 0.5,
-                      height: 1,
-                      color: Color(0xFF1A1917),
-                    ),
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: _AirwayVinePainter(
-                      vineProgress: vineProgress,
-                      leaf1Progress: _leafProgress(760),
-                      leaf2Progress: _leafProgress(1180),
-                      leaf3Progress: _leafProgress(1630),
-                      leaf4Progress: _leafProgress(2070),
-                      leaf5Progress: _leafProgress(2500),
-                      leaf6Progress: _leafProgress(2920),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _AirwaySymbolPainter extends CustomPainter {
-  const _AirwaySymbolPainter({required this.innerLeafProgress});
-
-  final double innerLeafProgress;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 100, size.height / 110);
-
-    final ink = Paint()
-      ..color = const Color(0xFF1A1917)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4
-      ..strokeJoin = StrokeJoin.round;
-    final brown = Paint()..color = const Color(0xFFA88468);
-    final green = Paint()
-      ..color = const Color(0xFF6F8669)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 7;
-    final fineInk = Paint()
-      ..color = const Color(0xFF1A1917)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..strokeJoin = StrokeJoin.round;
-
-    final roof = Path()
-      ..moveTo(10, 35)
-      ..lineTo(50, 10)
-      ..lineTo(90, 35)
-      ..lineTo(85, 42)
-      ..lineTo(50, 20)
-      ..lineTo(15, 42)
-      ..close();
-    canvas.drawPath(roof, brown);
-    canvas.drawPath(roof, ink);
-
-    for (final rect in <Rect>[
-      const Rect.fromLTWH(16, 38, 12, 54),
-      const Rect.fromLTWH(72, 38, 12, 54),
-    ]) {
-      canvas.drawRect(rect, brown);
-      canvas.drawRect(rect, ink);
-    }
-
-    final outerArch = Path()
-      ..moveTo(28, 92)
-      ..lineTo(28, 52)
-      ..cubicTo(28, 27.7, 72, 27.7, 72, 52)
-      ..lineTo(72, 92);
-    canvas.drawPath(outerArch, green);
-    canvas.drawPath(outerArch, fineInk);
-
-    final innerArch = Path()
-      ..moveTo(35, 92)
-      ..lineTo(35, 53)
-      ..cubicTo(35, 36.4, 65, 36.4, 65, 53)
-      ..lineTo(65, 92);
-    canvas.drawPath(innerArch, fineInk);
-
-    final sill = Rect.fromLTWH(16, 92, 68, 10);
-    canvas.drawRect(sill, brown);
-    canvas.drawRect(sill, ink);
-
-    final stem = Path()
-      ..moveTo(40, 92)
-      ..quadraticBezierTo(40, 72, 54, 66);
-    canvas.drawPath(
-      stem,
-      Paint()
-        ..color = const Color(0xFF1A1917)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.5
-        ..strokeCap = StrokeCap.round,
-    );
-
-    canvas.save();
-    canvas.translate(51, 69);
-    canvas.scale(0.2 + (0.8 * innerLeafProgress));
-    final leaf = Path()
-      ..moveTo(-7, 7)
-      ..cubicTo(-7, -5, 7, -7, 7, -7)
-      ..cubicTo(7, -7, 7, 7, -7, 7)
-      ..close();
-    canvas.drawPath(leaf, Paint()..color = const Color(0xFF7C9674));
-    canvas.drawPath(
-      leaf,
-      Paint()
-        ..color = const Color(0xFF1A1917)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3,
-    );
-    canvas.restore();
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _AirwaySymbolPainter oldDelegate) =>
-      oldDelegate.innerLeafProgress != innerLeafProgress;
-}
-
-class _AirwayVinePainter extends CustomPainter {
-  const _AirwayVinePainter({
-    required this.vineProgress,
-    required this.leaf1Progress,
-    required this.leaf2Progress,
-    required this.leaf3Progress,
-    required this.leaf4Progress,
-    required this.leaf5Progress,
-    required this.leaf6Progress,
-  });
-
-  final double vineProgress;
-  final double leaf1Progress;
-  final double leaf2Progress;
-  final double leaf3Progress;
-  final double leaf4Progress;
-  final double leaf5Progress;
-  final double leaf6Progress;
-
-  static const _stem = Color(0xFF496B43);
-  static const _stemLight = Color(0xFF78966A);
-  static const _leafDark = Color(0xFF477348);
-  static const _leafLight = Color(0xFFA8C58B);
-  static const _outline = Color(0xFF426443);
-
-  void _drawGrowingPath(Canvas canvas, Path path, double progress) {
-    if (progress <= 0) return;
-    final metrics = path.computeMetrics();
-    for (final metric in metrics) {
-      final visible = metric.extractPath(
-        0,
-        metric.length * progress.clamp(0.0, 1.0).toDouble(),
-      );
-      canvas.drawPath(
-        visible,
-        Paint()
-          ..color = _stem.withAlpha(45)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 5.2
-          ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
-      );
-      canvas.drawPath(
-        visible,
-        Paint()
-          ..color = _stem
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.7
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
-      canvas.drawPath(
-        visible,
-        Paint()
-          ..color = _stemLight.withAlpha(175)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.85
-          ..strokeCap = StrokeCap.round,
-      );
-    }
-  }
-
-  Path _leafShape() => Path()
-    ..moveTo(0, 0)
-    ..cubicTo(4, -10, 15, -15, 24, -9)
-    ..cubicTo(27, 0, 17, 10, 0, 0)
-    ..close();
-
-  void _drawLeaf(
-    Canvas canvas,
-    Offset origin,
-    double progress,
-    double rotation,
-    double scale,
-  ) {
-    if (progress <= 0) return;
-
-    canvas.save();
-    canvas.translate(origin.dx, origin.dy);
-    canvas.rotate(rotation);
-    final pop = Curves.easeOutBack.transform(progress).clamp(0.0, 1.08).toDouble();
-    canvas.scale(scale * pop);
-
-    final leaf = _leafShape();
-    final bounds = leaf.getBounds();
-
-    canvas.drawPath(
-      leaf,
-      Paint()
-        ..color = const Color(0xFF244A2D).withAlpha(35)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.2),
-    );
-    canvas.drawPath(
-      leaf,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.bottomLeft,
-          end: Alignment.topRight,
-          colors: [_leafDark, Color(0xFF6F9A5D), _leafLight],
-          stops: [0, 0.58, 1],
-        ).createShader(bounds),
-    );
-    canvas.drawPath(
-      leaf,
-      Paint()
-        ..color = _outline.withAlpha(180)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.75,
-    );
-
-    // A fine midrib and two delicate side veins make the leaves feel botanical.
-    final veins = Path()
-      ..moveTo(1.5, -0.2)
-      ..quadraticBezierTo(11, -4.5, 23, -8.5)
-      ..moveTo(8, -3)
-      ..quadraticBezierTo(9, -7, 7, -9)
-      ..moveTo(14, -5)
-      ..quadraticBezierTo(17, -8, 18, -10);
-    canvas.drawPath(
-      veins,
-      Paint()
-        ..color = const Color(0xFFD8E7C4).withAlpha(185)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.65
-        ..strokeCap = StrokeCap.round,
-    );
-    canvas.restore();
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 310, size.height / 80);
-
-    // The main stem grows out from the little plant inside the house arch,
-    // then travels in a relaxed, organic arc above the AIRway wordmark.
-    final mainStem = Path()
-      ..moveTo(31, 55)
-      ..cubicTo(49, 54, 61, 43, 79, 40)
-      ..cubicTo(103, 35, 119, 48, 143, 39)
-      ..cubicTo(166, 30, 178, 17, 204, 20)
-      ..cubicTo(226, 22, 237, 31, 254, 23)
-      ..cubicTo(270, 15, 282, 13, 292, 22)
-      ..cubicTo(301, 31, 295, 40, 286, 37)
-      ..cubicTo(281, 35, 281, 31, 285, 29);
-
-    _drawGrowingPath(canvas, mainStem, vineProgress);
-
-    // Fine side shoots branch naturally from the main vine.
-    final shoots = <Path>[
-      Path()
-        ..moveTo(76, 41)
-        ..cubicTo(78, 33, 83, 27, 92, 23),
-      Path()
-        ..moveTo(139, 40)
-        ..cubicTo(143, 31, 149, 25, 159, 22),
-      Path()
-        ..moveTo(199, 20)
-        ..cubicTo(202, 13, 207, 9, 215, 7),
-      Path()
-        ..moveTo(251, 24)
-        ..cubicTo(255, 17, 261, 13, 269, 12),
-    ];
-    for (var i = 0; i < shoots.length; i++) {
-      final threshold = 0.22 + (i * 0.16);
-      final shootProgress =
-          ((vineProgress - threshold) / (1 - threshold)).clamp(0.0, 1.0).toDouble();
-      _drawGrowingPath(canvas, shoots[i], Curves.easeOut.transform(shootProgress));
-    }
-
-    _drawLeaf(canvas, const Offset(61, 45), leaf1Progress, -0.78, 0.72);
-    _drawLeaf(canvas, const Offset(91, 24), leaf2Progress, -0.95, 0.68);
-    _drawLeaf(canvas, const Offset(151, 29), leaf3Progress, -0.82, 0.72);
-    _drawLeaf(canvas, const Offset(211, 13), leaf4Progress, -0.9, 0.66);
-    _drawLeaf(canvas, const Offset(263, 18), leaf5Progress, -0.8, 0.7);
-    _drawLeaf(canvas, const Offset(287, 36), leaf6Progress, 2.35, 0.58);
-
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _AirwayVinePainter oldDelegate) =>
-      oldDelegate.vineProgress != vineProgress ||
-      oldDelegate.leaf1Progress != leaf1Progress ||
-      oldDelegate.leaf2Progress != leaf2Progress ||
-      oldDelegate.leaf3Progress != leaf3Progress ||
-      oldDelegate.leaf4Progress != leaf4Progress ||
-      oldDelegate.leaf5Progress != leaf5Progress ||
-      oldDelegate.leaf6Progress != leaf6Progress;
 }
 
 /// Fetch the address-specific catalogue once per search, then filter as the
