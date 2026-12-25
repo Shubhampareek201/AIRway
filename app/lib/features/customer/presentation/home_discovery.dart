@@ -8,6 +8,161 @@ bool _canRotate(BuildContext context) =>
     ModalRoute.isCurrentOf(context) == true &&
     WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
+/// The last page repeats the first so that the wrap is a forward slide too.
+class _OfferSlider extends StatefulWidget {
+  const _OfferSlider({
+    super.key,
+    required this.count,
+    required this.busy,
+    required this.itemBuilder,
+  });
+
+  final int count;
+  final bool busy;
+  final IndexedWidgetBuilder itemBuilder;
+
+  @override
+  State<_OfferSlider> createState() => _OfferSliderState();
+}
+
+class _OfferSliderState extends State<_OfferSlider> with WidgetsBindingObserver {
+  final _pages = PageController(viewportFraction: .96, keepPage: false);
+  Timer? _timer;
+  int _index = 0;
+  bool _paused = false;
+  bool _touching = false;
+  bool _visible = false;
+  bool _automatic = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TickerMode.of(context) && ModalRoute.isCurrentOf(context) == true;
+    _automatic = widget.count > 1 &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        !MediaQuery.accessibleNavigationOf(context);
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(_OfferSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.busy != widget.busy) _schedule();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _schedule();
+    } else {
+      _timer?.cancel();
+    }
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    if (!_visible || !_automatic || _paused || _touching || widget.busy ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _timer = Timer(const Duration(seconds: 5), () {
+      if (!mounted || !_pages.hasClients) return;
+      if (_pages.position.isScrollingNotifier.value) return;
+      _pages.nextPage(
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeInOutCubic,
+      );
+    });
+  }
+
+  void _touch(bool down) {
+    _touching = down;
+    _schedule();
+  }
+
+  bool _onScrollEnd(ScrollEndNotification notification) {
+    if (notification.depth != 0) return false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pages.hasClients || _pages.position.isScrollingNotifier.value) return;
+      if (_pages.page?.round() == widget.count) _pages.jumpToPage(0);
+      _schedule();
+    });
+    return false;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _pages.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    return Stack(fit: StackFit.expand, children: [
+      Listener(
+        onPointerDown: (_) => _touch(true),
+        onPointerUp: (_) => _touch(false),
+        onPointerCancel: (_) => _touch(false),
+        child: NotificationListener<ScrollEndNotification>(
+          onNotification: _onScrollEnd,
+          child: PageView.builder(
+            controller: _pages,
+            itemCount: widget.count + (_automatic ? 1 : 0),
+            itemBuilder: (context, page) => widget.itemBuilder(context, page % widget.count),
+            onPageChanged: (page) => setState(() => _index = page % widget.count),
+          ),
+        ),
+      ),
+      if (widget.count > 1)
+        Positioned(
+          bottom: 10, left: 0, right: 0,
+          child: IgnorePointer(
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              for (var i = 0; i < widget.count; i++)
+                if ((i - _index).abs() <= 3)
+                  AnimatedContainer(
+                    key: ValueKey(i),
+                    duration: LocationLook.motion(context, 220),
+                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                    height: 4, width: i == _index ? 14 : 4,
+                    decoration: BoxDecoration(
+                      color: i == _index ? Colors.white : const Color(0x8CFFFFFF),
+                      borderRadius: BorderRadius.circular(4),
+                      boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 2)],
+                    ),
+                  ),
+            ]),
+          ),
+        ),
+      if (_automatic)
+        Positioned(
+          right: 9, bottom: 0,
+          child: IconButton(
+            tooltip: _paused ? t('Resume slides', 'स्लाइड चलाएँ') : t('Pause slides', 'स्लाइड रोकें'),
+            onPressed: () {
+              setState(() => _paused = !_paused);
+              _schedule();
+            },
+            icon: CircleAvatar(
+              backgroundColor: Colors.black45, radius: 12,
+              child: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                  color: Colors.white, size: 15),
+            ),
+          ),
+        ),
+    ]);
+  }
+}
+
 class _SearchHint extends StatefulWidget {
   const _SearchHint({required this.examples});
   final List<String> examples;
@@ -108,6 +263,15 @@ class _HomeImage extends StatelessWidget {
   }
 }
 
+String? _categoryPhoto(Category category) {
+  final image = category.image?.trim();
+  if (image != null && image.isNotEmpty) return image;
+  return CatalogCategoryImageResolver.forCategory(
+    slug: category.slug,
+    title: category.title,
+  );
+}
+
 class _CategoryTile extends StatelessWidget {
   const _CategoryTile({required this.category, required this.onTap});
 
@@ -116,14 +280,7 @@ class _CategoryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final photo = category.image?.trim();
-    final source = photo != null && photo.isNotEmpty
-        ? photo
-        : CatalogCategoryImageResolver.forCategory(
-            slug: category.slug,
-            title: category.title,
-          );
-    const corners = BorderRadius.all(Radius.circular(12));
+    const corners = BorderRadius.all(Radius.circular(11));
     return Semantics(
       button: true,
       child: Material(
@@ -133,9 +290,9 @@ class _CategoryTile extends StatelessWidget {
           borderRadius: corners,
           child: Column(children: [
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 76),
+              constraints: const BoxConstraints(maxWidth: 58),
               child: AspectRatio(
-                aspectRatio: 1.1,
+                aspectRatio: 1.08,
                 child: Container(
                   clipBehavior: Clip.antiAlias,
                   decoration: const BoxDecoration(
@@ -147,19 +304,19 @@ class _CategoryTile extends StatelessWidget {
                     borderRadius: corners,
                   ),
                   child: _HomeImage(
-                    url: source,
+                    url: _categoryPhoto(category),
                     title: '${category.slug} ${category.title}',
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 5),
             Text(
               category.displayTitle,
               maxLines: 3, overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                color: _Ui.ink, fontSize: 11.5, height: 1.25, fontWeight: FontWeight.w600,
+                color: Color(0xFF38453E), fontSize: 10.75, height: 1.25, fontWeight: FontWeight.w500,
               ),
             ),
           ]),
@@ -194,6 +351,63 @@ String _servicePrice(Service service) {
     return t('Visit ₹$price', 'विज़िट ₹$price');
   }
   return t('View details', 'विवरण देखें');
+}
+
+class _RecentService extends StatelessWidget {
+  const _RecentService({required this.service, required this.opening, required this.onTap});
+
+  final Service service;
+  final bool opening;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const corners = BorderRadius.all(Radius.circular(14));
+    return Material(
+      color: _Ui.soft,
+      borderRadius: corners,
+      child: InkWell(
+        onTap: opening ? null : onTap,
+        borderRadius: corners,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+          child: Row(children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: SizedBox.square(
+                dimension: 46,
+                child: _HomeImage(url: _serviceImage(service), title: service.categoryRootName),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  service.displayTitle,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: _Ui.ink, fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _servicePrice(service), maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: _Ui.green, fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
+              ],
+            )),
+            const SizedBox(width: 6),
+            if (opening)
+              const SizedBox.square(
+                dimension: 16, child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              const Icon(Icons.chevron_right_rounded, size: 18, color: _Ui.green),
+          ]),
+        ),
+      ),
+    );
+  }
 }
 
 class _PopularService extends StatelessWidget {

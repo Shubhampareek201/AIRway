@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,7 +12,11 @@ import 'package:airway/features/catalog/data/catalog_image_resolver.dart';
 import 'package:airway/features/favorites/data/favorite_api.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
-
+typedef ServiceVisit = ({
+  int addressId,
+  Service service,
+  Map<String, dynamic> answers,
+});
 
 class _ElectricalAddSelection {
   const _ElectricalAddSelection({
@@ -34,6 +39,11 @@ class _Ui {
 }
 
 class ServiceDetailScreen extends StatefulWidget {
+  // All catalogue entry points use this route. Only the signed-in Home
+  // instance keeps a short history. This stream does not retain past visits.
+  static final _visits = StreamController<ServiceVisit>.broadcast();
+  static Stream<ServiceVisit> get visits => _visits.stream;
+
   final int serviceId;
   final int? addressId;
   final Map<String, dynamic> initialAnswers;
@@ -61,6 +71,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   bool _electricalPopupStarted = false;
   int? _favoriteId;
   bool _favoriteSaving = false;
+  bool _visitReported = false;
 
   @override
   void initState() {
@@ -689,6 +700,20 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
 
   Widget _buildBody() {
     final service = _service!;
+    final addressId = widget.addressId;
+    // Count a rendered detail, never a tap, a failed load or a modal host.
+    if (!_visitReported && addressId != null && service.isAvailable &&
+        ModalRoute.isCurrentOf(context) == true) {
+      _visitReported = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+        ServiceDetailScreen._visits.add((
+          addressId: addressId,
+          service: service,
+          answers: Map<String, dynamic>.unmodifiable(widget.initialAnswers),
+        ));
+      });
+    }
     return CustomScrollView(
       slivers: [
         _imageSliver(service),

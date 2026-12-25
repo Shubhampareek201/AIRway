@@ -49,7 +49,7 @@ import 'package:airway/features/catalog/presentation/service_detail_screen.dart'
 part 'home_discovery.dart';
 part 'home_appointment.dart';
 
-// AIRway customer home. Address, catalogue, pricing and nearby partners are loaded from authenticated APIs.
+// AIRway customer home. The selected address determines the catalogue and prices.
 class _Ui {
   static const green = AirwayColors.primary;
   static const ink = AirwayColors.text;
@@ -59,7 +59,7 @@ class _Ui {
   static const soft = Color(0xFFF6F8F7);
   static const line = Color(0xFFE3E9E5);
   static const section = TextStyle(
-    color: ink, fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -.3,
+    color: ink, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: -.25,
   );
   static const small = TextStyle(color: sub, fontSize: 12, height: 1.35);
 }
@@ -86,13 +86,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   String _query = '';
   String _customerName = 'there';
   Map<String, dynamic>? _accountData;
-  List<Map<String, dynamic>> _nearbyWorkers = [];
-  bool _workersLoading = false;
-  String? _workersError;
-  String? _workersMessage;
+  final _recentViews = <catalog.ServiceVisit>[];
+  late final StreamSubscription<catalog.ServiceVisit> _visitSubscription;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
-  final _bannerController = PageController(viewportFraction: 0.96);
   final _homeScroll = ScrollController();
   final _recentTerms = <String>[];
   bool _searching = false;
@@ -116,6 +113,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   void initState() {
     super.initState();
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
+    _visitSubscription = catalog.ServiceDetailScreen.visits.listen(_rememberVisit);
     _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
     FirebaseMessaging.instance.getInitialMessage().then((message) {
       if (message != null) _handlePushOpen(message);
@@ -150,7 +148,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _search.dispose();
     _searchFocus.dispose();
     _homeScroll.dispose();
-    _bannerController.dispose();
+    _visitSubscription.cancel();
     super.dispose();
   }
 
@@ -167,9 +165,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     setState(() {
       _loading = true;
       _error = null;
-      _workersError = null;
-      _workersMessage = null;
-      _nearbyWorkers = [];
       _catalogError = null;
       _catalogCategories = [];
       _popularCatalogServices = [];
@@ -179,10 +174,15 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     try {
       final list = await LocationApi.addresses();
       if (!mounted || version != _refreshVersion) return;
-      setState(() => _addresses = list);
+      final previous = (_addressId, _active?['latitude'], _active?['longitude']);
+      setState(() {
+        _addresses = list;
+        if (previous != (_addressId, _active?['latitude'], _active?['longitude'])) {
+          _recentViews.clear();
+        }
+      });
       final id = _addressId;
       if (id == null) return;
-      unawaited(_loadNearbyWorkers('$id'));
       unawaited(_loadHomeOrders());
       unawaited(_loadFavorites());
       await _loadCatalog(id, version);
@@ -287,22 +287,42 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     }
   }
 
-  Future<void> _openServiceId(int id) async {
+  void _rememberVisit(catalog.ServiceVisit visit) {
+    if (!mounted || visit.addressId != _addressId) return;
+    setState(() {
+      _recentViews.removeWhere((item) => item.service.id == visit.service.id);
+      _recentViews.insert(0, visit);
+      if (_recentViews.length > 6) _recentViews.removeLast();
+    });
+  }
+
+  Future<void> _openServiceId(int id, {Map<String, dynamic>? previousAnswers}) async {
     final version = _refreshVersion;
     final addressId = _addressId;
     if (_openingService != null || addressId == null) return;
     setState(() => _openingService = id);
     try {
-      final service = await CatalogApi.getService(id, addressId: addressId);
+      final service = await CatalogApi.getService(
+        id,
+        addressId: addressId,
+        audience: previousAnswers?['beauty_audience']?.toString(),
+        categoryAnswers: previousAnswers,
+      );
       if (!mounted || _tab != 0 || _searching || version != _refreshVersion ||
           ModalRoute.of(context)?.isCurrent != true) return;
       if (!service.isAvailable) {
+        setState(() => _recentViews.removeWhere((item) => item.service.id == id));
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
           AirwayText.tr('Unavailable at this address.', 'इस पते पर उपलब्ध नहीं है।'),
         )));
         return;
       }
-      await _openCatalogService(service, addressId);
+      if (previousAnswers == null) {
+        await _openCatalogService(service, addressId);
+      } else {
+        // Reload price and availability, but keep the user's category choices.
+        await _showServiceDetails(service.id, addressId, previousAnswers, loaded: service);
+      }
     } catch (_) {
       if (mounted && version == _refreshVersion && _tab == 0) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
@@ -677,12 +697,21 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       if (selected == null || !mounted) return;
       answers = selected;
     }
-    if (!mounted) return;
+    if (mounted) await _showServiceDetails(service.id, addressId, answers);
+  }
+
+  Future<void> _showServiceDetails(
+    int serviceId,
+    int? addressId,
+    Map<String, dynamic> answers, {
+    Service? loaded,
+  }) async {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => catalog.ServiceDetailScreen(
-          serviceId: service.id,
+          serviceId: serviceId,
+          initialService: loaded,
           addressId: addressId,
           initialAnswers: answers,
         ),
@@ -754,47 +783,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => const NotificationPreferencesScreen()),
     );
-  }
-
-  Future<void> _loadNearbyWorkers(String addressId) async {
-    final version = _refreshVersion;
-    if (mounted) {
-      setState(() {
-        _workersLoading = true;
-        _workersError = null;
-      });
-    }
-    try {
-      final response = await LocationApi.request(
-        '/api/v1/workers/nearby/?address_id=$addressId',
-      );
-      final raw = response is List
-          ? response
-          : response is Map
-          ? response['results']
-          : null;
-      if (raw is! List)
-        throw const FormatException('Unexpected worker response');
-      final workers = raw
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      final message = response is Map ? response['message']?.toString() : null;
-      if (mounted && version == _refreshVersion)
-        setState(() {
-          _nearbyWorkers = workers;
-          _workersMessage = message;
-        });
-    } catch (_) {
-      if (mounted && version == _refreshVersion)
-        setState(() {
-          _nearbyWorkers = [];
-          _workersError = 'Nearby partner availability could not be loaded.';
-          _workersMessage = null;
-        });
-    } finally {
-      if (mounted && version == _refreshVersion) setState(() => _workersLoading = false);
-    }
   }
 
   Future<void> _switchToWorkerMode() async {
@@ -869,6 +857,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       // Continue logout even if the push service is temporarily unavailable.
     }
     await SecureSessionStorage.clearSession();
+    _recentViews.clear();
     CustomerCartState.itemCount.value = 0;
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
@@ -1182,9 +1171,15 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                       action: t('View all', 'सभी देखें'), onTap: _openAllServices),
                   _popularStrip(addressId),
                 ],
-                _nearbyWorkersSection(),
+                if (_recentViews.isNotEmpty) ...[
+                  _sectionTitle(
+                    t('Recently viewed', 'हाल ही में देखी गई सेवाएँ'),
+                    action: t('Clear', 'हटाएँ'),
+                    onTap: () => setState(_recentViews.clear),
+                  ),
+                  _recentStrip(List.of(_recentViews)),
+                ],
                 _referralCard(),
-                _trustStrip(),
               ],
             ],
           ),
@@ -1370,13 +1365,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     padding: const EdgeInsets.symmetric(horizontal: 16),
     child: LayoutBuilder(builder: (context, box) {
       const gap = 10.0;
-      final labelSize = MediaQuery.textScalerOf(context).scale(11.5);
+      final labelSize = MediaQuery.textScalerOf(context).scale(10.75);
       final minWidth = math.max(62.0, labelSize * 5.4);
       final maxColumns = box.maxWidth >= 540 ? 6 : 4;
       final columns = ((box.maxWidth + gap) / (minWidth + gap))
           .floor().clamp(1, maxColumns);
       final width = (box.maxWidth - gap * (columns - 1)) / columns;
-      return Wrap(spacing: gap, runSpacing: 13, children: [
+      return Wrap(spacing: gap, runSpacing: 11, children: [
         for (final category in categories)
           SizedBox(
             key: ValueKey(category.id),
@@ -1477,24 +1472,38 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       t('Repairs Made Simple', 'मरम्मत अब आसान'),
       t('Professional Care at Your Doorstep', 'आपके घर पर प्रोफ़ेशनल सेवाएँ'),
     ];
-    final count = adminBanners.isNotEmpty ? adminBanners.length : fallbackTitles.length;
+    // A single campaign can rotate with real categories from the selected area.
+    final highlights = adminBanners.length == 1
+        ? _catalogCategories.where((category) =>
+            category.displayTitle.trim().isNotEmpty &&
+            category.displayTitle.trim().toLowerCase() != adminBanners.first.title.trim().toLowerCase() &&
+            _categoryPhoto(category) != null).take(2).toList()
+        : const <Category>[];
+    final count = adminBanners.isEmpty
+        ? fallbackTitles.length : adminBanners.length + highlights.length;
     final scale = MediaQuery.textScalerOf(context);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: SizedBox(
-        height: math.max(150.0, 65.0 + scale.scale(18) * 2.3 + scale.scale(11) * 1.5),
-        child: PageView.builder(
-          itemCount: count,
-          controller: _bannerController,
+        height: math.max(150.0, 72.0 + scale.scale(18) * 2.3 + scale.scale(11) * 1.5),
+        child: _OfferSlider(
+          key: ValueKey((
+            _addressId, adminBanners.map((item) => item.id).join(','),
+            highlights.map((item) => item.id).join(','),
+          )),
+          count: count,
+          busy: _openingService != null,
           itemBuilder: (context, index) {
-            final banner = adminBanners.isNotEmpty ? adminBanners[index] : null;
+            final banner = index < adminBanners.length ? adminBanners[index] : null;
+            final category = highlights.isNotEmpty && index >= adminBanners.length
+                ? highlights[index - adminBanners.length] : null;
             final title = banner?.title.trim().isNotEmpty == true
                 ? banner!.title
-                : fallbackTitles[index % fallbackTitles.length];
+                : category?.displayTitle ?? fallbackTitles[index % fallbackTitles.length];
             final imageUrl = banner?.image?.isNotEmpty == true
                 ? banner!.image!
-                : _photoForBanner(title, index);
+                : (category == null ? null : _categoryPhoto(category)) ?? _photoForBanner(title, index);
             final serviceId = banner?.linkServiceId;
 
             return Padding(
@@ -1504,9 +1513,15 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 child: Material(
                   color: const Color(0xFFE7F2EC),
                   child: InkWell(
-                    onTap: serviceId == null
-                        ? _openAllServices
-                        : () => _openServiceId(serviceId),
+                    onTap: () {
+                      if (serviceId != null) {
+                        _openServiceId(serviceId);
+                      } else if (category != null) {
+                        _openCatalogCategory(category, _addressId);
+                      } else {
+                        _openAllServices();
+                      }
+                    },
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -1640,236 +1655,59 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     ]),
   );
 
+  Widget _recentStrip(List<catalog.ServiceVisit> visits) => LayoutBuilder(builder: (context, bounds) {
+    final width = visits.length == 1
+        ? bounds.maxWidth - 32
+        : math.min(270.0, bounds.maxWidth * .74);
+    return SingleChildScrollView(
+      key: ValueKey(visits.first.service.id),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      scrollDirection: Axis.horizontal,
+      child: Row(children: [
+        for (final visit in visits) ...[
+          if (visit.service.id != visits.first.service.id) const SizedBox(width: 10),
+          SizedBox(
+            width: width,
+            child: _RecentService(
+              service: visit.service,
+              opening: _openingService == visit.service.id,
+              onTap: () => _openServiceId(visit.service.id, previousAnswers: visit.answers),
+            ),
+          ),
+        ],
+      ]),
+    );
+  });
+
   Widget _referralCard() => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+    padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
     child: Material(
-      color: LocationLook.forest, borderRadius: BorderRadius.circular(15),
+      color: LocationLook.forest,
+      borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
-      child: ListTile(
+      child: InkWell(
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const AccountReferralsScreen()),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 1),
-        dense: true,
-        minLeadingWidth: 24,
-        horizontalTitleGap: 10,
-        leading: const Icon(Icons.card_giftcard_rounded, color: Colors.white, size: 22),
-        title: Text(AirwayText.tr('Invite a friend', 'दोस्त को आमंत्रित करें'),
-            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
-        subtitle: Text(AirwayText.tr('See referral details', 'रेफ़रल की जानकारी देखें'),
-            style: const TextStyle(color: Color(0xFFD9E8DE), fontSize: 11.5)),
-        trailing: const Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
-      ),
-    ),
-  );
-
-  Widget _nearbyWorkersSection() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      _sectionTitle(AirwayText.tr('Professionals near you', 'आपके पास प्रोफ़ेशनल')),
-      if (_workersLoading)
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: LinearProgressIndicator(minHeight: 3),
-        )
-      else if (_workersError != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  AirwayText.tr('Could not load nearby professionals.', 'आस-पास के प्रोफ़ेशनल लोड नहीं हुए।'),
-                  style: _Ui.small,
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  final id = _active?['id'];
-                  if (id != null) _loadNearbyWorkers(id.toString());
-                },
-                child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें')),
-              ),
-            ],
-          ),
-        )
-      else if (_nearbyWorkers.isEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _Ui.line),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(children: [
+            const CircleAvatar(
+              backgroundColor: Color(0x1CFFFFFF), radius: 18,
+              child: Icon(Icons.card_giftcard_rounded, color: Colors.white, size: 19),
             ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.support_agent_rounded,
-                  color: _Ui.green,
-                  size: 22,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    _workersMessage ?? AirwayText.tr('No professionals are online nearby right now.', 'अभी आस-पास कोई प्रोफ़ेशनल ऑनलाइन नहीं है।'),
-                    style: const TextStyle(
-                      color: _Ui.sub,
-                      fontSize: 12,
-                      height: 1.4,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        )
-      else
-        SizedBox(
-          height: 126.0 + math.max(0.0, MediaQuery.textScalerOf(context).scale(12) - 12) * 6,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            scrollDirection: Axis.horizontal,
-            itemCount: _nearbyWorkers.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (context, index) {
-              final worker = _nearbyWorkers[index];
-              final services = worker['services'] is List
-                  ? (worker['services'] as List)
-                        .map((e) => e.toString())
-                        .join(' · ')
-                  : AirwayText.tr('Home services', 'घरेलू सेवाएँ');
-              final rating = double.tryParse('${worker['rating'] ?? ''}');
-              return Container(
-                width: 194,
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(15),
-                  border: Border.all(color: _Ui.line),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const CircleAvatar(
-                          radius: 16,
-                          backgroundColor: _Ui.pale,
-                          child: Icon(
-                            Icons.person_rounded, size: 18,
-                            color: _Ui.green,
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            '${worker['name'] ?? 'Verified partner'}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _Ui.ink,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 7),
-                    Row(
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: const BoxDecoration(
-                            color: _Ui.green,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          AirwayText.tr('Online', 'ऑनलाइन'),
-                          style: const TextStyle(
-                            color: _Ui.green,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        if (rating != null && rating > 0) ...[
-                          const Spacer(),
-                          const Icon(
-                            Icons.star_rounded,
-                            size: 15,
-                            color: AirwayColors.clay,
-                          ),
-                          Text(
-                            rating.toStringAsFixed(1),
-                            style: const TextStyle(
-                              color: _Ui.ink,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const Spacer(),
-                    Text(
-                      services,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: _Ui.sub,
-                        fontSize: 11.5,
-                        height: 1.25,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
+            const SizedBox(width: 12),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(AirwayText.tr('Invite a friend', 'दोस्त को आमंत्रित करें'),
+                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 3),
+              Text(AirwayText.tr('See referral details', 'रेफ़रल की जानकारी देखें'),
+                  style: const TextStyle(color: Color(0xFFD9E8DE), fontSize: 11.5)),
+            ])),
+            const Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
+          ]),
         ),
-    ],
-  );
-
-  Widget _trustStrip() => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-    child: Container(
-      decoration: BoxDecoration(
-        color: _Ui.pale,
-        borderRadius: BorderRadius.circular(15),
       ),
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 5),
-      child: Row(
-        children: [
-          _trustItem(Icons.location_on_outlined, AirwayText.tr('Local services', 'स्थानीय सेवाएँ')),
-          _trustItem(Icons.receipt_long_outlined, AirwayText.tr('Clear pricing', 'स्पष्ट कीमतें')),
-          _trustItem(Icons.support_agent_outlined, AirwayText.tr('Support', 'सहायता')),
-        ],
-      ),
-    ),
-  );
-
-  Widget _trustItem(IconData icon, String title) => Expanded(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: _Ui.green, size: 20),
-        const SizedBox(height: 6),
-        Text(
-          title,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: _Ui.ink,
-          ),
-        ),
-      ],
     ),
   );
 
