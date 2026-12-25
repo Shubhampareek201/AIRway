@@ -1,32 +1,38 @@
-
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/auth/presentation/startup_gate.dart';
-import 'package:flutter/services.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
-import 'package:airway/features/account/presentation/legal_documents_screen.dart';
 import 'package:airway/core/localization/airway_text.dart';
+
+import 'auth_page.dart';
+
 class PhoneLoginScreen extends StatefulWidget {
-  const PhoneLoginScreen({super.key});
+  const PhoneLoginScreen({super.key, this.initialPhone = ''});
+  final String initialPhone;
 
   @override
   State<PhoneLoginScreen> createState() => _PhoneLoginScreenState();
 }
 
 class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
-  final _phoneController = TextEditingController();
+  late final _phoneController = TextEditingController(text: widget.initialPhone);
   final _otpController = TextEditingController();
   final _referralCodeController = TextEditingController();
   final _auth = FirebaseAuth.instance;
 
+  final _form = GlobalKey<FormState>();
   bool _loading = false;
-  bool _otpSent = false;
-  bool _verified = false;
   bool _termsAccepted = false;
   bool _privacyAccepted = false;
-  bool _credentialProcessing = false;
+  bool _needsAccount = false;
+  bool _verifying = false;
+  int _request = 0;
+  int? _resendToken;
+  int _codeVersion = 0;
   String? _verificationId;
+  User? _verifiedUser;
+  String? _error;
 
   @override
   void dispose() {
@@ -36,409 +42,252 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
     super.dispose();
   }
 
-  void _message(String message) {
+  void _failed(String message) {
     if (!mounted) return;
-
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+    setState(() {
+      _loading = false;
+      _verifying = false;
+      _error = message;
+    });
   }
 
-  Future<void> _sendOtp() async {
-    final number = _phoneController.text.trim();
-
-    if (!RegExp(r'^[6-9]\d{9}$').hasMatch(number)) {
-      _message(AirwayText.tr('Enter a valid 10-digit mobile number.', 'सही 10 अंकों का मोबाइल नंबर दर्ज करें।'));
-      return;
-    }
-
+  void _changeNumber() {
     if (_loading) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _request++;
+      _verificationId = null;
+      _resendToken = null;
+      _verifiedUser = null;
+      _needsAccount = false;
+      _termsAccepted = false;
+      _privacyAccepted = false;
+      _otpController.clear();
+      _referralCodeController.clear();
+      _error = null;
+    });
+  }
 
-    setState(() => _loading = true);
-
+  Future<void> _sendOtp({bool resend = false}) async {
+    if (_loading || (!resend && !_form.currentState!.validate())) return;
+    FocusScope.of(context).unfocus();
+    final number = _phoneController.text.trim();
+    final request = ++_request;
+    // Firebase callbacks may arrive after the user has changed numbers.
+    bool active() => mounted && request == _request && !_verifying && _verifiedUser == null;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       await _auth.verifyPhoneNumber(
         phoneNumber: '+91$number',
+        forceResendingToken: resend ? _resendToken : null,
         timeout: const Duration(seconds: 60),
-
         verificationCompleted: (credential) async {
-          await _signInWithCredential(credential);
+          if (active()) await _signInWithCredential(credential);
         },
-
         verificationFailed: (error) {
-          if (!mounted) return;
-          setState(() => _loading = false);
-          _message(
-            error.message ?? 'Phone verification failed.',
-          );
+          if (active()) {
+            _failed(error.message ?? AirwayText.tr('Could not verify your number.', 'नंबर सत्यापित नहीं हो सका।'));
+          }
         },
-
         codeSent: (verificationId, resendToken) {
-          if (!mounted) return;
-
+          if (!mounted || request != _request || _verifiedUser != null) return;
+          if (resend && !_verifying) _otpController.clear();
           setState(() {
             _verificationId = verificationId;
-            _otpSent = true;
+            _resendToken = resendToken;
+            _codeVersion++;
+            if (!_verifying) _loading = false;
+          });
+        },
+        codeAutoRetrievalTimeout: (verificationId) {
+          if (!active()) return;
+          setState(() {
+            _verificationId = verificationId;
             _loading = false;
           });
-
-          _message(AirwayText.tr('Verification code requested. Enter your OTP.', 'वेरिफ़िकेशन कोड भेज दिया गया है। OTP दर्ज करें।'));
-        },
-
-        codeAutoRetrievalTimeout: (verificationId) {
-          if (!mounted) return;
-
-          _verificationId = verificationId;
-          setState(() => _loading = false);
         },
       );
     } on FirebaseAuthException catch (error) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      _message(error.message ?? 'Unable to request OTP.');
+      if (active()) _failed(error.message ?? AirwayText.tr('Could not request OTP.', 'OTP नहीं मिल सका।'));
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      _message(AirwayText.tr('Something went wrong. Please try again.', 'कुछ गड़बड़ हुई। फिर से कोशिश करें।'));
+      if (active()) _failed(AirwayText.tr('Please try again.', 'फिर से कोशिश करें।'));
     }
   }
 
   Future<void> _verifyOtp() async {
-    final otp = _otpController.text.trim();
-
-    if (!RegExp(r'^\d{6}$').hasMatch(otp)) {
-      _message(AirwayText.tr('Enter a valid 6-digit OTP.', 'सही 6 अंकों का OTP दर्ज करें।'));
-      return;
-    }
-
-    final verificationId = _verificationId;
-
-    if (verificationId == null) {
-      _message(AirwayText.tr('Request an OTP first.', 'पहले OTP मँगाएँ।'));
-      return;
-    }
-
-    final credential = PhoneAuthProvider.credential(
-      verificationId: verificationId,
-      smsCode: otp,
-    );
-
-    await _signInWithCredential(credential);
+    if (_loading || _verificationId == null || !_form.currentState!.validate()) return;
+    await _signInWithCredential(PhoneAuthProvider.credential(
+      verificationId: _verificationId!,
+      smsCode: _otpController.text.trim(),
+    ));
   }
 
-
-Future<void> _signInWithCredential(
-  PhoneAuthCredential credential,
-) async {
-  if (!mounted || _verified || _credentialProcessing) return;
-
-  _credentialProcessing = true;
-  setState(() => _loading = true);
-
-  try {
-    final result = await _auth.signInWithCredential(credential);
-    final firebaseUser = result.user;
-
-    if (firebaseUser == null) {
-      throw const AuthApiException(
-        'Firebase authentication did not return a user.',
-      );
-    }
-
-    final idToken = await firebaseUser.getIdToken();
-
-    if (idToken == null || idToken.isEmpty) {
-      throw const AuthApiException(
-        'Unable to retrieve Firebase ID token.',
-      );
-    }
-
-    // Django verifies the Firebase token and issues its own JWTs.
-    final response = await AuthApi.firebaseLogin(
-      idToken: idToken,
-      referralCode: _referralCodeController.text.trim().isEmpty
-          ? null
-          : _referralCodeController.text.trim(),
-      termsAccepted: _termsAccepted,
-      privacyAccepted: _privacyAccepted,
-    );
-    await SecureSessionStorage.saveSession(
-      accessToken: response['access'] as String,
-      refreshToken: response['refresh'] as String,
-    );
-    if (!mounted) return;
-
-// Session has already been saved securely.
-// Restart the app flow from the authentication gate.
-Navigator.of(context).pushAndRemoveUntil(
-  MaterialPageRoute(
-    builder: (_) => const StartupGate(),
-  ),
-  (route) => false,
-);
-
-    // The Django JWTs are not yet persisted.
-    // Secure session storage and home navigation come next.
-  } on FirebaseAuthException catch (error) {
-    if (!mounted) return;
-    _credentialProcessing = false;
-    setState(() => _loading = false);
-    _message(error.message ?? 'Firebase authentication failed.');
-  } on AuthApiException catch (error) {
-    if (!mounted) return;
-    _credentialProcessing = false;
-    setState(() => _loading = false);
-    _message(error.message);
-  } catch (_) {
-    if (!mounted) return;
-    _credentialProcessing = false;
-    setState(() => _loading = false);
-    _message(AirwayText.tr('Unable to complete AIRway login. Please try again.', 'AIRway लॉगिन पूरा नहीं हो सका। फिर से कोशिश करें।'));
-  }
-}
-
-  Future<void> _retryBackendLogin() async {
-    if (_loading || _credentialProcessing) return;
-    final firebaseUser = _auth.currentUser;
-    if (firebaseUser == null) {
-      _message(AirwayText.tr('Please verify your phone number again.', 'कृपया अपना फ़ोन नंबर फिर से वेरिफ़ाई करें।'));
-      return;
-    }
-    _credentialProcessing = true;
-    setState(() => _loading = true);
+  Future<void> _signInWithCredential(PhoneAuthCredential credential) async {
+    if (!mounted || _verifying || _verifiedUser != null) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _verifying = true;
+      _loading = true;
+      _error = null;
+    });
     try {
-      final idToken = await firebaseUser.getIdToken();
-      if (idToken == null || idToken.isEmpty) {
-        throw const AuthApiException('Unable to retrieve Firebase ID token.');
+      final result = await _auth.signInWithCredential(credential);
+      if (!mounted) return;
+      final user = result.user;
+      if (user == null || user.phoneNumber != '+91${_phoneController.text.trim()}') {
+        _failed(AirwayText.tr('Verify your mobile number again.', 'अपना नंबर दोबारा सत्यापित करें।'));
+        return;
       }
+      _verifiedUser = user;
+      await _completeLogin();
+    } on FirebaseAuthException catch (error) {
+      _failed(error.message ?? AirwayText.tr('Could not verify the OTP.', 'OTP सत्यापित नहीं हो सका।'));
+    } catch (_) {
+      _failed(AirwayText.tr('Could not verify the OTP. Try again.', 'OTP सत्यापित नहीं हो सका। फिर कोशिश करें।'));
+    }
+  }
+
+  Future<void> _completeLogin() async {
+    final user = _verifiedUser;
+    if (user == null) return;
+    if (_needsAccount && (!_termsAccepted || !_privacyAccepted)) {
+      _failed(AirwayText.tr('Accept both policies to create an account.', 'खाता बनाने के लिए दोनों नीतियाँ स्वीकार करें।'));
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final token = await user.getIdToken();
+      if (!mounted) return;
+      if (token == null || token.isEmpty) {
+        _failed(AirwayText.tr('Verify your number again.', 'अपना नंबर दोबारा सत्यापित करें।'));
+        return;
+      }
+      final code = _referralCodeController.text.trim();
       final response = await AuthApi.firebaseLogin(
-        idToken: idToken,
-        referralCode: _referralCodeController.text.trim().isEmpty
-            ? null
-            : _referralCodeController.text.trim(),
+        idToken: token,
+        referralCode: code.isEmpty ? null : code,
         termsAccepted: _termsAccepted,
         privacyAccepted: _privacyAccepted,
       );
+      if (!mounted) return;
       await SecureSessionStorage.saveSession(
         accessToken: response['access'] as String,
         refreshToken: response['refresh'] as String,
       );
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const StartupGate()),
-        (route) => false,
+        MaterialPageRoute<void>(builder: (_) => const StartupGate()),
+        (_) => false,
       );
     } on AuthApiException catch (error) {
       if (!mounted) return;
-      _credentialProcessing = false;
-      setState(() => _loading = false);
-      _message(error.message);
+      if (error.message == 'Accept the Terms & Conditions and Privacy Policy before creating your account.') {
+        setState(() {
+          _needsAccount = true;
+          _loading = false;
+          _verifying = false;
+        });
+      } else {
+        _failed(error.message);
+      }
     } catch (_) {
-      if (!mounted) return;
-      _credentialProcessing = false;
-      setState(() => _loading = false);
-      _message('Unable to complete AIRway login. Please try again.');
+      _failed(AirwayText.tr('Could not sign in. Try again.', 'लॉगिन नहीं हो सका। फिर कोशिश करें।'));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
-    const green = Color(0xFF176B58);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(t('AIRway Sign In', 'AIRway में लॉगिन करें')),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 35),
-
-              const Icon(
-                Icons.phone_android_rounded,
-                size: 60,
-                color: green,
-              ),
-
-              const SizedBox(height: 24),
-
-              Text(
-                _verified
-                    ? t('Phone Verified', 'फ़ोन सत्यापित')
-                    : _otpSent
-                        ? t('Verify Your Number', 'अपना नंबर सत्यापित करें')
-                        : t('Welcome to AIRway', 'AIRway में आपका स्वागत है'),
-                style: const TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-
-              const SizedBox(height: 12),
-
-              Text(
-                _verified
-                    ? t('Firebase verification successful.', 'Firebase सत्यापन सफल रहा।')
-                    : _otpSent
-                        ? t('Enter the 6-digit verification code.', '6 अंकों का सत्यापन कोड दर्ज करें।')
-                        : t('Enter your mobile number to continue.', 'जारी रखने के लिए अपना मोबाइल नंबर दर्ज करें।'),
-                style: const TextStyle(
-                  fontSize: 16,
-                  color: Colors.black54,
-                ),
-              ),
-
-              const SizedBox(height: 32),
-
-              if (!_otpSent && !_verified)
-                TextField(
-                  controller: _phoneController,
-                  keyboardType: TextInputType.phone,
-                  maxLength: 10,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                  ],
-                  decoration: InputDecoration(
-                    labelText: t('Mobile Number', 'मोबाइल नंबर'),
-                    prefixText: '+91 ',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-
-              if (!_verified) ...[
-                const SizedBox(height: 14),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _termsAccepted,
-                  onChanged: _loading ? null : (value) => setState(() => _termsAccepted = value ?? false),
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: Text(t('I agree to the Terms & Conditions', 'मैं नियम और शर्तों से सहमत हूँ')),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _privacyAccepted,
-                  onChanged: _loading ? null : (value) => setState(() => _privacyAccepted = value ?? false),
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: Text(t('I have read and agree to the Privacy Policy', 'मैंने गोपनीयता नीति पढ़ ली है और सहमत हूँ')),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const LegalDocumentsScreen()),
-                    ),
-                    child: Text(t('Read Terms & Privacy', 'नियम और गोपनीयता पढ़ें')),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _referralCodeController,
-                  textCapitalization: TextCapitalization.characters,
-                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]'))],
-                  decoration: InputDecoration(
-                    labelText: t('Referral Code (Optional)', 'रेफ़रल कोड (वैकल्पिक)'),
-                    helperText: t('Apply a friend’s code when creating a new account.', 'नया खाता बनाते समय दोस्त का कोड लागू करें।'),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
-
-              if (_otpSent && !_verified)
-                TextField(
-                  controller: _otpController,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                  ],
-                  decoration: InputDecoration(
-                    labelText: t('6-digit OTP', '6 अंकों का OTP'),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-
-              const SizedBox(height: 20),
-
-              if (!_verified)
-                SizedBox(
-                  width: double.infinity,
-                  height: 54,
-                  child: FilledButton(
-                    onPressed: _loading
-                        ? null
-                        : _otpSent
-                            ? _verifyOtp
-                            : _sendOtp,
-                    child: _loading
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                            ),
-                          )
-                        : Text(
-                            _otpSent ? t('Verify OTP', 'OTP सत्यापित करें') : t('Send OTP', 'OTP भेजें'),
-                          ),
-                  ),
-                ),
-
-              if (_otpSent && !_verified)
-                TextButton(
-                  onPressed: _loading
-                      ? null
-                      : () {
-                          setState(() {
-                            _otpSent = false;
-                            _verificationId = null;
-                            _otpController.clear();
-                          });
-                        },
-                  child: Text(t('Change Mobile Number', 'मोबाइल नंबर बदलें')),
-                ),
-
-              if (!_verified && _auth.currentUser != null && !_loading && !_credentialProcessing)
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    onPressed: _retryBackendLogin,
-                    child: Text(t('Continue after accepting policies', 'नीतियाँ स्वीकार करके जारी रखें')),
-                  ),
-                ),
-
-              if (_verified)
-                const Center(
-                  child: Icon(
-                    Icons.verified_rounded,
-                    color: green,
-                    size: 76,
-                  ),
-                ),
-
-              const SizedBox(height: 24),
-
-              if (!_verified)
-                Center(
-                  child: Text(
-                    '${t('By continuing, you consent to phone verification ', 'जारी रखकर आप फ़ोन सत्यापन की सहमति देते हैं ')}'
-                    '${t('through Firebase.', 'Firebase के माध्यम से।')}',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Colors.black54,
-                    ),
-                  ),
-                ),
-            ],
+    final sent = _verificationId != null;
+    final verified = _verifiedUser != null;
+    final phone = '+91 ${_phoneController.text.trim()}';
+    final String title;
+    final String hint;
+    final String action;
+    final VoidCallback submit;
+    if (verified) {
+      title = _needsAccount ? t('Create account', 'खाता बनाएँ') : t('Phone verified', 'नंबर सत्यापित');
+      hint = _needsAccount
+          ? t('Review the policies to register $phone.', '$phone के लिए खाता बनाने से पहले नीतियाँ पढ़ें।')
+          : t('Continue with $phone.', '$phone से आगे बढ़ें।');
+      action = _needsAccount ? t('Create account', 'खाता बनाएँ') : t('Continue', 'आगे बढ़ें');
+      submit = _completeLogin;
+    } else if (sent) {
+      title = t('Verify OTP', 'OTP जाँचें');
+      hint = t('Enter the 6-digit code sent to $phone.', '$phone पर भेजा गया 6 अंकों का कोड दर्ज करें।');
+      action = t('Verify OTP', 'OTP सत्यापित करें');
+      submit = _verifyOtp;
+    } else {
+      title = t('SMS sign-in', 'SMS से लॉगिन');
+      hint = t('Enter your mobile number to receive a one-time code.', 'OTP पाने के लिए अपना मोबाइल नंबर दर्ज करें।');
+      action = t('Send OTP', 'OTP भेजें');
+      submit = _sendOtp;
+    }
+    return AuthPage(
+      title: title,
+      hint: hint,
+      step: verified ? null : (sent ? 2 : 1),
+      children: [
+        if (!verified)
+          Form(
+            key: _form,
+            child: AuthNumberField(
+              key: ValueKey((sent, _codeVersion)),
+              controller: sent ? _otpController : _phoneController,
+              busy: _loading,
+              otp: sent,
+              submit: submit,
+            ),
           ),
-        ),
-      ),
+        if (_needsAccount)
+          RegistrationOptions(
+            referral: _referralCodeController,
+            busy: _loading,
+            terms: _termsAccepted,
+            privacy: _privacyAccepted,
+            onTerms: (value) => setState(() => _termsAccepted = value),
+            onPrivacy: (value) => setState(() => _privacyAccepted = value),
+          ),
+        if (_error != null)
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ),
+          ),
+        const SizedBox(height: 20),
+        AuthAction(label: action, busy: _loading, onPressed: submit),
+        const SizedBox(height: 10),
+        if (sent && !verified)
+          AuthResendButton(
+            key: ValueKey(_codeVersion),
+            busy: _loading,
+            onResend: () => _sendOtp(resend: true),
+          ),
+        if (sent || verified)
+          TextButton(
+            onPressed: _loading ? null : _changeNumber,
+            child: Text(t('Change mobile number', 'मोबाइल नंबर बदलें')),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Text(
+              t('By continuing, you consent to phone verification through Firebase.',
+                'जारी रखकर आप Firebase के माध्यम से फ़ोन सत्यापन की सहमति देते हैं।'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13, height: 1.5, color: Color(0xFF52655D)),
+            ),
+          ),
+      ],
     );
   }
 }

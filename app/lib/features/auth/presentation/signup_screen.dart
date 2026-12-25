@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/auth/presentation/startup_gate.dart';
-import 'package:airway/features/account/presentation/legal_documents_screen.dart';
 import 'package:airway/core/localization/airway_text.dart';
+
+import 'auth_page.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -21,8 +21,8 @@ class _SignupScreenState extends State<SignupScreen> {
   final _confirmPasswordController = TextEditingController();
   final _referralCodeController = TextEditingController();
   bool _loading = false;
-  bool _obscurePassword = true;
-  bool _obscureConfirmPassword = true;
+  final _form = GlobalKey<FormState>();
+  bool _security = false;
   bool _termsAccepted = false;
   bool _privacyAccepted = false;
 
@@ -44,38 +44,27 @@ class _SignupScreenState extends State<SignupScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _changeStep(bool security) {
+    FocusScope.of(context).unfocus();
+    setState(() => _security = security);
+  }
+
   Future<void> _signup() async {
+    if (_loading || !_form.currentState!.validate()) return;
+    if (!_security) {
+      _changeStep(true);
+      return;
+    }
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     final confirmPassword = _confirmPasswordController.text;
-
-    if (name.isEmpty) {
-      _message(AirwayText.tr('Please enter your full name.', 'कृपया अपना पूरा नाम दर्ज करें।'));
-      return;
-    }
-    if (!RegExp(r'^[6-9]\d{9}$').hasMatch(phone)) {
-      _message(AirwayText.tr('Enter a valid 10-digit mobile number.', 'सही 10 अंकों का मोबाइल नंबर दर्ज करें।'));
-      return;
-    }
-    if (email.isNotEmpty && !RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(email)) {
-      _message(AirwayText.tr('Enter a valid email address.', 'सही ईमेल पता दर्ज करें।'));
-      return;
-    }
-    if (password.length < 6) {
-      _message(AirwayText.tr('Password must be at least 6 characters.', 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।'));
-      return;
-    }
-    if (password != confirmPassword) {
-      _message(AirwayText.tr('Passwords do not match.', 'पासवर्ड मेल नहीं खाते।'));
-      return;
-    }
+    FocusScope.of(context).unfocus();
     if (!_termsAccepted || !_privacyAccepted) {
       _message(AirwayText.tr('Please accept the Terms & Conditions and Privacy Policy.', 'कृपया नियम और शर्तें तथा गोपनीयता नीति स्वीकार करें।'));
       return;
     }
-    if (_loading) return;
 
     setState(() => _loading = true);
 
@@ -115,154 +104,113 @@ class _SignupScreenState extends State<SignupScreen> {
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
-    const green = Color(0xFF176B58);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(t('Create Account', 'खाता बनाएँ')),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 10),
-              Text(
-                t('Your details', 'आपकी जानकारी'),
-                style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                t('Create your account to get started', 'शुरू करने के लिए अपना खाता बनाएँ'),
-                style: TextStyle(fontSize: 16, color: Colors.black54),
-              ),
-              const SizedBox(height: 32),
-              TextField(
-                controller: _nameController,
-                decoration: InputDecoration(
-                  prefixIcon: const Icon(Icons.person_outline),
-                  labelText: t('Full Name', 'पूरा नाम'),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _phoneController,
-                keyboardType: TextInputType.phone,
-                maxLength: 10,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: InputDecoration(
-                  labelText: t('Mobile Number', 'मोबाइल नंबर'),
-                  prefixText: '+91 ',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _emailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: InputDecoration(
-                  labelText: t('Email (Optional)', 'ईमेल (वैकल्पिक)'),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _referralCodeController,
-                textCapitalization: TextCapitalization.characters,
-                inputFormatters: [FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]'))],
-                decoration: InputDecoration(
-                  labelText: t('Referral Code (Optional)', 'रेफ़रल कोड (वैकल्पिक)'),
-                  helperText: t('Enter your friend’s code to receive ₹100 after your first completed service.', 'पहली सेवा पूरी होने पर ₹100 पाने के लिए दोस्त का कोड दर्ज करें।'),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passwordController,
-                obscureText: _obscurePassword,
-                decoration: InputDecoration(
-                  labelText: t('Password', 'पासवर्ड'),
-                  border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(
-                    icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility),
-                    onPressed: () {
-                      setState(() => _obscurePassword = !_obscurePassword);
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _confirmPasswordController,
-                obscureText: _obscureConfirmPassword,
-                decoration: InputDecoration(
-                  labelText: t('Confirm Password', 'पासवर्ड की पुष्टि करें'),
-                  border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(
-                    icon: Icon(_obscureConfirmPassword ? Icons.visibility_off : Icons.visibility),
-                    onPressed: () {
-                      setState(() => _obscureConfirmPassword = !_obscureConfirmPassword);
-                    },
-                  ),
-                ),
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _termsAccepted,
-                onChanged: _loading ? null : (value) => setState(() => _termsAccepted = value ?? false),
-                controlAffinity: ListTileControlAffinity.leading,
-                title: Text(t('I agree to the Terms & Conditions', 'मैं नियम और शर्तों से सहमत हूँ')),
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _privacyAccepted,
-                onChanged: _loading ? null : (value) => setState(() => _privacyAccepted = value ?? false),
-                controlAffinity: ListTileControlAffinity.leading,
-                title: Text(t('I have read and agree to the Privacy Policy', 'मैंने गोपनीयता नीति पढ़ ली है और सहमत हूँ')),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const LegalDocumentsScreen()),
-                  ),
-                  child: Text(t('Read Terms & Privacy', 'नियम और गोपनीयता पढ़ें')),
-                ),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 54,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(backgroundColor: green),
-                  onPressed: _loading ? null : _signup,
-                  child: _loading
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : Text(t('Sign Up', 'साइन अप')),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+    return PopScope<Object?>(
+      canPop: !_security && !_loading,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _security && !_loading) _changeStep(false);
+      },
+      child: AuthPage(
+        title: t('Create account', 'खाता बनाएँ'),
+        step: _security ? 2 : 1,
+        hint: _security
+            ? t('Choose a password with at least 6 characters.', 'कम से कम 6 अक्षरों का पासवर्ड बनाएँ।')
+            : t('Enter your contact details.', 'अपनी संपर्क जानकारी दर्ज करें।'),
+        children: [
+          AutofillGroup(
+            child: Form(
+              key: _form,
+              child: Column(
+                key: ValueKey(_security),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(t("Already have an account? ", "पहले से खाता है? ")),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                    },
-                    child: Text(t('Login', 'लॉगिन')),
+                  if (!_security) ...[
+                    TextFormField(
+                      controller: _nameController,
+                      textCapitalization: TextCapitalization.words,
+                      autofillHints: const [AutofillHints.name],
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        fillColor: Colors.white,
+                        prefixIcon: const Icon(Icons.person_outline),
+                        labelText: t('Full name', 'पूरा नाम'),
+                        errorMaxLines: 3,
+                      ),
+                      validator: (value) => (value?.trim() ?? '').isEmpty
+                          ? t('Enter your full name.', 'अपना पूरा नाम दर्ज करें।') : null,
+                    ),
+                    const SizedBox(height: 16),
+                    AuthNumberField(controller: _phoneController, busy: _loading),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: _emailController,
+                      autofillHints: const [AutofillHints.email],
+                      keyboardType: TextInputType.emailAddress,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.done,
+                      onFieldSubmitted: (_) => _signup(),
+                      decoration: InputDecoration(
+                        fillColor: Colors.white,
+                        prefixIcon: const Icon(Icons.mail_outline_rounded),
+                        labelText: t('Email (optional)', 'ईमेल (वैकल्पिक)'),
+                        errorMaxLines: 3,
+                      ),
+                      validator: (value) {
+                        final email = value?.trim() ?? '';
+                        if (email.isEmpty || RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) return null;
+                        return t('Enter a valid email address.', 'सही ईमेल पता दर्ज करें।');
+                      },
+                    ),
+                    const SizedBox(height: 24),
+                  ] else ...[
+                    AuthPasswordField(
+                      controller: _passwordController,
+                      busy: _loading,
+                      label: t('Password', 'पासवर्ड'),
+                    ),
+                    const SizedBox(height: 16),
+                    AuthPasswordField(
+                      controller: _confirmPasswordController,
+                      match: _passwordController,
+                      busy: _loading,
+                      label: t('Confirm password', 'पासवर्ड की पुष्टि करें'),
+                    ),
+                    const SizedBox(height: 16),
+                    RegistrationOptions(
+                      referral: _referralCodeController,
+                      referralHint: t(
+                        'Enter your friend’s code to receive ₹100 after your first completed service.',
+                        'पहली सेवा पूरी होने पर ₹100 पाने के लिए दोस्त का कोड दर्ज करें।',
+                      ),
+                      busy: _loading,
+                      terms: _termsAccepted,
+                      privacy: _privacyAccepted,
+                      onTerms: (value) => setState(() => _termsAccepted = value),
+                      onPrivacy: (value) => setState(() => _privacyAccepted = value),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  AuthAction(
+                    label: _security ? t('Create account', 'खाता बनाएँ') : t('Continue', 'आगे बढ़ें'),
+                    busy: _loading,
+                    onPressed: _signup,
                   ),
                 ],
               ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(height: 10),
+          TextButton(
+            onPressed: _loading ? null : () {
+              if (_security) {
+                _changeStep(false);
+              } else {
+                Navigator.maybePop(context);
+              }
+            },
+            child: Text(_security ? t('Edit contact details', 'संपर्क जानकारी बदलें')
+                : t('Already have an account? Sign in', 'पहले से खाता है? लॉगिन करें')),
+          ),
+        ],
       ),
     );
   }

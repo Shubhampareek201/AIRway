@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/features/auth/presentation/login_screen.dart';
+
+import 'auth_page.dart';
 
 class ResetPasswordScreen extends StatefulWidget {
   final String phone;
@@ -16,9 +18,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
   bool _loading = false;
-  bool _obscurePassword = true;
-  bool _obscureConfirmPassword = true;
+  final _form = GlobalKey<FormState>();
   bool _otpVerified = false;
+  int _codeVersion = 0;
 
   @override
   void dispose() {
@@ -35,14 +37,28 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _resendOtp() async {
+    if (_loading || _otpVerified) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _loading = true);
+    try {
+      await AuthApi.forgotPassword(phone: widget.phone);
+      if (!mounted) return;
+      _otpController.clear();
+      setState(() => _codeVersion++);
+    } on AuthApiException catch (error) {
+      _message(error.message);
+    } catch (_) {
+      _message(AirwayText.tr('Could not request an OTP. Please try again.', 'OTP नहीं मिल सका। फिर से कोशिश करें।'));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
   Future<void> _verifyOtp() async {
     final otp = _otpController.text.trim();
-    if (!RegExp(r'^\d{6}$').hasMatch(otp)) {
-      _message('Enter a valid 6-digit OTP.');
-      return;
-    }
-    if (_loading) return;
-
+    if (_loading || !_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
     setState(() => _loading = true);
 
     try {
@@ -52,7 +68,6 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         _loading = false;
         _otpVerified = true;
       });
-      _message('OTP verified. Set your new password.');
     } on AuthApiException catch (error) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -60,7 +75,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
-      _message('OTP verification failed. Please try again.');
+      _message(AirwayText.tr('Could not verify the code. Try again.', 'कोड सत्यापित नहीं हो सका। फिर कोशिश करें।'));
     }
   }
 
@@ -69,15 +84,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     final password = _passwordController.text;
     final confirmPassword = _confirmPasswordController.text;
 
-    if (password.length < 6) {
-      _message('Password must be at least 6 characters.');
-      return;
-    }
-    if (password != confirmPassword) {
-      _message('Passwords do not match.');
-      return;
-    }
-    if (_loading) return;
+    if (_loading || !_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
 
     setState(() => _loading = true);
 
@@ -89,7 +97,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         confirmNewPassword: confirmPassword,
       );
       if (!mounted) return;
-      _message('Password reset successfully');
+      _message(AirwayText.tr('Password updated. Sign in with your new password.', 'पासवर्ड बदल गया है। नए पासवर्ड से लॉगिन करें।'));
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const LoginScreen()),
         (route) => false,
@@ -101,115 +109,66 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
-      _message('Failed to reset password. Please try again.');
+      _message(AirwayText.tr('Could not update your password. Try again.', 'पासवर्ड नहीं बदला जा सका। फिर कोशिश करें।'));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    const green = Color(0xFF176B58);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Reset Password'),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 20),
-              Text(
-                _otpVerified ? 'Set New Password' : 'Verify OTP',
-                style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _otpVerified
-                    ? 'Enter your new password'
-                    : 'Enter the 6-digit OTP sent to ${widget.phone}',
-                style: const TextStyle(fontSize: 16, color: Colors.black54),
-              ),
-              const SizedBox(height: 32),
-              if (!_otpVerified) ...[
-                TextField(
+    final t = AirwayText.tr;
+    return AuthPage(
+      title: _otpVerified ? t('New password', 'नया पासवर्ड') : t('Verify OTP', 'OTP जाँचें'),
+      step: _otpVerified ? 3 : 2,
+      totalSteps: 3,
+      hint: _otpVerified
+          ? t('Choose a password with at least 6 characters.', 'कम से कम 6 अक्षरों का पासवर्ड बनाएँ।')
+          : t('Enter the 6-digit reset code for ${widget.phone}.',
+              '${widget.phone} का 6 अंकों का रीसेट कोड दर्ज करें।'),
+      children: [
+        Form(
+          key: _form,
+          child: _otpVerified
+              ? AutofillGroup(
+                  child: Column(children: [
+                    AuthPasswordField(
+                      controller: _passwordController,
+                      busy: _loading,
+                      label: t('New password', 'नया पासवर्ड'),
+                    ),
+                    const SizedBox(height: 16),
+                    AuthPasswordField(
+                      controller: _confirmPasswordController,
+                      match: _passwordController,
+                      busy: _loading,
+                      submit: _resetPassword,
+                      label: t('Confirm password', 'पासवर्ड की पुष्टि करें'),
+                    ),
+                  ]),
+                )
+              : AuthNumberField(
+                  key: ValueKey(_codeVersion),
                   controller: _otpController,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(
-                    labelText: '6-digit OTP',
-                    border: OutlineInputBorder(),
-                  ),
+                  busy: _loading,
+                  otp: true,
+                  submit: _verifyOtp,
                 ),
-                const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  height: 54,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: green),
-                    onPressed: _loading ? null : _verifyOtp,
-                    child: _loading
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Text('Verify OTP'),
-                  ),
-                ),
-              ] else ...[
-                TextField(
-                  controller: _passwordController,
-                  obscureText: _obscurePassword,
-                  decoration: InputDecoration(
-                    labelText: 'New Password',
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility),
-                      onPressed: () {
-                        setState(() => _obscurePassword = !_obscurePassword);
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _confirmPasswordController,
-                  obscureText: _obscureConfirmPassword,
-                  decoration: InputDecoration(
-                    labelText: 'Confirm New Password',
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      icon: Icon(_obscureConfirmPassword ? Icons.visibility_off : Icons.visibility),
-                      onPressed: () {
-                        setState(() => _obscureConfirmPassword = !_obscureConfirmPassword);
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  height: 54,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: green),
-                    onPressed: _loading ? null : _resetPassword,
-                    child: _loading
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Text('Reset Password'),
-                  ),
-                ),
-              ],
-            ],
-          ),
         ),
-      ),
+        const SizedBox(height: 24),
+        AuthAction(
+          label: _otpVerified ? t('Update password', 'पासवर्ड बदलें') : t('Verify OTP', 'OTP सत्यापित करें'),
+          busy: _loading,
+          onPressed: _otpVerified ? _resetPassword : _verifyOtp,
+        ),
+        const SizedBox(height: 10),
+        if (!_otpVerified)
+          AuthResendButton(key: ValueKey(_codeVersion), busy: _loading, onResend: _resendOtp),
+        TextButton(
+          onPressed: _loading ? null : () => Navigator.maybePop(context),
+          child: Text(_otpVerified
+              ? t('Start over', 'फिर से शुरू करें')
+              : t('Change mobile number', 'मोबाइल नंबर बदलें')),
+        ),
+      ],
     );
   }
 }

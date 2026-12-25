@@ -5,18 +5,17 @@ import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/core/theme/airway_colors.dart';
-import 'package:airway/features/account/presentation/legal_documents_screen.dart';
 import 'package:airway/features/auth/data/google_sign_in_service.dart';
 import 'package:airway/features/auth/presentation/forgot_password_screen.dart';
 import 'package:airway/features/auth/presentation/phone_login_screen.dart';
 import 'package:airway/features/auth/presentation/signup_screen.dart';
 import 'package:airway/features/auth/presentation/startup_gate.dart';
 
+import 'auth_page.dart';
+
 const _forest = Color(0xFF163E32);
 const _paper = Color(0xFFFCFAF6);
 const _muted = Color(0xFF52655D);
-const _honey = Color(0xFFECC28C);
-const _formWidth = 460.0;
 
 enum _SignInMethod { password, google }
 
@@ -151,177 +150,155 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
     final compact = MediaQuery.sizeOf(context).height < 700;
-    final inset = MediaQuery.sizeOf(context).width < 360 ? 18.0 : 26.0;
     final disabled = _busy != null;
     final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
 
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light.copyWith(
-        systemNavigationBarColor: _paper,
-        systemNavigationBarIconBrightness: Brightness.dark,
-      ),
-      child: Scaffold(
-        backgroundColor: _paper,
-        body: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+    return AuthPage(
+      title: t('Welcome back', 'फिर से स्वागत है'),
+      children: [
+        _LoginTabs(
+          email: _useEmail,
+          onChange: disabled ? null : (email) {
+            if (_useEmail == email) return;
+            setState(() {
+              _useEmail = email;
+              _submitted = false;
+              _error = null;
+            });
+            if (_passwordFocus.hasFocus) _identityFocus.requestFocus();
+          },
+        ),
+        SizedBox(height: compact ? 16 : 22),
+        AutofillGroup(
+          onDisposeAction: AutofillContextAction.cancel,
+          child: Form(
+            key: _form,
+            onChanged: _clearError,
+            autovalidateMode: _submitted
+                ? AutovalidateMode.onUserInteraction
+                : AutovalidateMode.disabled,
             child: Column(children: [
-              _LoginHeader(compact: compact, inset: inset),
-              Padding(
-                padding: EdgeInsets.fromLTRB(inset, compact ? 18 : 26, inset, 18),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: _formWidth),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    _LoginTabs(
-                      email: _useEmail,
-                      onChange: disabled ? null : (email) {
-                        if (_useEmail == email) return;
-                        setState(() {
-                          _useEmail = email;
-                          _submitted = false;
-                          _error = null;
-                        });
-                        if (_passwordFocus.hasFocus) _identityFocus.requestFocus();
-                      },
-                    ),
-                    SizedBox(height: compact ? 16 : 22),
-                    AutofillGroup(
-                      onDisposeAction: AutofillContextAction.cancel,
-                      child: Form(
-                        key: _form,
-                        onChanged: _clearError,
-                        autovalidateMode: _submitted
-                            ? AutovalidateMode.onUserInteraction
-                            : AutovalidateMode.disabled,
-                        child: Column(children: [
-                          TextFormField(
-                            key: ValueKey(_useEmail),
-                            enabled: !disabled,
-                            focusNode: _identityFocus,
-                            controller: _useEmail ? _emailController : _phoneController,
-                            autocorrect: false,
-                            keyboardType: _useEmail ? TextInputType.emailAddress : TextInputType.phone,
-                            autofillHints: _useEmail
-                                ? const [AutofillHints.username, AutofillHints.email]
-                                : const [AutofillHints.telephoneNumberNational],
-                            textInputAction: TextInputAction.next,
-                            onFieldSubmitted: (_) => _passwordFocus.requestFocus(),
-                            inputFormatters: _useEmail ? null : [
-                              FilteringTextInputFormatter.digitsOnly,
-                              LengthLimitingTextInputFormatter(10),
-                            ],
-                            validator: _validateIdentity,
-                            decoration: InputDecoration(
-                              fillColor: Colors.white,
-                              labelText: _useEmail ? t('Email address', 'ईमेल पता') : t('Mobile number', 'मोबाइल नंबर'),
-                              prefixIcon: Icon(_useEmail ? Icons.mail_outline_rounded : Icons.phone_outlined),
-                              prefixText: _useEmail ? null : '+91  ',
-                              errorMaxLines: 3,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          TextFormField(
-                            enabled: !disabled,
-                            controller: _passwordController,
-                            focusNode: _passwordFocus,
-                            obscureText: _obscurePassword,
-                            enableSuggestions: false,
-                            autocorrect: false,
-                            autofillHints: const [AutofillHints.password],
-                            textInputAction: TextInputAction.done,
-                            onFieldSubmitted: (_) => _signIn(_SignInMethod.password),
-                            validator: (value) => value == null || value.isEmpty
-                                ? t('Enter your password.', 'अपना पासवर्ड दर्ज करें।') : null,
-                            decoration: InputDecoration(
-                              labelText: t('Password', 'पासवर्ड'),
-                              fillColor: Colors.white,
-                              errorMaxLines: 3,
-                              prefixIcon: const Icon(Icons.lock_outline_rounded),
-                              suffixIcon: IconButton(
-                                tooltip: _obscurePassword
-                                    ? t('Show password', 'पासवर्ड दिखाएँ')
-                                    : t('Hide password', 'पासवर्ड छुपाएँ'),
-                                icon: Icon(_obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
-                                onPressed: disabled ? null : () => setState(() => _obscurePassword = !_obscurePassword),
-                              ),
-                            ),
-                          ),
-                        ]),
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
-                        onPressed: disabled ? null : () => _open(const ForgotPasswordScreen()),
-                        child: Text(t('Forgot password?', 'पासवर्ड भूल गए?')),
-                      ),
-                    ),
-                    if (_error != null)
-                      Semantics(
-                        liveRegion: true,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 14),
-                          child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
-                        ),
-                      ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 56),
-                        backgroundColor: _forest,
-                        shape: shape,
-                      ),
-                      onPressed: disabled ? null : () => _signIn(_SignInMethod.password),
-                      child: _busy == _SignInMethod.password
-                          ? const _Progress()
-                          : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                              Flexible(child: Text(t('Sign in', 'लॉगिन करें'),
-                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
-                              const SizedBox(width: 10),
-                              const Icon(Icons.arrow_forward_rounded, size: 20),
-                            ]),
-                    ),
-                    Padding(
-                      padding: EdgeInsets.symmetric(vertical: compact ? 14 : 22),
-                      child: Row(children: [
-                        const Expanded(child: Divider(color: AirwayColors.borderStrong)),
-                        Flexible(
-                          flex: 2,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Text(t('or continue with', 'या इससे जारी रखें'),
-                              textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 13)),
-                          ),
-                        ),
-                        const Expanded(child: Divider(color: AirwayColors.borderStrong)),
-                      ]),
-                    ),
-                    _AlternativeMethods(
-                      onOtp: disabled ? null : () => _open(const PhoneLoginScreen()),
-                      onGoogle: disabled ? null : () => _signIn(_SignInMethod.google),
-                      signingIn: _busy == _SignInMethod.google,
-                    ),
-                    SizedBox(height: compact ? 8 : 18),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(t('New to AIRway?', 'AIRway पर नए हैं?'), style: const TextStyle(color: _muted)),
-                        TextButton(
-                          onPressed: disabled ? null : () => _open(const SignupScreen()),
-                          child: Text(t('Create account', 'खाता बनाएँ'),
-                            style: const TextStyle(fontWeight: FontWeight.w800)),
-                        ),
-                      ],
-                    ),
-                  ]),
+              TextFormField(
+                key: ValueKey(_useEmail),
+                enabled: !disabled,
+                focusNode: _identityFocus,
+                controller: _useEmail ? _emailController : _phoneController,
+                autocorrect: false,
+                keyboardType: _useEmail ? TextInputType.emailAddress : TextInputType.phone,
+                autofillHints: _useEmail
+                    ? const [AutofillHints.username, AutofillHints.email]
+                    : const [AutofillHints.telephoneNumberNational],
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _passwordFocus.requestFocus(),
+                inputFormatters: _useEmail ? null : [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(10),
+                ],
+                validator: _validateIdentity,
+                decoration: InputDecoration(
+                  fillColor: Colors.white,
+                  labelText: _useEmail ? t('Email address', 'ईमेल पता') : t('Mobile number', 'मोबाइल नंबर'),
+                  prefixIcon: Icon(_useEmail ? Icons.mail_outline_rounded : Icons.phone_outlined),
+                  prefixText: _useEmail ? null : '+91  ',
+                  errorMaxLines: 3,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                enabled: !disabled,
+                controller: _passwordController,
+                focusNode: _passwordFocus,
+                obscureText: _obscurePassword,
+                enableSuggestions: false,
+                autocorrect: false,
+                autofillHints: const [AutofillHints.password],
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) => _signIn(_SignInMethod.password),
+                validator: (value) => value == null || value.isEmpty
+                    ? t('Enter your password.', 'अपना पासवर्ड दर्ज करें।') : null,
+                decoration: InputDecoration(
+                  labelText: t('Password', 'पासवर्ड'),
+                  fillColor: Colors.white,
+                  errorMaxLines: 3,
+                  prefixIcon: const Icon(Icons.lock_outline_rounded),
+                  suffixIcon: IconButton(
+                    tooltip: _obscurePassword
+                        ? t('Show password', 'पासवर्ड दिखाएँ')
+                        : t('Hide password', 'पासवर्ड छुपाएँ'),
+                    icon: Icon(_obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                    onPressed: disabled ? null : () => setState(() => _obscurePassword = !_obscurePassword),
+                  ),
                 ),
               ),
             ]),
           ),
         ),
-      ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
+            onPressed: disabled ? null : () => _open(ForgotPasswordScreen(initialPhone: _phoneController.text)),
+            child: Text(t('Forgot password?', 'पासवर्ड भूल गए?')),
+          ),
+        ),
+        if (_error != null)
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
+            ),
+          ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 56),
+            backgroundColor: _forest,
+            shape: shape,
+          ),
+          onPressed: disabled ? null : () => _signIn(_SignInMethod.password),
+          child: _busy == _SignInMethod.password
+              ? const _Progress()
+              : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Flexible(child: Text(t('Sign in', 'लॉगिन करें'),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+                  const SizedBox(width: 10),
+                  const Icon(Icons.arrow_forward_rounded, size: 20),
+                ]),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: compact ? 14 : 22),
+          child: Row(children: [
+            const Expanded(child: Divider(color: AirwayColors.borderStrong)),
+            Flexible(
+              flex: 2,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(t('or continue with', 'या इससे जारी रखें'),
+                  textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 13)),
+              ),
+            ),
+            const Expanded(child: Divider(color: AirwayColors.borderStrong)),
+          ]),
+        ),
+        _AlternativeMethods(
+          onOtp: disabled ? null : () => _open(PhoneLoginScreen(initialPhone: _phoneController.text)),
+          onGoogle: disabled ? null : () => _signIn(_SignInMethod.google),
+          signingIn: _busy == _SignInMethod.google,
+        ),
+        SizedBox(height: compact ? 8 : 18),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(t('New to AIRway?', 'AIRway पर नए हैं?'), style: const TextStyle(color: _muted)),
+            TextButton(
+              onPressed: disabled ? null : () => _open(const SignupScreen()),
+              child: Text(t('Create account', 'खाता बनाएँ'),
+                style: const TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -459,7 +436,13 @@ class _GoogleRegistration extends StatefulWidget {
 class _GoogleRegistrationState extends State<_GoogleRegistration> {
   bool _terms = false;
   bool _privacy = false;
-  String _referral = '';
+  final _referral = TextEditingController();
+
+  @override
+  void dispose() {
+    _referral.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -478,39 +461,17 @@ class _GoogleRegistrationState extends State<_GoogleRegistration> {
               const CloseButton(),
             ]),
             const SizedBox(height: 16),
-            TextField(
-              textCapitalization: TextCapitalization.characters,
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]'))],
-              onChanged: (value) => _referral = value,
-              decoration: InputDecoration(
-                labelText: t('Referral code (optional)', 'रेफ़रल कोड (वैकल्पिक)'),
-                fillColor: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _terms,
-              onChanged: (value) => setState(() => _terms = value ?? false),
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Text(t('I agree to the Terms & Conditions', 'मैं नियम और शर्तों से सहमत हूँ')),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _privacy,
-              onChanged: (value) => setState(() => _privacy = value ?? false),
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Text(t('I have read and agree to the Privacy Policy', 'मैंने गोपनीयता नीति पढ़ ली है और सहमत हूँ')),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const LegalDocumentsScreen()),
-              ),
-              child: Text(t('Read Terms & Privacy', 'नियम और गोपनीयता पढ़ें')),
+            RegistrationOptions(
+              referral: _referral,
+              busy: false,
+              terms: _terms,
+              privacy: _privacy,
+              onTerms: (value) => setState(() => _terms = value),
+              onPrivacy: (value) => setState(() => _privacy = value),
             ),
             const SizedBox(height: 12),
             FilledButton(
-              onPressed: _terms && _privacy ? () => Navigator.pop(context, _referral.trim()) : null,
+              onPressed: _terms && _privacy ? () => Navigator.pop(context, _referral.text.trim()) : null,
               child: Text(t('Create account', 'खाता बनाएँ')),
             ),
           ],
@@ -518,163 +479,4 @@ class _GoogleRegistrationState extends State<_GoogleRegistration> {
       ),
     );
   }
-}
-
-class _LoginHeader extends StatelessWidget {
-  const _LoginHeader({required this.compact, required this.inset});
-  final bool compact;
-  final double inset;
-
-  @override
-  Widget build(BuildContext context) {
-    final reduced = MediaQuery.disableAnimationsOf(context);
-    final t = AirwayText.tr;
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [_forest, AirwayColors.primary],
-        ),
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: _formWidth + inset * 2),
-            child: Stack(children: [
-              Positioned.fill(
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: FractionallySizedBox(
-                    widthFactor: .45,
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween(begin: reduced ? 1.0 : 0.0, end: 1.0),
-                      curve: Curves.easeOutCubic,
-                      duration: Duration(milliseconds: reduced ? 0 : 650),
-                      builder: (context, value, child) => CustomPaint(
-                        size: Size.fromHeight(compact ? 122 : 155),
-                        painter: _Hillside(value),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(inset, 6, inset, compact ? 28 : 36),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    if (Navigator.canPop(context))
-                      IconButton(
-                        tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-                        onPressed: () => Navigator.maybePop(context),
-                        style: IconButton.styleFrom(
-                          foregroundColor: AirwayColors.cream,
-                          backgroundColor: Colors.white.withValues(alpha: .1),
-                        ),
-                        icon: const Icon(Icons.arrow_back_rounded, size: 21),
-                      ),
-                    const SizedBox(width: 8),
-                    const Flexible(child: Text('AIRway', style: TextStyle(
-                      color: AirwayColors.cream, fontWeight: FontWeight.w800,
-                      fontSize: 21, letterSpacing: -.6,
-                    ))),
-                  ]),
-                  SizedBox(height: compact ? 12 : 24),
-                  FractionallySizedBox(
-                    widthFactor: .59,
-                    child: Text(
-                      t('Welcome back', 'फिर से स्वागत है'),
-                      style: TextStyle(
-                        color: AirwayColors.cream,
-                        fontSize: compact ? 28 : 33,
-                        height: 1.14,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -.7,
-                      ),
-                    ),
-                  ),
-                ]),
-              ),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// A short sunrise over the same cottage as the welcome illustration.
-class _Hillside extends CustomPainter {
-  const _Hillside(this.rise);
-  final double rise;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final scale = size.width / 200;
-    final heightScale = size.height / 160;
-    final factor = scale < heightScale ? scale : heightScale;
-    canvas.translate((size.width - 200 * factor) / 2, size.height - 160 * factor);
-    canvas.scale(factor);
-    final paint = Paint();
-    final sun = Offset(128, 49 + 56 * (1 - rise));
-    canvas.drawCircle(sun, 39, paint..color = _honey.withValues(alpha: .11));
-    canvas.drawCircle(sun, 28, paint..color = _honey);
-    final ridge = Path()
-      ..moveTo(0, 160)
-      ..quadraticBezierTo(35, 64, 109, 83)
-      ..quadraticBezierTo(161, 91, 200, 52)
-      ..lineTo(200, 160)
-      ..close();
-    canvas.drawPath(ridge, paint..color = AirwayColors.sage);
-    for (final x in [42.0, 159.0, 176.0]) {
-      canvas.drawOval(
-        Rect.fromCenter(center: Offset(x, 108), width: 18, height: x == 159 ? 95 : 65),
-        paint..color = _forest,
-      );
-    }
-    final cottage = Path()
-      ..moveTo(57, 139)..lineTo(57, 96)..lineTo(89, 68)
-      ..lineTo(121, 96)..lineTo(121, 139)..close();
-    canvas.drawPath(cottage, paint..color = AirwayColors.cream);
-    canvas.drawRect(const Rect.fromLTRB(121, 96, 146, 139), paint..color = const Color(0xFFDAB68E));
-    final roof = Path()
-      ..moveTo(87, 66)..lineTo(119, 66)..lineTo(152, 98)
-      ..lineTo(119, 98)..lineTo(89, 72)..lineTo(58, 98)
-      ..lineTo(49, 98)..close();
-    canvas.drawPath(roof, paint..color = AirwayColors.clay);
-    canvas.drawRRect(
-      RRect.fromLTRBAndCorners(80, 104, 98, 140,
-        topLeft: const Radius.circular(9), topRight: const Radius.circular(9)),
-      paint..color = _forest,
-    );
-    for (final x in [64.0, 105.0, 128.0]) {
-      canvas.drawRect(Rect.fromLTWH(x, 105, 10, 14), paint..color = _forest);
-      canvas.drawRect(Rect.fromLTWH(x + 2, 107, 6, 10), paint..color = _honey);
-    }
-    final slope = Path()
-      ..moveTo(0, 160)..quadraticBezierTo(27, 110, 85, 134)
-      ..quadraticBezierTo(116, 139, 155, 119)
-      ..quadraticBezierTo(186, 105, 200, 160)..close();
-    canvas.drawPath(slope, paint..color = _forest);
-    final path = Path()
-      ..moveTo(80, 132)..lineTo(98, 132)
-      ..quadraticBezierTo(97, 143, 137, 160)..lineTo(81, 160)
-      ..quadraticBezierTo(93, 150, 80, 132);
-    canvas.drawPath(path, paint..color = AirwayColors.cream);
-    for (final point in const [Offset(47, 45), Offset(76, 20), Offset(178, 37)]) {
-      canvas.save();
-      canvas.translate(point.dx, point.dy);
-      canvas.scale(rise);
-      final star = Path()
-        ..moveTo(0, -7)..quadraticBezierTo(1, -1, 5, 0)
-        ..quadraticBezierTo(1, 1, 0, 7)..quadraticBezierTo(-1, 1, -5, 0)
-        ..quadraticBezierTo(-1, -1, 0, -7);
-      canvas.drawPath(star, paint..color = _honey);
-      canvas.restore();
-    }
-  }
-
-  @override
-  bool shouldRepaint(_Hillside oldDelegate) => oldDelegate.rise != rise;
 }
