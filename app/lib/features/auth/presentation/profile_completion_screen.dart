@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:google_sign_in/google_sign_in.dart';
+import 'package:airway/features/auth/data/google_sign_in_service.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/auth/presentation/startup_gate.dart';
@@ -96,18 +96,8 @@ class _ProfileCompletionScreenState extends State<ProfileCompletionScreen> {
     setState(() => _googleLoading = true);
 
     try {
-      final GoogleSignIn googleSignIn = GoogleSignIn(
-        scopes: ['email', 'profile'],
-      );
-
-      final GoogleSignInAccount? account = await googleSignIn.signIn();
-
-      if (account == null) {
-        _message(AirwayText.tr('Google Sign-In cancelled.', 'Google साइन-इन रद्द किया गया।'));
-        return;
-      }
-
-      if (!mounted) return;
+      final account = await GoogleSignInService.chooseAccount();
+      if (!mounted || account == null) return;
 
       // Fill the form with Google account info
       _nameController.text = account.displayName ?? '';
@@ -115,9 +105,8 @@ class _ProfileCompletionScreenState extends State<ProfileCompletionScreen> {
 
       // For gender, we can't get it from Google directly, so leave as is
       _message(AirwayText.tr('Name and email filled from Google account.', 'Google खाते से नाम और ईमेल भर दिए गए।'));
-    } on Exception catch (e) {
-      if (!mounted) return;
-      _message(AirwayText.tr('Google Sign-In failed: ${e.toString()}', 'Google साइन-इन विफल: ${e.toString()}'));
+    } on GoogleSignInFailure catch (error) {
+      if (mounted) _message(error.message);
     } finally {
       if (mounted) setState(() => _googleLoading = false);
     }

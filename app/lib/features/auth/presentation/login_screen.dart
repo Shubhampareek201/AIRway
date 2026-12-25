@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -114,6 +115,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _busy = method;
       _error = null;
     });
+    var savingSession = false;
     try {
       final response = method == _SignInMethod.google
           ? await _googleLogin()
@@ -123,24 +125,33 @@ class _LoginScreenState extends State<LoginScreen> {
               password: _passwordController.text,
             );
       if (!mounted || response == null) return;
+      savingSession = true;
       await SecureSessionStorage.saveSession(
         accessToken: response['access'] as String,
         refreshToken: response['refresh'] as String,
       );
       if (!mounted) return;
+      savingSession = false;
       if (method == _SignInMethod.password) TextInput.finishAutofillContext();
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute<void>(builder: (_) => const StartupGate()),
         (_) => false,
       );
+    } on GoogleSignInFailure catch (error) {
+      if (mounted) setState(() => _error = error.message);
     } on AuthApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _error = AirwayText.tr('Could not sign in. Please try again.', 'लॉगिन नहीं हो सका। फिर से कोशिश करें।');
-        });
-      }
+    } catch (error) {
+      if (!mounted) return;
+      final t = AirwayText.tr;
+      final message = savingSession
+          ? t('Could not save your sign-in on this device. Please try again.',
+              'इस डिवाइस पर लॉगिन सेव नहीं हुआ। फिर से कोशिश करें।')
+          : t('Could not sign in to AIRway. Please try again.',
+              'AIRway पर लॉगिन नहीं हो सका। फिर से कोशिश करें।');
+      final step = savingSession ? 'session-storage' : 'airway-login';
+      if (kDebugMode) debugPrint('AIRway ${method.name} [$step/${error.runtimeType}]');
+      setState(() => _error = kDebugMode ? '$message [$step]' : message);
     } finally {
       if (mounted) setState(() => _busy = null);
     }
