@@ -2804,6 +2804,7 @@ class CustomerOrderListView(APIView):
                 "items": [
                     {
                         "booking_id": item.booking_id,
+                        "service_id": item.booking.service_id,
                         "service_title": item.booking.service.title,
                         "variant_title": item.booking.variant.title if item.booking.variant_id else "",
                         "scheduled_at": item.booking.scheduled_at,

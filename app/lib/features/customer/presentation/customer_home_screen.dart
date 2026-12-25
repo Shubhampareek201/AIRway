@@ -13,6 +13,8 @@ import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:airway/features/booking/presentation/customer_order_screen.dart';
 import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'package:airway/features/booking/presentation/customer_cart_screen.dart';
+import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
+import 'package:airway/features/favorites/data/favorite_api.dart';
 import 'package:airway/features/notification/presentation/notification_bell_button.dart';
 import 'package:airway/features/ratings/presentation/ratings_screen.dart';
 import 'package:airway/features/account/presentation/account_profile_screen.dart';
@@ -44,9 +46,12 @@ import 'package:airway/features/catalog/presentation/service_list_screen.dart';
 import 'package:airway/features/catalog/presentation/service_detail_screen.dart'
     as catalog;
 
+part 'home_discovery.dart';
+part 'home_appointment.dart';
+
 // AIRway customer home. Address, catalogue, pricing and nearby partners are loaded from authenticated APIs.
 class _Ui {
-  static const violet = Color(0xFF315C46);
+  static const green = AirwayColors.primary;
   static const ink = AirwayColors.text;
   static const sub = AirwayColors.textSecondary;
   static const bg = AirwayColors.background;
@@ -63,12 +68,11 @@ class CustomerHomeScreen extends StatefulWidget {
 class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   StreamSubscription<RemoteMessage>? _pushOpenSubscription;
   Timer? _serviceOtpRefreshTimer;
-  List<Map<String, dynamic>> _serviceStartOtpCards = [];
+  List<Map<String, dynamic>> _appointmentsOnHome = [];
   List<Map<String, dynamic>> _addresses = [];
   List<Category> _catalogCategories = [];
   List<Service> _popularCatalogServices = [];
   List<CatalogBanner> _homeBanners = [];
-  bool _catalogLoading = false;
   String? _catalogError;
   bool _loading = true;
   String? _error;
@@ -82,7 +86,20 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   String? _workersMessage;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
-  final _bannerController = PageController(viewportFraction: 0.96);
+  final _homeScroll = ScrollController();
+  final _recentTerms = <String>[];
+  bool _searching = false;
+  int _refreshVersion = 0;
+  bool _readingOrders = false;
+  bool _repeatOrderRefresh = false;
+  List<_PastService> _pastServices = const [];
+  final _favoriteIds = <int, int>{};
+  final _saving = <int>{};
+  int _favoritesVersion = 0;
+  bool _favoritesReady = false;
+  int? _openingService;
+
+  int? get _addressId => int.tryParse('${_active?['id']}');
 
   Map<String, dynamic>? _workerProfile;
   String? _workerStatus;
@@ -99,7 +116,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _refresh();
     _serviceOtpRefreshTimer = Timer.periodic(
       const Duration(seconds: 20),
-      (_) => _loadActiveServiceStartOtps(),
+      (_) {
+        if (mounted && _tab == 0 && !_searching && _addressId != null &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          unawaited(_loadHomeOrders());
+        }
+      },
     );
   }
 
@@ -118,7 +141,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _serviceOtpRefreshTimer?.cancel();
     _search.dispose();
     _searchFocus.dispose();
-    _bannerController.dispose();
+    _homeScroll.dispose();
     super.dispose();
   }
 
@@ -130,134 +153,259 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Future<void> _refresh() async {
-    if (mounted)
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
+    if (!mounted) return;
+    final version = ++_refreshVersion;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _workersError = null;
+      _workersMessage = null;
+      _nearbyWorkers = [];
+      _catalogError = null;
+      _catalogCategories = [];
+      _popularCatalogServices = [];
+      _homeBanners = [];
+    });
+    unawaited(_loadCustomerName());
     try {
       final list = await LocationApi.addresses();
-      if (mounted) setState(() => _addresses = list);
-      await _loadCustomerName();
-      Map<String, dynamic>? selected;
-      for (final savedAddress in list) {
-        if (savedAddress['is_default'] == true) {
-          selected = savedAddress;
-          break;
-        }
-      }
-      selected ??= list.isEmpty ? null : list.first;
-      final addressId = selected?['id'];
-      if (addressId != null) {
-        await _loadCatalog(int.tryParse(addressId.toString()));
-        await _loadNearbyWorkers(addressId.toString());
-      } else if (mounted) {
-        await _loadCatalog(null);
-        setState(() {
-          _nearbyWorkers = [];
-          _workersLoading = false;
-          _workersError = null;
-          _workersMessage = null;
-        });
-      }
-      await _loadActiveServiceStartOtps();
+      if (!mounted || version != _refreshVersion) return;
+      setState(() => _addresses = list);
+      final id = _addressId;
+      if (id == null) return;
+      unawaited(_loadNearbyWorkers('$id'));
+      unawaited(_loadHomeOrders());
+      unawaited(_loadFavorites());
+      await _loadCatalog(id, version);
     } catch (_) {
-      if (mounted)
-        setState(
-          () => _error =
-              'Could not load your addresses. Check the connection and retry.',
-        );
+      if (mounted && version == _refreshVersion) {
+        setState(() => _error = AirwayText.tr(
+          'Could not load your address. Check your connection and try again.',
+          'पता लोड नहीं हुआ। कनेक्शन जाँचकर फिर कोशिश करें।',
+        ));
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && version == _refreshVersion) {
+        setState(() => _loading = false);
+      }
     }
   }
 
-  Future<void> _loadActiveServiceStartOtps() async {
+  Future<void> _loadCatalog(int addressId, int version) async {
+    // Banners and recommendations are optional. Neither can block browsing.
+    Future<List<T>> read<T>(Future<List<T>> source, {bool essential = false}) async {
+      try {
+        return await source;
+      } catch (_) {
+        if (essential && mounted && version == _refreshVersion) {
+          setState(() => _catalogError = AirwayText.tr(
+            'Could not load categories.', 'श्रेणियाँ लोड नहीं हो सकीं।',
+          ));
+        }
+        return <T>[];
+      }
+    }
+
+    unawaited(read(CatalogApi.listBanners(addressId: addressId)).then((items) {
+      if (mounted && version == _refreshVersion) {
+        setState(() => _homeBanners = items);
+      }
+    }));
+    unawaited(read(CatalogApi.listServices(popular: true, addressId: addressId)).then((items) {
+      if (mounted && version == _refreshVersion) {
+        setState(() => _popularCatalogServices =
+            items.where((s) => s.isAvailable).toList());
+      }
+    }));
+    final categories = await read(CatalogApi.listCategories(addressId: addressId), essential: true);
+    if (mounted && version == _refreshVersion) {
+      setState(() => _catalogCategories = categories);
+    }
+  }
+
+  Future<void> _loadFavorites() async {
+    if (!mounted || _saving.isNotEmpty) return;
+    final version = ++_favoritesVersion;
+    try {
+      final favorites = await FavoriteApi.listFavorites();
+      if (!mounted || version != _favoritesVersion) return;
+      final ids = <int, int>{};
+      for (final favorite in favorites) {
+        final id = int.tryParse('${favorite['id']}');
+        final service = int.tryParse('${favorite['service_id']}');
+        if (id != null && service != null) ids[service] = id;
+      }
+      setState(() {
+        _favoriteIds
+          ..clear()
+          ..addAll(ids);
+        _favoritesReady = true;
+      });
+    } catch (_) {
+      // A tap can still look up the specific service when the list is offline.
+      if (mounted && version == _favoritesVersion) setState(() => _favoritesReady = false);
+    }
+  }
+
+  Future<void> _toggleFavorite(int serviceId) async {
+    if (_saving.contains(serviceId)) return;
+    _favoritesVersion++;
+    setState(() => _saving.add(serviceId));
+    try {
+      final id = _favoritesReady
+          ? _favoriteIds[serviceId]
+          : await FavoriteApi.favoriteIdForService(serviceId);
+      if (id == null) {
+        final response = await FavoriteApi.addFavorite(serviceId);
+        final savedId = int.tryParse('${response['id']}');
+        if (savedId == null) throw const FormatException();
+        _favoriteIds[serviceId] = savedId;
+      } else {
+        await FavoriteApi.removeFavorite(id);
+        _favoriteIds.remove(serviceId);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          AirwayText.tr('Could not update favourites. Try again.', 'पसंदीदा सेवाएँ अपडेट नहीं हुईं। फिर कोशिश करें।'),
+        )));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving.remove(serviceId));
+        if (!_favoritesReady && _saving.isEmpty) unawaited(_loadFavorites());
+      }
+    }
+  }
+
+  Future<void> _openServiceId(int id) async {
+    final version = _refreshVersion;
+    final addressId = _addressId;
+    if (_openingService != null || addressId == null) return;
+    setState(() => _openingService = id);
+    try {
+      final service = await CatalogApi.getService(id, addressId: addressId);
+      if (!mounted || _tab != 0 || _searching || version != _refreshVersion ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      if (!service.isAvailable) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          AirwayText.tr('Unavailable at this address.', 'इस पते पर उपलब्ध नहीं है।'),
+        )));
+        return;
+      }
+      await _openCatalogService(service, addressId);
+    } catch (_) {
+      if (mounted && version == _refreshVersion && _tab == 0) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          AirwayText.tr('Could not open this service. Please try again.', 'सेवा नहीं खुली। फिर कोशिश करें।'),
+        )));
+      }
+    } finally {
+      if (mounted) setState(() => _openingService = null);
+    }
+  }
+
+  Future<void> _loadHomeOrders() async {
+    if (!mounted) return;
+    if (_readingOrders) {
+      _repeatOrderRefresh = true;
+      return;
+    }
+    _readingOrders = true;
     try {
       final orders = await BookingApi.listOrders();
-      final activeOrders = orders.where((order) {
-        final items = order['items'] as List? ?? [];
-        return items.any((raw) {
-          if (raw is! Map) return false;
-          final state = raw['status']?.toString();
-          return state == 'assigned' || state == 'confirmed';
-        });
-      }).take(8).toList();
-
-      final cards = <Map<String, dynamic>>[];
-      for (final order in activeOrders) {
-        final id = int.tryParse(order['id']?.toString() ?? '');
-        if (id == null) continue;
-        final detail = await BookingApi.request('/api/v1/bookings/orders/$id/');
-        final items = (detail['items'] as List? ?? []);
-        for (final raw in items) {
-          if (raw is! Map) continue;
-          final item = Map<String, dynamic>.from(raw);
-          final otp = item['service_start_otp'];
-          if (otp is! Map) continue;
-          var code = otp['code']?.toString();
-          var expiresAt = otp['expires_at'];
-          if (code == null && otp['available'] == false) {
-            try {
-              final issued = await BookingApi.request(
-                '/api/v1/bookings/${item['booking_id']}/service-start-otp/',
-                method: 'POST',
-                data: const {},
-              );
-              code = issued['code']?.toString();
-              expiresAt = issued['expires_at'];
-            } catch (_) {
-              // The customer owns OTP issuance; retry on the next home refresh if needed.
+      if (!mounted) return;
+      final past = <int, _PastService>{};
+      final active = <int, Map<String, dynamic>>{};
+      final details = <int>{};
+      for (final order in orders) {
+        final orderId = int.tryParse('${order['id']}');
+        if (orderId == null) continue;
+        for (final item in (order['items'] as List? ?? []).whereType<Map>()) {
+          final title = item['service_title']?.toString().trim() ?? '';
+          final status = item['status'];
+          if (status == 'completed') {
+            final serviceId = int.tryParse('${item['service_id']}');
+            if (serviceId != null && title.isNotEmpty && past.length < 5) {
+              past.putIfAbsent(serviceId, () => (id: serviceId, title: title));
             }
+            continue;
           }
-          cards.add({
-            'booking_id': item['booking_id'],
-            'service_title': item['service_title']?.toString() ??
-                (item['service'] as Map?)?['title'] ??
-                (item['service'] as Map?)?['service_title'] ??
-                'Your service',
-            'scheduled_at': item['scheduled_at'],
-            'code': code,
-            'expires_at': expiresAt,
-            'expired': otp['expired'] == true,
-            'status': item['booking_status'],
-          });
+          final bookingId = int.tryParse('${item['booking_id']}');
+          if (bookingId == null ||
+              !const {'pending', 'confirmed', 'assigned', 'in_progress'}.contains(status)) {
+            continue;
+          }
+          active[bookingId] = {
+            'order_id': orderId, 'booking_id': bookingId,
+            'service_title': title, 'scheduled_at': item['scheduled_at'],
+            'status': status,
+          };
+          if (status == 'assigned' || status == 'confirmed' || status == 'in_progress') {
+            details.add(orderId);
+          }
         }
       }
-      if (mounted) setState(() => _serviceStartOtpCards = cards);
+      if (mounted) setState(() => _pastServices = past.values.toList());
+      final seenGroups = <int>{};
+      // Only the authenticated order detail can authorize a service-start code.
+      for (final id in details.take(8)) {
+        if (!mounted) return;
+        try {
+          final detail = await BookingApi.request('/api/v1/bookings/orders/$id/');
+          for (final item in (detail['items'] as List? ?? []).whereType<Map>()) {
+            final bookingId = int.tryParse('${item['booking_id']}');
+            final card = active[bookingId];
+            if (card == null || bookingId == null) continue;
+            final status = item['booking_status'];
+            if (status != 'confirmed' && status != 'assigned' && status != 'in_progress') {
+              active.remove(bookingId);
+              continue;
+            }
+            card['status'] = status;
+            if (item['worker'] is Map) card['worker'] = item['worker']['name'];
+            final otp = item['service_start_otp'];
+            if (otp is! Map || status == 'in_progress') continue;
+            // Grouped visits share one code. Show and issue it only once.
+            final groupId = int.tryParse('${item['appointment_group_id']}');
+            if (groupId != null && !seenGroups.add(groupId)) continue;
+            card['can_refresh'] = true;
+            card['code'] = otp['expired'] == true ? null : otp['code'];
+            card['expires_at'] = otp['expires_at'];
+            if (otp['available'] == false && otp['code'] == null && mounted) {
+              try {
+                final issued = await BookingApi.request(
+                  '/api/v1/bookings/$bookingId/service-start-otp/',
+                  method: 'POST', data: const {},
+                );
+                card['code'] = issued['code'];
+                card['expires_at'] = issued['expires_at'];
+              } catch (_) {
+                // Keep manual refresh available for this booking.
+              }
+            }
+          }
+        } catch (_) {
+          // One unavailable detail must not hide other appointments.
+        }
+      }
+      final cards = active.values.toList();
+      int priority(Map item) => item['can_refresh'] == true ? 0 :
+          item['status'] == 'in_progress' ? 1 : 2;
+      cards.sort((a, b) {
+        final byStatus = priority(a).compareTo(priority(b));
+        if (byStatus != 0) return byStatus;
+        return '${a['scheduled_at']}'.compareTo('${b['scheduled_at']}');
+      });
+      if (mounted) setState(() => _appointmentsOnHome = cards);
     } catch (_) {
-      // Keep the customer home usable if an order refresh temporarily fails.
-    }
-  }
-
-  Future<void> _loadCatalog(int? addressId) async {
-    if (mounted) {
-      setState(() {
-        _catalogLoading = true;
-        _catalogError = null;
-        // Never keep the previous city's catalog visible while a new one loads.
-        _catalogCategories = [];
-        _popularCatalogServices = [];
-        _homeBanners = [];
-      });
-    }
-    try {
-      final results = await Future.wait([
-        CatalogApi.listCategories(addressId: addressId),
-        CatalogApi.listServices(popular: true, addressId: addressId),
-        CatalogApi.listBanners(addressId: addressId),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _catalogCategories = results[0] as List<Category>;
-        _popularCatalogServices = results[1] as List<Service>;
-        _homeBanners = results[2] as List<CatalogBanner>;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _catalogError = e.toString());
+      // Existing codes still expire locally if order refresh fails.
     } finally {
-      if (mounted) setState(() => _catalogLoading = false);
+      _readingOrders = false;
+      if (_repeatOrderRefresh && mounted) {
+        _repeatOrderRefresh = false;
+        unawaited(_loadHomeOrders());
+      }
     }
   }
 
@@ -445,7 +593,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
     if (!mounted) return;
     if (category.children.isNotEmpty) {
-      Navigator.push<void>(
+      await Navigator.push<void>(
         context,
         MaterialPageRoute(
           builder: (_) => ServiceCategoriesScreen(
@@ -456,9 +604,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           ),
         ),
       );
+      _syncHomeAfterNavigation();
       return;
     }
-    Navigator.push<void>(
+    await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => ServiceListScreen(
@@ -469,6 +618,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         ),
       ),
     );
+    _syncHomeAfterNavigation();
   }
 
   Category? _rootCategoryForService(int categoryId) {
@@ -519,7 +669,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       answers = selected;
     }
     if (!mounted) return;
-    Navigator.push<void>(
+    await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => catalog.ServiceDetailScreen(
@@ -529,6 +679,14 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         ),
       ),
     );
+    _syncHomeAfterNavigation();
+  }
+
+  void _syncHomeAfterNavigation() {
+    if (!mounted) return;
+    unawaited(_loadFavorites());
+    unawaited(CustomerCartState.refresh());
+    unawaited(_loadHomeOrders());
   }
 
   Future<void> _loadCustomerName() async {
@@ -590,6 +748,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Future<void> _loadNearbyWorkers(String addressId) async {
+    final version = _refreshVersion;
     if (mounted) {
       setState(() {
         _workersLoading = true;
@@ -612,39 +771,21 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
       final message = response is Map ? response['message']?.toString() : null;
-      if (mounted)
+      if (mounted && version == _refreshVersion)
         setState(() {
           _nearbyWorkers = workers;
           _workersMessage = message;
         });
     } catch (_) {
-      if (mounted)
+      if (mounted && version == _refreshVersion)
         setState(() {
           _nearbyWorkers = [];
           _workersError = 'Nearby partner availability could not be loaded.';
           _workersMessage = null;
         });
     } finally {
-      if (mounted) setState(() => _workersLoading = false);
+      if (mounted && version == _refreshVersion) setState(() => _workersLoading = false);
     }
-  }
-
-  void _showReferralInfo() {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AirwayText.tr('Invite & Earn', 'दोस्तों को बुलाएँ और कमाएँ')),
-        content: const Text(
-          'Referral tracking and rewards will activate after the referral rules and wallet ledger are connected. No reward is being promised or credited yet.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(AirwayText.tr('Got it', 'समझ गया')),
-          ),
-        ],
-      ),
-    );
   }
 
   Future<void> _switchToWorkerMode() async {
@@ -687,6 +828,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Future<void> _selectAddress() async {
+    if (_searching) _selectTab(0);
     _searchFocus.unfocus();
     await chooseServiceAddress(context, current: _active);
     // Editing, deleting or setting a default can also end with the back button.
@@ -718,6 +860,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       // Continue logout even if the push service is temporarily unavailable.
     }
     await SecureSessionStorage.clearSession();
+    CustomerCartState.itemCount.value = 0;
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const WelcomeScreen()),
@@ -725,71 +868,132 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     );
   }
 
-  void _openAllServices() {
+  void _openAllServices() => _selectTab(1);
+
+  void _selectTab(int index) {
+    if (index == 0 && _tab == 0 && !_searching && _homeScroll.hasClients) {
+      final duration = LocationLook.motion(context, 300);
+      if (duration == Duration.zero) {
+        _homeScroll.jumpTo(0);
+      } else {
+        _homeScroll.animateTo(0, duration: duration, curve: Curves.easeOutCubic);
+      }
+    }
+    if (_searching && _homeScroll.hasClients) _homeScroll.jumpTo(0);
+    final returning = index == 0 && _tab != 0;
     _searchFocus.unfocus();
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => ServiceCategoriesScreen(
-          initialCategories: _catalogCategories.isEmpty
-              ? null
-              : _catalogCategories,
-          addressId: int.tryParse('${_active?['id']}'),
-        ),
-      ),
+    _search.clear();
+    setState(() {
+      _tab = index;
+      _query = '';
+      _searching = false;
+    });
+    if (returning) _syncHomeAfterNavigation();
+  }
+
+  void _remember(String text) {
+    final term = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (term.isEmpty || term.length > 80) return;
+    _recentTerms.removeWhere((s) => s.toLowerCase() == term.toLowerCase());
+    _recentTerms.insert(0, term);
+    if (_recentTerms.length > 5) _recentTerms.removeLast();
+  }
+
+  void _searchFor(String term) {
+    _search.value = TextEditingValue(
+      text: term, selection: TextSelection.collapsed(offset: term.length),
     );
+    if (term.isEmpty) {
+      _searchFocus.requestFocus();
+    } else {
+      _remember(term);
+      _searchFocus.unfocus();
+    }
+    setState(() {
+      _searching = true;
+      _query = term;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final active = _active;
-    return Scaffold(
-      backgroundColor: _Ui.bg,
-      bottomNavigationBar: NavigationBar(
-        height: 70,
-        backgroundColor: Colors.white,
-        indicatorColor: _Ui.pale,
-        selectedIndex: _tab,
-        onDestinationSelected: (i) {
-          _searchFocus.unfocus();
-          setState(() {
-            _tab = i;
-          });
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded, color: _Ui.violet),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined),
-            selectedIcon: Icon(Icons.calendar_month_rounded, color: _Ui.violet),
-            label: 'My Bookings',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded, color: _Ui.violet),
-            label: 'Profile',
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: _loading
-            ? _skeleton()
-            : _error != null
-            ? _status(Icons.wifi_off_rounded, _error!, 'Retry', _refresh)
-            : active == null
-            ? _status(
-                Icons.add_location_alt_outlined,
-                AirwayText.tr('Add a service address to get started.', 'शुरू करने के लिए सेवा का पता जोड़ें।'),
-                AirwayText.tr('Choose location', 'लोकेशन चुनें'),
-                _selectAddress,
-              )
-            : IndexedStack(
-                index: _tab,
-                children: [_home(active), _bookings(), _profile(active)],
-              ),
+    final t = AirwayText.tr;
+    final ready = !_loading && _error == null && active != null && _addressId != null;
+    final narrow = MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(12) > 15;
+    return PopScope(
+      canPop: _tab == 0 && !_searching,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) _selectTab(0);
+      },
+      child: Scaffold(
+        backgroundColor: _Ui.bg,
+        bottomNavigationBar: !ready || _searching ? null : NavigationBar(
+          height: narrow ? 76 : 68,
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          indicatorColor: _Ui.pale,
+          selectedIndex: _tab,
+          labelBehavior: narrow ? NavigationDestinationLabelBehavior.onlyShowSelected
+              : NavigationDestinationLabelBehavior.alwaysShow,
+          onDestinationSelected: _selectTab,
+          destinations: [
+            NavigationDestination(
+              icon: const Icon(Icons.home_outlined),
+              selectedIcon: const Icon(Icons.home_rounded, color: LocationLook.forest),
+              label: t('Home', 'होम'),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.grid_view_outlined),
+              selectedIcon: const Icon(Icons.grid_view_rounded, color: LocationLook.forest),
+              label: t('Services', 'सेवाएँ'),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.calendar_month_outlined),
+              selectedIcon: const Icon(Icons.calendar_month_rounded, color: LocationLook.forest),
+              label: t('Bookings', 'बुकिंग'),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.account_balance_wallet_outlined),
+              selectedIcon: const Icon(Icons.account_balance_wallet_rounded, color: LocationLook.forest),
+              label: t('Wallet', 'वॉलेट'),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.person_outline_rounded),
+              selectedIcon: const Icon(Icons.person_rounded, color: LocationLook.forest),
+              label: t('Profile', 'प्रोफ़ाइल'),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: _loading
+              ? _skeleton()
+              : _error != null
+              ? _status(Icons.wifi_off_rounded, _error!, t('Retry', 'फिर कोशिश करें'), _refresh)
+              : active == null || _addressId == null
+              ? _status(
+                  Icons.add_location_alt_outlined,
+                  t('Add a service address to get started.', 'शुरू करने के लिए सेवा का पता जोड़ें।'),
+                  t('Choose location', 'लोकेशन चुनें'),
+                  _selectAddress,
+                )
+              : Stack(fit: StackFit.expand, children: [
+                  // Keep the Home scroll position, but fetch other tabs on demand.
+                  Offstage(
+                    offstage: _tab != 0,
+                    child: TickerMode(enabled: _tab == 0, child: _home(active)),
+                  ),
+                  if (_tab == 1) ServiceCategoriesScreen(
+                    title: t('Services', 'सेवाएँ'),
+                    initialCategories: _catalogCategories.isEmpty ? null : _catalogCategories,
+                    addressId: _addressId,
+                  ),
+                  if (_tab == 2) _bookings(),
+                  if (_tab == 3) const WalletScreen(),
+                  if (_tab == 4) _profile(active),
+                ]),
+        ),
       ),
     );
   }
@@ -805,7 +1009,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: _Ui.violet, size: 52),
+          Icon(icon, color: _Ui.green, size: 52),
           const SizedBox(height: 14),
           Text(
             message,
@@ -820,11 +1024,25 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   );
 
   Widget _skeleton() => ListView(
-    padding: const EdgeInsets.all(20),
+    padding: const EdgeInsets.all(18),
     children: [
-      for (final h in [60.0, 170.0, 56.0, 24.0, 260.0, 120.0, 150.0]) ...[
-        _PulseBlock(height: h),
+      const Row(children: [
+        Expanded(flex: 2, child: _PulseBlock(height: 42)),
+        Spacer(),
+        Expanded(child: _PulseBlock(height: 42)),
+      ]),
+      for (final h in [36.0, 54.0, 182.0, 24.0]) ...[
         const SizedBox(height: 18),
+        _PulseBlock(height: h),
+      ],
+      for (var row = 0; row < 2; row++) ...[
+        const SizedBox(height: 18),
+        Row(children: [
+          for (var column = 0; column < 4; column++) ...[
+            if (column != 0) const SizedBox(width: 12),
+            const Expanded(child: _PulseBlock(height: 80)),
+          ],
+        ]),
       ],
     ],
   );
@@ -836,531 +1054,424 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         method: 'POST',
         data: const {},
       );
-      await _loadActiveServiceStartOtps();
-    } catch (error) {
+      await _loadHomeOrders();
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not refresh service OTP: $error')),
+        SnackBar(content: Text(AirwayText.tr('Could not refresh the OTP. Try again.', 'OTP अपडेट नहीं हुआ। फिर कोशिश करें।'))),
       );
     }
   }
 
-  Widget _serviceStartOtpSection() {
-    if (_serviceStartOtpCards.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('Service start OTP',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: _Ui.ink)),
-          const SizedBox(height: 8),
-          ..._serviceStartOtpCards.map((item) => Card(
-            elevation: 0,
-            color: const Color(0xFFF3F7F1),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: Color(0xFFDCE8D8)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  const Icon(Icons.verified_user_outlined, color: _Ui.violet, size: 26),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item['service_title']?.toString() ?? 'Your service',
-                            style: const TextStyle(fontWeight: FontWeight.w700, color: _Ui.ink)),
-                        const SizedBox(height: 4),
-                        const Text('Share this code with your AIRway professional to start work.',
-                            style: TextStyle(fontSize: 11, color: _Ui.sub)),
-                      ],
+  Widget _home(Map<String, dynamic> address) {
+    final t = AirwayText.tr;
+    final addressId = _addressId;
+    final suggestions = <String>{
+      ..._catalogCategories.map((c) => c.displayTitle),
+      ..._popularCatalogServices.map((s) => s.displayTitle),
+    }.where((s) => s.trim().isNotEmpty).take(6).toList();
+    final query = _query.trim().toLowerCase();
+    bool matches(Category c) =>
+        c.title.toLowerCase().contains(query) ||
+        c.titleHi?.toLowerCase().contains(query) == true ||
+        c.children.any(matches);
+    final related = query.isEmpty ? const <Category>[] : _catalogCategories.where(matches).toList();
+    final hasWorkerStatus = const {'pending', 'approved', 'rejected'}.contains(_workerStatus);
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: RefreshIndicator(
+          onRefresh: _refresh, color: _Ui.green,
+          notificationPredicate: (n) => !_searching && n.depth == 0,
+          child: ListView(
+            controller: _homeScroll,
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.only(bottom: 28),
+            children: [
+              _homeHeader(address, suggestions),
+              if (_searching) ...[
+                if (query.isEmpty) ...[
+                  if (_recentTerms.isNotEmpty) ...[
+                    _sectionTitle(t('Recent searches', 'हाल की खोजें'),
+                        action: t('Clear', 'हटाएँ'), onTap: () => setState(_recentTerms.clear)),
+                    _terms(_recentTerms, Icons.history_rounded),
+                  ],
+                  if (suggestions.isNotEmpty) ...[
+                    _sectionTitle(t('Try searching for', 'ये सेवाएँ खोजें')),
+                    _terms(suggestions, Icons.search_rounded),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    child: OutlinedButton.icon(
+                      onPressed: _openAllServices, icon: const Icon(Icons.grid_view_rounded),
+                      label: Text(t('Browse all services', 'सभी सेवाएँ देखें')),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  if (item['code'] != null)
-                    Text(item['code'].toString(),
-                        style: const TextStyle(fontSize: 25, letterSpacing: 4,
-                            fontWeight: FontWeight.w900, color: _Ui.violet))
-                  else
-                    TextButton(
-                      onPressed: () => _refreshServiceStartOtp(
-                        int.parse(item['booking_id'].toString()),
-                      ),
-                      child: const Text('Refresh OTP'),
-                    ),
+                ] else ...[
+                  const SizedBox(height: 18),
+                  _ServiceMatches(
+                    key: ValueKey(addressId), addressId: addressId,
+                    query: query, hasCategories: related.isNotEmpty,
+                    onPick: (service) {
+                      _remember(_query);
+                      _openCatalogService(service, addressId);
+                    },
+                  ),
+                  if (related.isNotEmpty) ...[
+                    _sectionTitle(t('Related categories', 'संबंधित श्रेणियाँ')),
+                    _categoryGrid(related, addressId),
+                  ],
                 ],
-              ),
-            ),
-          )),
-        ],
-      ),
-    );
-  }
-
-  Widget _home(Map<String, dynamic> address) {
-    final addressId = int.tryParse('${address['id']}');
-    final query = _query.trim().toLowerCase();
-    final t = AirwayText.tr;
-    bool matches(Category category) =>
-        category.title.toLowerCase().contains(query) ||
-        category.titleHi?.toLowerCase().contains(query) == true ||
-        category.children.any(matches);
-    final matchingCategories = query.isEmpty ? const <Category>[] : _catalogCategories.where(matches).toList();
-
-    return RefreshIndicator(
-      onRefresh: _refresh,
-      color: _Ui.violet,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 30),
-        children: [
-          _homeHeader(address),
-          _serviceStartOtpSection(),
-          if (_workerStatus == 'pending' ||
-              _workerStatus == 'approved' ||
-              _workerStatus == 'rejected')
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-              child: _buildWorkerHomeStatusCard(),
-            ),
-          if (query.isEmpty) ...[
-            _offerCarousel(addressId),
-            _sectionHeading('Service Categories', onSeeAll: _openAllServices),
-            _categoryStrip(addressId),
-            _sectionHeading('Popular Services', onSeeAll: _openAllServices),
-            _popularStrip(addressId),
-            _walletReferralCard(),
-            _nearbyWorkersSection(),
-            _trustStrip(),
-          ] else ...[
-            _ServiceMatches(
-              key: ValueKey(addressId),
-              addressId: addressId,
-              query: query,
-              hasCategories: matchingCategories.isNotEmpty,
-              onPick: (service) => _openCatalogService(service, addressId),
-            ),
-            if (matchingCategories.isNotEmpty) ...[
-              _heading(
-                t('Categories', 'श्रेणियाँ'),
-                t('Browse related services', 'संबंधित सेवाएँ देखें'),
-              ),
-              _dynamicCategoryGrid(matchingCategories, addressId),
+              ] else ...[
+                if (_appointmentsOnHome.isNotEmpty) _appointments(),
+                if (hasWorkerStatus)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                    child: _buildWorkerHomeStatusCard(),
+                  ),
+                if (_homeBanners.isNotEmpty || _catalogCategories.isNotEmpty)
+                  _offers(addressId),
+                _sectionTitle(t('Explore services', 'सेवाएँ देखें'),
+                    action: t('View all', 'सभी देखें'), onTap: _openAllServices),
+                if (_catalogCategories.isNotEmpty)
+                  _categoryGrid(_catalogCategories.take(8).toList(), addressId)
+                else
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+                    leading: Icon(_catalogError != null ? Icons.cloud_off_outlined : Icons.place_outlined),
+                    title: Text(_catalogError ?? t('No services at this address yet.',
+                        'इस पते पर अभी सेवाएँ उपलब्ध नहीं हैं।')),
+                    trailing: TextButton(
+                      onPressed: _catalogError != null ? _refresh : _selectAddress,
+                      child: Text(_catalogError != null ? t('Retry', 'फिर कोशिश करें') : t('Change', 'बदलें')),
+                    ),
+                  ),
+                if (_pastServices.isNotEmpty) ...[
+                  _sectionTitle(t('Book again', 'फिर से बुक करें')),
+                  _repeatStrip(),
+                ],
+                if (_popularCatalogServices.isNotEmpty) ...[
+                  _sectionTitle(t('Popular near you', 'आपके पास लोकप्रिय'),
+                      action: t('View all', 'सभी देखें'), onTap: _openAllServices),
+                  _popularStrip(addressId),
+                ],
+                _nearbyWorkersSection(),
+                _referralCard(),
+                _trustStrip(),
+              ],
             ],
-          ],
-          if (_catalogError != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-              child: Text(
-                'Catalog could not be refreshed: $_catalogError',
-                style: const TextStyle(color: Colors.redAccent, fontSize: 11),
-              ),
-            ),
-        ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _homeHeader(Map<String, dynamic> address) {
+  Widget _homeHeader(Map<String, dynamic> address, List<String> suggestions) {
     final t = AirwayText.tr;
     final hour = DateTime.now().hour;
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
     final name = _customerName == 'there' || _customerName.isEmpty ? '' : ', $_customerName';
     final summary = addressText(address, landmark: false);
-    final radius = BorderRadius.circular(18);
     return Container(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 22),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
-            colors: [LocationLook.paper, _Ui.bg]),
-      ),
+      padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
+      decoration: const BoxDecoration(gradient: LinearGradient(
+        begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [LocationLook.paper, Color(0xFFF0F6F0), Colors.white],
+      )),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Expanded(child: Align(alignment: Alignment.centerLeft, child: _AnimatedAirwayBrand())),
-          IconButton(
-            tooltip: t('Your cart', 'आपकी कार्ट'),
-            onPressed: () => Navigator.push(
-              context, MaterialPageRoute(builder: (_) => const CustomerCartScreen()),
+          const Expanded(child: Align(
+            alignment: Alignment.centerLeft,
+            child: SizedBox(
+              width: 138, height: 54,
+              child: FittedBox(alignment: Alignment.centerLeft, child: SizedBox(
+                width: 190, height: 80, child: _AnimatedAirwayBrand(),
+              )),
             ),
-            icon: const Icon(Icons.shopping_bag_outlined, color: LocationLook.forest),
+          )),
+          const Material(
+            color: Colors.white, shape: CircleBorder(),
+            child: NotificationBellButton(color: LocationLook.forest),
           ),
-          const NotificationBellButton(color: LocationLook.forest),
+          const SizedBox(width: 10),
+          Material(
+            color: Colors.white, shape: const CircleBorder(),
+            child: CustomerCartBadge(
+              color: LocationLook.forest,
+              onTap: () async {
+                _searchFocus.unfocus();
+                await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const CustomerCartScreen(),
+                ));
+                if (mounted) {
+                  unawaited(CustomerCartState.refresh());
+                  unawaited(_loadHomeOrders());
+                }
+              },
+            ),
+          ),
         ]),
-        const SizedBox(height: 12),
         Material(
-          color: LocationLook.soft,
-          borderRadius: radius,
+          color: Colors.transparent,
           child: InkWell(
-            borderRadius: radius, onTap: _selectAddress,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            borderRadius: BorderRadius.circular(14),
+            onTap: _selectAddress,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 46),
               child: Row(children: [
-                PlaceIcon(addressIcon(address['label']), active: true),
-                const SizedBox(width: 12),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(addressLabel(address['label']), style: const TextStyle(
-                    color: LocationLook.forest, fontSize: 16, fontWeight: FontWeight.w800,
-                  )),
-                  const SizedBox(height: 3),
-                  Text(summary.isEmpty ? t('Choose your service address', 'सेवा का पता चुनें') : summary,
-                      maxLines: 2, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: LocationLook.muted, fontSize: 13, height: 1.35)),
-                ])),
-                const SizedBox(width: 6),
+                Icon(addressIcon(address['label']), size: 21, color: LocationLook.forest),
+                const SizedBox(width: 7),
+                Text(addressLabel(address['label']), style: const TextStyle(
+                  color: LocationLook.forest, fontSize: 14, fontWeight: FontWeight.w800,
+                )),
+                const Padding(padding: EdgeInsets.symmetric(horizontal: 7),
+                    child: Text('·', style: TextStyle(color: LocationLook.muted, fontWeight: FontWeight.bold))),
+                Expanded(child: Text(
+                  summary.isEmpty ? t('Select address', 'पता चुनें') : summary,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: LocationLook.muted, fontSize: 13),
+                )),
                 const Icon(Icons.expand_more_rounded, color: LocationLook.forest),
               ]),
             ),
           ),
         ),
-        const SizedBox(height: 20),
-        Text(t('$greeting$name!', 'नमस्ते$name!'), style: const TextStyle(
-            color: LocationLook.forest, fontSize: 25, letterSpacing: -.6, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 5),
-        Text(t('What service do you need today?', 'आज आपको किस सेवा की ज़रूरत है?'),
-            style: const TextStyle(color: LocationLook.muted, fontSize: 15)),
-        const SizedBox(height: 14),
-        Row(children: [
-          Expanded(child: _searchBar()),
-          const SizedBox(width: 10),
-          IconButton.filled(
-            tooltip: t('Browse all services', 'सभी सेवाएँ देखें'),
-            onPressed: _openAllServices,
-            style: IconButton.styleFrom(
-              backgroundColor: LocationLook.forest, foregroundColor: Colors.white,
-              minimumSize: const Size.square(54),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            ),
-            icon: const Icon(Icons.grid_view_rounded),
+        if (!_searching) ...[
+          const SizedBox(height: 4),
+          Text(t('$greeting$name!', 'नमस्ते$name!'), maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: LocationLook.forest, fontSize: 25,
+                  fontWeight: FontWeight.w800, letterSpacing: -.7, height: 1.25)),
+          const SizedBox(height: 14),
+        ],
+        AnimatedContainer(
+          duration: LocationLook.motion(context),
+          decoration: BoxDecoration(
+            color: Colors.white, borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: _searching ? LocationLook.forest : LocationLook.outline),
+            boxShadow: const [BoxShadow(color: Color(0x0F163E32), blurRadius: 18, offset: Offset(0, 6))],
           ),
-        ]),
+          child: Row(children: [
+            if (_searching)
+              IconButton(
+                tooltip: t('Close search', 'खोज बंद करें'),
+                onPressed: () => _selectTab(0),
+                icon: const Icon(Icons.arrow_back_rounded, color: LocationLook.forest),
+              )
+            else
+              const Padding(padding: EdgeInsets.only(left: 15, right: 10),
+                child: Icon(Icons.search_rounded, size: 25, color: LocationLook.forest)),
+            Expanded(key: const ValueKey('search-field'), child: Stack(alignment: Alignment.centerLeft, children: [
+              if (!_searching && _query.isEmpty)
+                IgnorePointer(child: _SearchHint(examples: suggestions)),
+              Semantics(
+                label: t('Search services', 'सेवाएँ खोजें'),
+                child: TextField(
+                  key: const ValueKey('home-service-search'),
+                  controller: _search, focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  onTap: () {
+                    if (_homeScroll.hasClients) _homeScroll.jumpTo(0);
+                    if (!_searching) setState(() => _searching = true);
+                  },
+                  onChanged: (v) => setState(() {
+                    _searching = true;
+                    _query = v;
+                  }),
+                  onSubmitted: _searchFor,
+                  decoration: InputDecoration(
+                    isCollapsed: true, filled: false,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 16),
+                    border: InputBorder.none, enabledBorder: InputBorder.none, focusedBorder: InputBorder.none,
+                    hintText: _searching ? t('Search services', 'सेवाएँ खोजें') : null,
+                  ),
+                ),
+              ),
+            ])),
+            if (_query.isNotEmpty)
+              IconButton(
+                tooltip: t('Clear search', 'खोज मिटाएँ'),
+                onPressed: () => _searchFor(''),
+                icon: const Icon(Icons.close_rounded),
+              )
+            else if (!_searching)
+              IconButton(
+                tooltip: t('Browse services', 'सभी सेवाएँ देखें'),
+                onPressed: _openAllServices,
+                icon: const Icon(Icons.grid_view_rounded, size: 21, color: _Ui.green),
+              )
+            else
+              const SizedBox(width: 12),
+          ]),
+        ),
       ]),
     );
   }
 
-  Widget _sectionHeading(String title, {required VoidCallback onSeeAll}) =>
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 22, 20, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  color: _Ui.ink,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ),
-            TextButton(
-              onPressed: onSeeAll,
-              style: TextButton.styleFrom(
-                foregroundColor: _Ui.violet,
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text(
-                AirwayText.tr('See All', 'सभी देखें'),
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-              ),
-            ),
-          ],
+  Widget _terms(List<String> terms, IconData icon) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    child: Wrap(spacing: 8, runSpacing: 6, children: [
+      for (final term in terms)
+        ActionChip(
+          onPressed: () => _searchFor(term),
+          avatar: Icon(icon, size: 17, color: _Ui.green),
+          label: Text(term, maxLines: 1, overflow: TextOverflow.ellipsis),
+          backgroundColor: LocationLook.paper,
+          side: const BorderSide(color: LocationLook.outline),
         ),
-      );
+    ]),
+  );
 
-  IconData _categoryIcon(String name) {
-    final value = name.toLowerCase();
-    if (value.contains('clean')) return Icons.cleaning_services_rounded;
-    if (value.contains('repair') || value.contains('electric')) {
-      return Icons.handyman_rounded;
-    }
-    if (value.contains('plumb')) return Icons.plumbing_rounded;
-    if (value.contains('paint')) return Icons.format_paint_rounded;
-    if (value.contains('shift') || value.contains('move')) {
-      return Icons.local_shipping_rounded;
-    }
-    if (value.contains('beauty') || value.contains('salon')) {
-      return Icons.spa_rounded;
-    }
-    if (value.contains('car')) return Icons.directions_car_rounded;
-    return Icons.grid_view_rounded;
-  }
+  Widget _sectionTitle(String title, {String? action, VoidCallback? onTap}) => Padding(
+    padding: EdgeInsets.fromLTRB(18, action == null ? 22 : 10, 14, action == null ? 12 : 4),
+    child: Row(children: [
+      Expanded(child: Text(title, style: LocationLook.title)),
+      if (action != null)
+        TextButton(onPressed: onTap, child: Text(action, style: const TextStyle(
+          color: _Ui.green, fontSize: 13, fontWeight: FontWeight.w700,
+        ))),
+    ]),
+  );
 
-  String? _photoForCategory(Category category) =>
-      CatalogCategoryImageResolver.forCategory(
-        slug: category.slug,
-        title: category.title,
-      );
+  Widget _categoryGrid(List<Category> categories, int? addressId) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    child: LayoutBuilder(builder: (context, box) {
+      final scaled = MediaQuery.textScalerOf(context).scale(12);
+      final columns = (box.maxWidth / math.max(68.0, scaled * 5.4))
+          .floor().clamp(2, box.maxWidth < 500 ? 4 : 6);
+      final width = ((box.maxWidth - (columns - 1) * 10) / columns).floorToDouble();
+      return Wrap(spacing: 10, runSpacing: 16, children: [
+        for (final category in categories)
+          SizedBox(key: ValueKey(category.id), width: width, child: _CategoryTile(
+            category: category,
+            onTap: () {
+              if (_searching) _remember(_query);
+              _openCatalogCategory(category, addressId);
+            },
+          )),
+      ]);
+    }),
+  );
 
-  Widget _categoryPhotoWidget(Category category, {double? size}) {
-    final url = category.image?.isNotEmpty == true
-        ? category.image
-        : _photoForCategory(category);
-    final placeholder = Container(
-      width: size,
-      height: size,
-      color: _Ui.pale,
-      alignment: Alignment.center,
-      child: Icon(_categoryIcon(category.title), color: _Ui.violet, size: 30),
-    );
-    if (url == null) return placeholder;
-    return Image.network(
-      url,
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      errorBuilder: (_, __, ___) => placeholder,
-    );
-  }
-
-  Widget _categoryStrip(int? addressId) {
-    if (_catalogLoading && _catalogCategories.isEmpty) {
-      return const SizedBox(
-        height: 96,
-        child: Center(child: CircularProgressIndicator()),
-      );
-    }
-    if (_catalogCategories.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Text(
-          _catalogError == null
-              ? 'No services are available in this area yet.'
-              : 'Could not load categories. Pull down to retry.',
-          style: const TextStyle(color: _Ui.sub, fontSize: 12),
-        ),
-      );
-    }
-
-    return SizedBox(
-      height: 104,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        itemCount: _catalogCategories.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 10),
-        itemBuilder: (context, index) {
-          final category = _catalogCategories[index];
-          return SizedBox(
-            width: 76,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => _openCatalogCategory(category, addressId),
-              child: Column(
-                children: [
-                  Container(
-                    width: 58,
-                    height: 58,
-                    decoration: BoxDecoration(
-                      color: _Ui.pale,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: _categoryPhotoWidget(category, size: 58),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    category.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: _Ui.ink,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _dynamicCategoryGrid(List<Category> categories, int? addressId) {
+  Widget _appointments() {
+    final t = AirwayText.tr;
+    final count = _appointmentsOnHome.length;
+    final shown = _appointmentsOnHome.where((card) =>
+        card == _appointmentsOnHome.first || card['can_refresh'] == true).toList();
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: categories.length,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          mainAxisExtent: 150,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-        ),
-        itemBuilder: (context, index) {
-          final category = categories[index];
-          return Material(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(18),
-              onTap: () => _openCatalogCategory(category, addressId),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: _categoryPhotoWidget(category),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      category.displayTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: _Ui.ink,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      category.children.isEmpty
-                          ? AirwayText.tr('View services', 'सेवाएँ देखें')
-                          : AirwayText.tr('${category.children.length} subcategories',
-                              '${category.children.length} उपश्रेणियाँ'),
-                      style: const TextStyle(color: _Ui.sub, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+      child: Column(children: [
+        for (final card in shown)
+          _Appointment(
+            key: ValueKey(card['booking_id']), data: card,
+            refresh: () => _refreshServiceStartOtp(card['booking_id'] as int),
+            open: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => CustomerOrderScreen(orderId: card['order_id'] as int),
+              ));
+              if (mounted) await _loadHomeOrders();
+            },
+          ),
+        if (count > shown.length)
+          TextButton(
+            onPressed: () => _selectTab(2),
+            child: Text(t('See all bookings', 'सभी बुकिंग देखें')),
+          ),
+      ]),
     );
   }
 
-  Widget _walletReferralCard() => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-    child: Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: _Ui.line),
-        boxShadow: [
-          BoxShadow(
-            color: _Ui.violet.withAlpha(12),
-            blurRadius: 16,
-            offset: const Offset(0, 5),
+  Widget _offers(int? addressId) {
+    final t = AirwayText.tr;
+    final slides = <_Spotlight>[];
+    for (final banner in _homeBanners) {
+      final service = banner.linkServiceId;
+      slides.add(_Spotlight(
+        title: banner.title.trim().isEmpty ? t('Services at home', 'घर पर सेवाएँ') : banner.title,
+        label: t('FEATURED', 'खास पेशकश'),
+        image: banner.image?.isNotEmpty == true
+            ? banner.image : _photoForBanner(banner.title, slides.length),
+        action: service == null ? t('Explore', 'देखें') : t('Book now', 'बुक करें'),
+        busy: service != null && service == _openingService,
+        onTap: service == null ? _openAllServices : () => _openServiceId(service),
+      ));
+    }
+    if (slides.isEmpty) {
+      for (final c in _catalogCategories.take(3)) {
+        slides.add(_Spotlight(
+          title: c.displayTitle,
+          label: t('AT YOUR DOORSTEP', 'आपके घर पर'),
+          image: c.image?.isNotEmpty == true ? c.image :
+              CatalogCategoryImageResolver.forCategory(slug: c.slug, title: c.title),
+          action: t('Explore', 'देखें'), busy: false,
+          onTap: () => _openCatalogCategory(c, addressId),
+        ));
+      }
+    }
+    return _Spotlights(
+      key: ValueKey('offers-$addressId-${_homeBanners.isEmpty}-${slides.length}'),
+      slides: slides,
+    );
+  }
+
+  Widget _popularStrip(int? addressId) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (final service in _popularCatalogServices.take(10))
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: _PopularService(
+            service: service,
+            saved: _favoriteIds.containsKey(service.id),
+            saving: _saving.contains(service.id),
+            onSave: () => _toggleFavorite(service.id),
+            onOpen: () => _openCatalogService(service, addressId),
           ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: _Ui.pale,
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: const Icon(
-                  Icons.account_balance_wallet_outlined,
-                  color: _Ui.violet,
-                  size: 25,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'AIRway Wallet',
-                      style: TextStyle(
-                        color: _Ui.ink,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    SizedBox(height: 3),
-                    Text(
-                      'Your balance and transactions',
-                      style: TextStyle(color: _Ui.sub, fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (context) => const WalletScreen(),
-                    ),
-                  );
-                },
-                child: Text(AirwayText.tr('View', 'देखें')),
-              ),
-            ],
+        ),
+    ]),
+  );
+
+  Widget _repeatStrip() => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    child: Row(children: [
+      for (final service in _pastServices)
+        Padding(
+          padding: const EdgeInsets.only(right: 10),
+          child: ActionChip(
+            onPressed: () => _openServiceId(service.id),
+            avatar: _openingService == service.id
+                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.replay_rounded, color: LocationLook.forest, size: 19),
+            label: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 195),
+              child: Text(service.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            backgroundColor: _Ui.pale, side: BorderSide.none,
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 13),
-            child: Divider(height: 1, color: _Ui.line),
-          ),
-          Row(
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF0F8),
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: const Icon(
-                  Icons.card_giftcard_rounded,
-                  color: Color(0xFFD94691),
-                  size: 25,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Invite friends & earn',
-                      style: TextStyle(
-                        color: _Ui.ink,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    SizedBox(height: 3),
-                    Text(
-                      'Referral rewards are being prepared',
-                      style: TextStyle(color: _Ui.sub, fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
-              OutlinedButton(
-                onPressed: _showReferralInfo,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: _Ui.violet,
-                  side: const BorderSide(color: _Ui.violet),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(13),
-                  ),
-                ),
-                child: Text(AirwayText.tr('Invite', 'आमंत्रित करें')),
-              ),
-            ],
-          ),
-        ],
+        ),
+    ]),
+  );
+
+  Widget _referralCard() => Padding(
+    padding: const EdgeInsets.fromLTRB(18, 22, 18, 0),
+    child: Material(
+      color: LocationLook.forest, borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const AccountReferralsScreen()),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+        leading: const Icon(Icons.card_giftcard_rounded, color: LocationLook.honey, size: 29),
+        title: Text(AirwayText.tr('Invite a friend', 'दोस्त को आमंत्रित करें'),
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+        subtitle: Text(AirwayText.tr('See referral details', 'रेफ़रल की जानकारी देखें'),
+            style: const TextStyle(color: Color(0xFFD9E8DE), fontSize: 13)),
+        trailing: const Icon(Icons.arrow_forward_rounded, color: Colors.white),
       ),
     ),
   );
@@ -1371,8 +1482,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _heading(
-          'Available Partners Near You',
-          'Verified workers currently online in your service zone',
+          AirwayText.tr('Professionals near you', 'आपके पास प्रोफ़ेशनल'),
+          AirwayText.tr('Online in your service area', 'आपके क्षेत्र में अभी ऑनलाइन'),
         ),
         if (_workersLoading)
           const Padding(
@@ -1384,9 +1495,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Partner availability could not be loaded.',
+                    AirwayText.tr('Could not load nearby professionals.', 'आस-पास के प्रोफ़ेशनल लोड नहीं हुए।'),
                     style: TextStyle(color: _Ui.sub, fontSize: 12),
                   ),
                 ),
@@ -1414,13 +1525,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 children: [
                   const Icon(
                     Icons.support_agent_rounded,
-                    color: _Ui.violet,
+                    color: _Ui.green,
                     size: 30,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      _workersMessage ?? 'No verified partners are online in this service zone right now. Availability updates when approved workers go online.',
+                      _workersMessage ?? AirwayText.tr('No professionals are online nearby right now.', 'अभी आस-पास कोई प्रोफ़ेशनल ऑनलाइन नहीं है।'),
                       style: const TextStyle(
                         color: _Ui.sub,
                         fontSize: 12,
@@ -1434,7 +1545,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           )
         else
           SizedBox(
-            height: 150,
+            height: 150.0 + math.max(0.0, MediaQuery.textScalerOf(context).scale(12) - 12) * 6,
             child: ListView.separated(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               scrollDirection: Axis.horizontal,
@@ -1465,7 +1576,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                             backgroundColor: _Ui.pale,
                             child: const Icon(
                               Icons.person_rounded,
-                              color: _Ui.violet,
+                              color: _Ui.green,
                             ),
                           ),
                           const SizedBox(width: 9),
@@ -1495,8 +1606,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                             ),
                           ),
                           const SizedBox(width: 5),
-                          const Text(
-                            'Online',
+                          Text(
+                            AirwayText.tr('Online', 'ऑनलाइन'),
                             style: TextStyle(
                               color: Color(0xFF159A64),
                               fontSize: 11,
@@ -1542,45 +1653,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     ),
   );
 
-  Widget _searchBar() => TextField(
-    controller: _search,
-    focusNode: _searchFocus,
-    textInputAction: TextInputAction.search,
-    onChanged: (value) => setState(() => _query = value),
-    decoration: InputDecoration(
-      hintText: AirwayText.tr('Search services', 'सेवाएँ खोजें'),
-      hintStyle: const TextStyle(fontSize: 15, color: LocationLook.muted),
-      prefixIcon: const Icon(Icons.search_rounded, color: LocationLook.forest),
-      suffixIcon: _query.isEmpty ? null : IconButton(
-        tooltip: AirwayText.tr('Clear search', 'खोज हटाएँ'),
-        onPressed: () {
-          _search.clear();
-          _searchFocus.requestFocus();
-          setState(() => _query = '');
-        },
-        icon: const Icon(Icons.close_rounded),
-      ),
-      fillColor: Colors.white,
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(color: LocationLook.outline),
-      ),
-    ),
-  );
-
   Widget _heading(String title, String subtitle) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 26, 20, 13),
+    padding: const EdgeInsets.fromLTRB(18, 22, 18, 12),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          style: const TextStyle(
-            fontSize: 21,
-            fontWeight: FontWeight.w900,
-            color: _Ui.ink,
-          ),
-        ),
+        Text(title, style: LocationLook.title),
         const SizedBox(height: 3),
         Text(subtitle, style: const TextStyle(fontSize: 12.5, color: _Ui.sub)),
       ],
@@ -1588,7 +1666,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   );
 
   Widget _trustStrip() => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+    padding: const EdgeInsets.fromLTRB(18, 20, 18, 0),
     child: Container(
       decoration: BoxDecoration(
         color: _Ui.pale,
@@ -1597,9 +1675,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 5),
       child: Row(
         children: [
-          _trustItem(Icons.location_on_outlined, 'Local focus'),
-          _trustItem(Icons.receipt_long_outlined, 'Clear pricing'),
-          _trustItem(Icons.support_agent_outlined, 'Support'),
+          _trustItem(Icons.location_on_outlined, AirwayText.tr('Local services', 'स्थानीय सेवाएँ')),
+          _trustItem(Icons.receipt_long_outlined, AirwayText.tr('Clear pricing', 'स्पष्ट कीमतें')),
+          _trustItem(Icons.support_agent_outlined, AirwayText.tr('Support', 'सहायता')),
         ],
       ),
     ),
@@ -1609,7 +1687,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, color: _Ui.violet, size: 25),
+        Icon(icon, color: _Ui.green, size: 25),
         const SizedBox(height: 6),
         Text(
           title,
@@ -1624,13 +1702,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       ],
     ),
   );
-
-  String? _photoForService(Service service) =>
-      CatalogImageResolver.forService(
-        title: service.title,
-        categoryName: service.categoryName,
-        audience: service.audience,
-      );
 
   String _photoForBanner(String title, int index) {
     final value = title.toLowerCase();
@@ -1660,255 +1731,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     return defaults[index % defaults.length];
   }
 
-  Widget _popularStrip(int? addressId) {
-    if (_catalogLoading && _popularCatalogServices.isEmpty) {
-      return const SizedBox(
-        height: 190,
-        child: Center(child: CircularProgressIndicator()),
-      );
-    }
-    if (_popularCatalogServices.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Text(
-          'Popular services will appear here when they are published for this area.',
-          style: const TextStyle(color: _Ui.sub, fontSize: 12),
-        ),
-      );
-    }
-
-    return SizedBox(
-      height: 190,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        itemCount: _popularCatalogServices.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 12),
-        itemBuilder: (context, index) {
-          final service = _popularCatalogServices[index];
-          final price = service.variants.isNotEmpty
-              ? service.variants.first.price
-              : service.visitFee;
-          return SizedBox(
-            width: 164,
-            child: Material(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () => _openCatalogService(service, addressId),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      height: 112,
-                      width: double.infinity,
-                      child: Builder(
-                        builder: (context) {
-                          final imageUrl = service.image?.isNotEmpty == true
-                              ? service.image
-                              : service.images.isNotEmpty
-                                  ? service.images.first.image
-                                  : _photoForService(service);
-                          if (imageUrl == null || imageUrl.isEmpty) {
-                            return Container(
-                              color: _Ui.pale,
-                              child: const Icon(
-                                Icons.home_repair_service_rounded,
-                                color: _Ui.violet,
-                                size: 42,
-                              ),
-                            );
-                          }
-                          return Image.network(
-                            imageUrl,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Container(
-                              color: _Ui.pale,
-                              child: const Icon(
-                                Icons.home_repair_service_rounded,
-                                color: _Ui.violet,
-                                size: 42,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 9, 8, 7),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            service.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _Ui.ink,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            price > 0
-                                ? 'From ₹${price.toStringAsFixed(0)}'
-                                : service.categoryName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _Ui.sub,
-                              fontSize: 10,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _offerCarousel(int? addressId) {
-    // Keep the hero directly below search visible even before admin banners
-    // are uploaded. Every fallback image is a real service-related photograph.
-    final adminBanners = _homeBanners;
-    final fallbackTitles = [
-      'Clean Spaces, Happier Days',
-      'Repairs Made Simple',
-      'Professional Care at Your Doorstep',
-    ];
-    final count = adminBanners.isNotEmpty ? adminBanners.length : fallbackTitles.length;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: SizedBox(
-        height: 174,
-        child: PageView.builder(
-          itemCount: count,
-          controller: _bannerController,
-          itemBuilder: (context, index) {
-            final banner = adminBanners.isNotEmpty ? adminBanners[index] : null;
-            final title = banner?.title.trim().isNotEmpty == true
-                ? banner!.title
-                : fallbackTitles[index % fallbackTitles.length];
-            final imageUrl = banner?.image?.isNotEmpty == true
-                ? banner!.image!
-                : _photoForBanner(title, index);
-
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: Material(
-                  color: const Color(0xFFE7F2EC),
-                  child: InkWell(
-                    onTap: () {
-                      final serviceId = banner?.linkServiceId;
-                      if (serviceId != null) {
-                        final service = _popularCatalogServices
-                            .where((item) => item.id == serviceId)
-                            .firstOrNull;
-                        if (service != null) {
-                          _openCatalogService(service, addressId);
-                          return;
-                        }
-                      }
-                      _openAllServices();
-                    },
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.network(
-                          imageUrl,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Image.network(
-                            _photoForBanner(title, index),
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const ColoredBox(color: Color(0xFF245C45)),
-                          ),
-                        ),
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                              colors: [
-                                Color(0xE6000000),
-                                Color(0x88000000),
-                                Colors.transparent,
-                              ],
-                              stops: [0, 0.58, 1],
-                            ),
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 18, 18, 16),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: SizedBox(
-                              width: 225,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    title,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 21,
-                                      height: 1.12,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 8,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      AirwayText.tr('Book Now', 'अभी बुक करें'),
-                                      style: TextStyle(
-                                        color: _Ui.violet,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
   Widget _bookings() => BookingListScreen(
-    onBookNew: () => setState(() => _tab = 0),
-    onBack: () => setState(() => _tab = 0),
+    onBookNew: () => _selectTab(0),
+    onBack: () => _selectTab(0),
   );
 
   Widget _profile(Map<String, dynamic> address) {
@@ -1927,7 +1752,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         child: Row(children: [
           Container(width: 38, height: 38, alignment: Alignment.center,
             decoration: BoxDecoration(color: const Color(0xFFE7F1EA), borderRadius: BorderRadius.circular(13)),
-            child: Icon(icon, color: _Ui.violet, size: 20)),
+            child: Icon(icon, color: _Ui.green, size: 20)),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: _Ui.ink)),
@@ -1948,7 +1773,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     return ListView(padding: const EdgeInsets.fromLTRB(18, 12, 18, 24), children: [
       Row(children: [
         Expanded(child: Text(hi ? 'प्रोफ़ाइल' : 'Profile', style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: _Ui.ink))),
-        TextButton(onPressed: _editAccountProfile, style: TextButton.styleFrom(foregroundColor: _Ui.violet),
+        TextButton(onPressed: _editAccountProfile, style: TextButton.styleFrom(foregroundColor: _Ui.green),
           child: Text(hi ? 'संपादित करें' : 'Edit', style: const TextStyle(fontWeight: FontWeight.w700))),
       ]),
       const SizedBox(height: 8),
@@ -1960,8 +1785,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           Stack(clipBehavior: Clip.none, children: [
             CircleAvatar(radius: 37, backgroundColor: const Color(0xFFE7F1EA),
               backgroundImage: photoUrl != null && photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
-              child: photoUrl == null || photoUrl.isEmpty ? const Icon(Icons.person_rounded, color: _Ui.violet, size: 39) : null),
-            Positioned(right: -1, bottom: -1, child: Material(color: _Ui.violet, shape: const CircleBorder(),
+              child: photoUrl == null || photoUrl.isEmpty ? const Icon(Icons.person_rounded, color: _Ui.green, size: 39) : null),
+            Positioned(right: -1, bottom: -1, child: Material(color: _Ui.green, shape: const CircleBorder(),
               child: InkWell(customBorder: const CircleBorder(), onTap: _editAccountProfile,
                 child: const Padding(padding: EdgeInsets.all(6), child: Icon(Icons.camera_alt_rounded, color: Colors.white, size: 13))))),
           ]),
@@ -1999,9 +1824,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       group([
         item(Icons.person_outline_rounded, hi ? 'व्यक्तिगत जानकारी' : 'Personal information', hi ? 'नाम, ईमेल, प्रोफ़ाइल फोटो और फ़ोन' : 'Name, email, profile photo and phone', _editAccountProfile), sep,
         item(Icons.location_on_outlined, hi ? 'पते प्रबंधित करें' : 'Manage addresses', address['full_address']?.toString() ?? (hi ? 'सहेजे गए पते' : 'Your saved addresses'), _selectAddress), sep,
-        item(Icons.calendar_month_outlined, hi ? 'मेरी बुकिंग' : 'My Bookings', hi ? 'आगामी, चालू और पूरी हुई सेवाएँ' : 'Upcoming, active and completed services', () => setState(() => _tab = 1)), sep,
+        item(Icons.calendar_month_outlined, hi ? 'मेरी बुकिंग' : 'My Bookings', hi ? 'आगामी, चालू और पूरी हुई सेवाएँ' : 'Upcoming, active and completed services', () => _selectTab(2)), sep,
         item(Icons.favorite_border_rounded, hi ? 'पसंदीदा सेवाएँ' : 'Favorite services', hi ? 'बाद के लिए सेव की गई सेवाएँ' : 'Services you saved for later', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FavoriteServicesScreen(addressId: int.tryParse(address['id']?.toString() ?? ''))))), sep,
-        item(Icons.account_balance_wallet_outlined, hi ? 'वॉलेट' : 'Wallet', hi ? 'बैलेंस और लेन-देन देखें' : 'View balance and transactions', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WalletScreen()))), sep,
+        item(Icons.account_balance_wallet_outlined, hi ? 'वॉलेट' : 'Wallet', hi ? 'बैलेंस और लेन-देन देखें' : 'View balance and transactions', () => _selectTab(3)), sep,
         item(Icons.rate_review_outlined, hi ? 'मेरी रेटिंग' : 'My Ratings', hi ? 'आपकी सेवा प्रतिक्रिया और रेटिंग' : 'Your service feedback and ratings', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RatingsScreen()))), sep,
         item(Icons.payments_outlined, hi ? 'भुगतान विकल्प' : 'Payment options', hi ? 'वॉलेट और सुरक्षित ऑनलाइन भुगतान' : 'Wallet and secure online checkout methods', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaymentOptionsScreen()))),
       ]),
@@ -2017,7 +1842,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         item(Icons.person_off_outlined, hi ? 'खाता हटाने का अनुरोध' : 'Delete account', hi ? 'अपना AIRway खाता बंद करने का अनुरोध भेजें' : 'Submit a request to close your account', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountDeletionScreen()))), sep,
         item(Icons.support_agent_outlined, hi ? 'मदद और सहायता' : 'Help & Support', hi ? 'बुकिंग, पते और भुगतान में सहायता' : 'Guidance for bookings, addresses and payments',
           () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => HelpSupportScreen(
-            onPrimaryAction: () => setState(() => _tab = 1),
+            onPrimaryAction: () => _selectTab(2),
             onSecondaryAction: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaymentOptionsScreen())))))), sep,
         item(Icons.refresh_rounded, hi ? 'खाते की जानकारी रीफ़्रेश करें' : 'Refresh account data', hi ? 'प्रोफ़ाइल और खाते की जानकारी फिर से लोड करें' : 'Reload your profile and account information', _refresh), sep,
         item(Icons.logout_rounded, hi ? 'लॉग आउट' : 'Log out', hi ? 'AIRway से सुरक्षित रूप से साइन आउट करें' : 'Sign out of AIRway securely', _logout),
@@ -2040,7 +1865,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     final accent = isPending
         ? const Color(0xFFB7791F)
         : isApproved
-        ? _Ui.violet
+        ? _Ui.green
         : const Color(0xFFB42318);
 
     final title = isPending
@@ -2109,7 +1934,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                           icon: const Icon(Icons.arrow_forward_rounded, size: 17),
                           label: Text(AirwayText.tr('Continue as Worker', 'वर्कर के रूप में जारी रखें')),
                           style: FilledButton.styleFrom(
-                            backgroundColor: _Ui.violet,
+                            backgroundColor: _Ui.green,
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
@@ -2175,7 +2000,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       statusText = 'Application Rejected';
     } else {
       cardColor = _Ui.pale;
-      iconColor = _Ui.violet;
+      iconColor = _Ui.green;
       statusIcon = Icons.work_outline;
       statusText = 'Not registered as Worker';
     }
@@ -2232,7 +2057,17 @@ class _PulseBlockState extends State<_PulseBlock>
   late final AnimationController _animation = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1100),
-  )..repeat(reverse: true);
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _animation.stop();
+    } else if (!_animation.isAnimating) {
+      _animation.repeat(reverse: true);
+    }
+  }
 
   @override
   void dispose() {
@@ -2242,14 +2077,20 @@ class _PulseBlockState extends State<_PulseBlock>
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return Container(
+        height: widget.height,
+        decoration: BoxDecoration(color: _Ui.pale, borderRadius: BorderRadius.circular(20)),
+      );
+    }
     return AnimatedBuilder(
       animation: _animation,
       builder: (context, _) => Container(
         height: widget.height,
         decoration: BoxDecoration(
           color: Color.lerp(
-            const Color(0xFFE9E5F3),
-            const Color(0xFFF6F3FA),
+            const Color(0xFFE4ECE5),
+            const Color(0xFFF6F9F4),
             _animation.value,
           ),
           borderRadius: BorderRadius.circular(21),
@@ -2274,13 +2115,19 @@ class _AnimatedAirwayBrandState extends State<_AnimatedAirwayBrand>
 
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: _growthDuration,
+    duration: const Duration(milliseconds: 1350),
   );
 
   @override
   void initState() {
     super.initState();
     _controller.forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) _controller.value = 1;
   }
 
   @override
@@ -2332,6 +2179,7 @@ class _AnimatedAirwayBrandState extends State<_AnimatedAirwayBrand>
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Text(
                     'AIRway',
+                    textScaler: TextScaler.noScaling,
                     maxLines: 1,
                     style: const TextStyle(
                       fontFamily: 'Georgia',
@@ -2702,6 +2550,7 @@ class _ServiceMatchesState extends State<_ServiceMatches> {
           }
           final words = widget.query.split(RegExp(r'\s+'));
           final matches = (snapshot.data ?? const <Service>[]).where((service) {
+            if (!service.isAvailable) return false;
             final text = [service.title, service.titleHi ?? '', service.categoryName,
                 service.categoryRootName].join(' ').toLowerCase();
             return words.every((word) => text.contains(word));
@@ -2726,9 +2575,16 @@ class _ServiceMatchesState extends State<_ServiceMatches> {
             for (final service in matches)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: const PlaceIcon(Icons.home_repair_service_outlined),
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox.square(
+                    dimension: 48,
+                    child: _HomeImage(url: _serviceImage(service), title: service.categoryRootName),
+                  ),
+                ),
                 title: Text(service.displayTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(service.categoryName),
+                subtitle: Text([service.categoryName, _servicePrice(service)]
+                    .where((text) => text.isNotEmpty).join(' · ')),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => widget.onPick(service),
               ),

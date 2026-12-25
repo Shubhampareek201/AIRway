@@ -58,12 +58,18 @@ class _WalletScreenState extends State<WalletScreen> {
                 return ChoiceChip(
                   label: Text('Rs ${v.toStringAsFixed(0)}'),
                   selected: selected == v,
-                  onSelected: (val) { selected = val as double; setDialog(() {}); },
+                  onSelected: (enabled) => setDialog(() {
+                    selected = enabled ? v : null;
+                    if (enabled) customController.clear();
+                  }),
                 );
               }).toList()),
               const SizedBox(height: 12),
               TextField(
                 controller: customController,
+                onChanged: (_) {
+                  if (selected != null) setDialog(() => selected = null);
+                },
                 decoration: InputDecoration(labelText: AirwayText.tr('Or enter custom amount', 'या अपनी राशि दर्ज करें')),
                 style: const TextStyle(),
                 keyboardType: TextInputType.number,
