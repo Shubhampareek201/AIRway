@@ -56,7 +56,7 @@ class _SearchHintState extends State<_SearchHint> {
         example == null ? t('Search services', 'सेवाएँ खोजें') :
             t('Search “$example”', '“$example” खोजें'),
         key: ValueKey(example), maxLines: 1, overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 14, color: LocationLook.muted),
+        style: const TextStyle(fontSize: 13, color: _Ui.sub),
       ),
     )));
   }
@@ -90,9 +90,9 @@ class _HomeImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fallback = ColoredBox(
-      color: const Color(0xFFF4F5F5),
+      color: _Ui.soft,
       child: Center(
-        child: Icon(_serviceIcon(title), size: 28, color: const Color(0xFF555C59)),
+        child: Icon(_serviceIcon(title), size: 24, color: _Ui.sub),
       ),
     );
     final source = url?.trim();
@@ -123,7 +123,7 @@ class _CategoryTile extends StatelessWidget {
             slug: category.slug,
             title: category.title,
           );
-    const corners = BorderRadius.all(Radius.circular(14));
+    const corners = BorderRadius.all(Radius.circular(12));
     return Semantics(
       button: true,
       child: Material(
@@ -132,31 +132,34 @@ class _CategoryTile extends StatelessWidget {
           onTap: onTap,
           borderRadius: corners,
           child: Column(children: [
-            AspectRatio(
-              aspectRatio: 1.08,
-              child: Container(
-                clipBehavior: Clip.antiAlias,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFF4F5F5),
-                  borderRadius: corners,
-                ),
-                foregroundDecoration: BoxDecoration(
-                  border: Border.all(color: const Color(0x10000000)),
-                  borderRadius: corners,
-                ),
-                child: _HomeImage(
-                  url: source,
-                  title: '${category.slug} ${category.title}',
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 76),
+              child: AspectRatio(
+                aspectRatio: 1.1,
+                child: Container(
+                  clipBehavior: Clip.antiAlias,
+                  decoration: const BoxDecoration(
+                    color: _Ui.soft,
+                    borderRadius: corners,
+                  ),
+                  foregroundDecoration: BoxDecoration(
+                    border: Border.all(color: const Color(0x10000000)),
+                    borderRadius: corners,
+                  ),
+                  child: _HomeImage(
+                    url: source,
+                    title: '${category.slug} ${category.title}',
+                  ),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
               category.displayTitle,
               maxLines: 3, overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                color: _Ui.ink, fontSize: 12.5, height: 1.3, fontWeight: FontWeight.w600,
+                color: _Ui.ink, fontSize: 11.5, height: 1.25, fontWeight: FontWeight.w600,
               ),
             ),
           ]),
@@ -207,52 +210,52 @@ class _PopularService extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
     return SizedBox(
-      width: MediaQuery.sizeOf(context).width < 360 ? 158 : 182,
+      width: (MediaQuery.sizeOf(context).width * .415).clamp(140.0, 166.0).toDouble(),
       child: Material(
         color: Colors.white, clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          side: const BorderSide(color: _Ui.line), borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: _Ui.line), borderRadius: BorderRadius.circular(15),
         ),
         child: InkWell(
           onTap: onOpen,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             SizedBox(
-              height: 118,
+              height: 98,
               child: Stack(fit: StackFit.expand, children: [
                 _HomeImage(url: _serviceImage(service), title: service.categoryRootName),
                 Positioned(
-                  right: 4, top: 4,
+                  right: 0, top: 0,
                   child: IconButton(
                     tooltip: saved ? t('Remove favourite', 'पसंदीदा से हटाएँ') :
                         t('Save service', 'सेवा सेव करें'),
                     onPressed: saving ? null : onSave,
                     icon: CircleAvatar(
-                      radius: 17, backgroundColor: Colors.white,
+                      radius: 15, backgroundColor: Colors.white,
                       child: saving
                           ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                           : Icon(saved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                              size: 19, color: saved ? const Color(0xFFAB424E) : LocationLook.forest),
+                              size: 17, color: saved ? _Ui.green : _Ui.ink),
                     ),
                   ),
                 ),
               ]),
             ),
             Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(10),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: MediaQuery.textScalerOf(context).scale(15) * 2.52),
+                  constraints: BoxConstraints(minHeight: MediaQuery.textScalerOf(context).scale(13) * 2.52),
                   child: Text(service.displayTitle, maxLines: 2, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, height: 1.26)),
+                      style: const TextStyle(color: _Ui.ink, fontSize: 13, fontWeight: FontWeight.w600, height: 1.26)),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 6),
                 Row(children: [
                   Expanded(child: Text(_servicePrice(service),
-                      style: const TextStyle(color: _Ui.green, fontSize: 13, fontWeight: FontWeight.w800))),
+                      style: const TextStyle(color: _Ui.green, fontSize: 12, fontWeight: FontWeight.w700))),
                   const SizedBox(width: 5),
                   const CircleAvatar(
-                    backgroundColor: _Ui.pale, radius: 14,
-                    child: Icon(Icons.arrow_forward_rounded, color: LocationLook.forest, size: 17),
+                    backgroundColor: _Ui.pale, radius: 12,
+                    child: Icon(Icons.arrow_forward_rounded, color: _Ui.green, size: 15),
                   ),
                 ]),
               ]),
