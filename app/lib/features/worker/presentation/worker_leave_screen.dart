@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:intl/intl.dart';
 
@@ -139,59 +140,65 @@ class _WorkerLeaveScreenState extends State<WorkerLeaveScreen> {
   }
 
   String _date(DateTime? value) =>
-      value == null ? 'Select date and time' : DateFormat('dd MMM yyyy, hh:mm a').format(value);
+      value == null ? AirwayText.tr('Select date and time', 'तारीख और समय चुनें') : DateFormat('dd MMM yyyy, hh:mm a').format(value);
 
   Color _statusColor(String status) => switch (status) {
-    'approved' => Colors.green,
+    'approved' => WorkerLook.green,
     'rejected' => AirwayColors.error,
-    'cancelled' || 'expired' => Colors.grey,
-    _ => Colors.orange,
+    'cancelled' || 'expired' => WorkerLook.muted,
+    _ => WorkerLook.amber,
   };
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final t = AirwayText.tr;
+    return WorkerPage(
       appBar: AppBar(title: Text(AirwayText.tr('Leave management', 'छुट्टी प्रबंधन'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 children: [
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(16),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(AirwayText.tr('Request time off', 'छुट्टी का अनुरोध'), style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                          const SizedBox(height: 6),
-                          Text(AirwayText.tr('Requests are reviewed by AIRway Admin. Approved leave prevents new job assignments. Existing assigned jobs must be resolved before approval.', 'अनुरोध AIRway एडमिन द्वारा जाँचे जाते हैं। स्वीकृत छुट्टी के दौरान नए काम नहीं मिलेंगे। मंज़ूरी से पहले पहले से मिले काम पूरे करने होंगे।')),
-                          const SizedBox(height: 14),
+                          WorkerIntro(Icons.event_busy_outlined, t('Request time off', 'छुट्टी का अनुरोध'),
+                            t('Resolve assigned jobs before admin approval. You won’t receive new jobs during approved leave.',
+                              'एडमिन की मंज़ूरी से पहले मिले हुए काम पूरे करें। मंज़ूर छुट्टी में नए काम नहीं मिलेंगे।')),
                           OutlinedButton.icon(
                             onPressed: _saving ? null : () async {
                               final value = await _chooseDate(_startAt, start: true);
-                              if (value != null && mounted) setState(() => _startAt = value);
+                              if (value != null && mounted) setState(() {
+                                _startAt = value;
+                                if (_endAt != null && !_endAt!.isAfter(value)) _endAt = null;
+                              });
                             },
                             icon: const Icon(Icons.event_available_outlined),
-                            label: Text('Starts: ${_date(_startAt)}'),
+                            label: Text('${t('From', 'से')} · ${_date(_startAt)}'),
                           ),
+                          const SizedBox(height: 10),
                           OutlinedButton.icon(
                             onPressed: _saving ? null : () async {
                               final value = await _chooseDate(_endAt, start: false);
                               if (value != null && mounted) setState(() => _endAt = value);
                             },
                             icon: const Icon(Icons.event_busy_outlined),
-                            label: Text('Ends: ${_date(_endAt)}'),
+                            label: Text('${t('Until', 'तक')} · ${_date(_endAt)}'),
                           ),
+                          const SizedBox(height: 14),
                           TextField(
                             controller: _reasonController,
                             maxLines: 2,
                             maxLength: 500,
                             decoration: InputDecoration(
                               labelText: AirwayText.tr('Reason (optional)', 'कारण (वैकल्पिक)'),
-                              border: OutlineInputBorder(),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -208,17 +215,15 @@ class _WorkerLeaveScreenState extends State<WorkerLeaveScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Text(AirwayText.tr('Your requests', 'आपके अनुरोध'), style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  Text(t('Your requests', 'आपके अनुरोध'), style: WorkerLook.heading),
+                  const SizedBox(height: 10),
                   if (_error != null) Padding(
                     padding: const EdgeInsets.all(12),
                     child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
                   ),
-                  if (_leaves.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Text('No leave requests yet.'),
-                    ),
+                  if (_leaves.isEmpty && _error == null)
+                    WorkerInfo(Icons.history_outlined, t('No leave requests yet.', 'अभी कोई छुट्टी अनुरोध नहीं है।')),
                   ..._leaves.map((leave) {
                     final status = leave['status']?.toString() ?? 'pending';
                     final start = DateTime.tryParse(leave['start_at']?.toString() ?? '')?.toLocal();
@@ -232,15 +237,16 @@ class _WorkerLeaveScreenState extends State<WorkerLeaveScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(children: [
-                              Expanded(child: Text('${_date(start)} – ${_date(end)}', style: const TextStyle(fontWeight: FontWeight.w700))),
-                              Chip(
-                                label: Text(status.toUpperCase()),
-                                labelStyle: TextStyle(color: _statusColor(status), fontSize: 11, fontWeight: FontWeight.w700),
-                                backgroundColor: _statusColor(status).withValues(alpha: 0.10),
-                                side: BorderSide.none,
-                              ),
-                            ]),
+                            WorkerTag(switch (status) {
+                              'pending' => t('Pending', 'लंबित'),
+                              'approved' => t('Approved', 'स्वीकृत'),
+                              'rejected' => t('Rejected', 'अस्वीकृत'),
+                              'cancelled' => t('Cancelled', 'रद्द'),
+                              'expired' => t('Expired', 'समाप्त'),
+                              _ => status,
+                            }, color: _statusColor(status)),
+                            const SizedBox(height: 8),
+                            WorkerInfo(Icons.calendar_today_outlined, '${_date(start)} – ${_date(end)}'),
                             if ((leave['reason'] ?? '').toString().isNotEmpty) Text(AirwayText.tr('Reason: ${leave['reason']}', 'कारण: ${leave['reason']}')),
                             if ((leave['admin_note'] ?? '').toString().isNotEmpty) Text(AirwayText.tr('Admin note: ${leave['admin_note']}', 'एडमिन नोट: ${leave['admin_note']}')),
                             for (final item in history)

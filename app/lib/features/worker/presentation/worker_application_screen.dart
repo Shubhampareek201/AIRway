@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/worker/data/worker_app_api.dart';
@@ -23,7 +24,6 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   WorkerApplicationStep _currentStep = WorkerApplicationStep.photo;
 
   List<Service> _services = [];
-  final TextEditingController _serviceSearchController = TextEditingController();
   List<dynamic> _zones = [];
   final List<int> _selectedServiceIds = [];
   final Map<int, Set<String>> _selectedServiceCapabilities = {};
@@ -84,7 +84,6 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     _landmarkController.dispose();
     _upiController.dispose();
     _workerReferralCodeController.dispose();
-    _serviceSearchController.dispose();
     super.dispose();
   }
 
@@ -626,19 +625,21 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final failedToLoad = _error != null && _services.isEmpty && _zones.isEmpty;
+    return WorkerPage(
       appBar: AppBar(
         leading: IconButton(
           tooltip: AirwayText.tr('Go back', 'वापस जाएँ'),
           icon: const Icon(Icons.arrow_back),
-          onPressed: _goBack,
+          onPressed: _loading ? null : _goBack,
         ),
         title: Text(AirwayText.tr('Become a Worker', 'वर्कर बनें')),
-        backgroundColor: AirwayColors.primary,
       ),
+      bottomNavigationBar: _loading || failedToLoad
+          ? null : WorkerActionBar(child: _buildNavigationButtons()),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : _error != null
+          : failedToLoad
               ? _buildErrorState()
               : _buildStepContent(),
     );
@@ -662,53 +663,49 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
 
   Widget _buildStepContent() {
     return ListView(
-      padding: const EdgeInsets.all(16),
+      key: ValueKey(_currentStep),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
       children: [
         _buildStepIndicator(),
-        const SizedBox(height: 24),
+        if (_error != null)
+          Card(color: AirwayColors.errorSoft, child: ListTile(
+            leading: const Icon(Icons.error_outline, color: AirwayColors.error),
+            title: Text(_error!, style: WorkerLook.small),
+            trailing: IconButton(icon: const Icon(Icons.close_rounded),
+              tooltip: AirwayText.tr('Dismiss', 'बंद करें'), onPressed: () => setState(() => _error = null)),
+          )),
         _buildStepContentByStep(),
-        const SizedBox(height: 16),
-        _buildNavigationButtons(),
       ],
     );
   }
 
   Widget _buildStepIndicator() {
+    final t = AirwayText.tr;
+    final titles = [
+      t('Your details', 'आपकी जानकारी'), t('Services & skills', 'सेवाएँ और कौशल'),
+      t('Service areas', 'सेवा क्षेत्र'), t('Availability', 'उपलब्धता'),
+      t('Identity verification', 'पहचान की पुष्टि'), t('Review application', 'आवेदन की समीक्षा'),
+    ];
+    final index = _currentStep.index;
+    final count = WorkerApplicationStep.values.length;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(
-        children: List.generate(WorkerApplicationStep.values.length, (index) {
-          final isCompleted = index < _currentStep.index;
-          final isActive = index == _currentStep.index;
-          final color = isCompleted
-              ? Colors.green
-              : isActive
-                  ? AirwayColors.primary
-                  : AirwayColors.textSecondary.withAlpha(110);
-          return Expanded(
-            child: Padding(
-              padding: EdgeInsets.only(
-                right: index == WorkerApplicationStep.values.length - 1 ? 0 : 7,
-              ),
-              child: Container(
-                height: 34,
-                decoration: BoxDecoration(
-                  color: color.withAlpha(isActive || isCompleted ? 24 : 12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: color.withAlpha(90)),
-                ),
-                child: Icon(
-                  isCompleted
-                      ? Icons.check_rounded
-                      : Icons.arrow_forward_rounded,
-                  color: color,
-                  size: 19,
-                ),
-              ),
-            ),
-          );
-        }),
-      ),
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(children: [
+        Row(children: [
+          Expanded(child: Text(titles[index], style: WorkerLook.heading)),
+          const SizedBox(width: 8),
+          WorkerTag(t('Step ${index + 1} of $count', 'चरण ${index + 1} / $count')),
+        ]),
+        const SizedBox(height: 10),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(5),
+          child: LinearProgressIndicator(
+            minHeight: 5, value: (index + 1) / count,
+            color: WorkerLook.green, backgroundColor: WorkerLook.line,
+          ),
+        ),
+      ]),
     );
   }
 
@@ -738,11 +735,11 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       children: [
         Card(
           key: _photoKey,
-          elevation: 2,
+          elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
             side: BorderSide(
-              color: _fieldErrors.containsKey('photo') ? Colors.red : Colors.transparent,
+              color: _fieldErrors.containsKey('photo') ? AirwayColors.error : WorkerLook.line,
               width: 1.5,
             ),
           ),
@@ -757,20 +754,22 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
                       ? Icon(Icons.check_circle, size: 32, color: Colors.green[700])
                       : const Icon(Icons.person, size: 32, color: AirwayColors.primary),
             ),
-            title: Text(AirwayText.tr('Profile Photo *', 'प्रोफ़ाइल फ़ोटो *'), style: TextStyle(fontWeight: FontWeight.w800)),
+            title: Text(AirwayText.tr('Profile Photo *', 'प्रोफ़ाइल फ़ोटो *'), style: TextStyle(fontWeight: FontWeight.w700)),
             subtitle: Text(
               _fieldErrors['photo'] ??
-                  (isTakingNewPhoto ? 'Photo ready for verification' : 'Required for worker verification'),
+                  (isTakingNewPhoto || hasExistingPhoto
+                      ? AirwayText.tr('Photo added', 'फ़ोटो जुड़ गई')
+                      : AirwayText.tr('Tap to take a clear photo', 'साफ़ फ़ोटो लेने के लिए टैप करें')),
               style: TextStyle(
-                color: _fieldErrors.containsKey('photo') ? Colors.red : AirwayColors.textSecondary,
+                color: _fieldErrors.containsKey('photo') ? Colors.red : WorkerLook.muted,
               ),
             ),
-            trailing: TextButton(onPressed: _pickPhoto, child: Text(isTakingNewPhoto ? 'Retake' : hasExistingPhoto ? 'Replace' : 'Take Photo')),
+            trailing: const WorkerIcon(Icons.photo_camera_outlined),
             onTap: _pickPhoto,
           ),
         ),
-        const SizedBox(height: 20),
-        Text(AirwayText.tr('Personal & Professional Details', 'व्यक्तिगत और पेशेवर जानकारी'), style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AirwayColors.text)),
+        const SizedBox(height: 8),
+        Text(AirwayText.tr('Personal & Professional Details', 'व्यक्तिगत और पेशेवर जानकारी'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AirwayColors.text)),
         const SizedBox(height: 10),
         TextField(
           key: _nameKey,
@@ -858,6 +857,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       return Text(AirwayText.tr('No active launch services are available for worker registration. Please contact AIRway support.', 'वर्कर रजिस्ट्रेशन के लिए अभी कोई सक्रिय सेवा उपलब्ध नहीं है। AIRway सपोर्ट से संपर्क करें।'));
     }
     return WorkerServicePicker(
+      key: _servicesKey,
       services: _services,
       selectedIds: _selectedServiceIds.toSet(),
       capabilities: _selectedServiceCapabilities,
@@ -882,9 +882,9 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Where are you willing to work? *',
+            AirwayText.tr('Where can you travel for work? *', 'आप काम के लिए कहाँ जा सकते हैं? *'),
             key: _zonesKey,
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _fieldErrors.containsKey('zones') ? Colors.red : AirwayColors.text),
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: _fieldErrors.containsKey('zones') ? Colors.red : AirwayColors.text),
           ),
           if (_fieldErrors['zones'] != null)
             Padding(
@@ -893,8 +893,8 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
             ),
           const SizedBox(height: 8),
           Text(
-            AirwayText.tr('Your home address and working areas are different. Choose every active AIRway area you can travel to. GPS only suggests a nearby area; it never limits your selection.', 'आपका घर का पता और कार्य क्षेत्र अलग हैं। वे सभी सक्रिय AIRway क्षेत्र चुनें जहाँ आप काम के लिए जा सकते हैं। GPS केवल नज़दीकी क्षेत्र सुझाता है; यह आपकी पसंद सीमित नहीं करता।'),
-            style: const TextStyle(color: AirwayColors.textSecondary),
+            AirwayText.tr('Choose every area you serve. GPS suggests a nearby area and you can change it.', 'सभी सेवा क्षेत्र चुनें। GPS से सुझाए गए क्षेत्र को आप बदल सकते हैं।'),
+            style: WorkerLook.small,
           ),
           const SizedBox(height: 12),
           if (_zones.isEmpty)
@@ -928,7 +928,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
             ),
           if (_selectedZoneIds.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text('${_selectedZoneIds.length} working area(s) selected',
+            Text(AirwayText.tr('Areas selected · ${_selectedZoneIds.length}', 'चुने हुए क्षेत्र · ${_selectedZoneIds.length}'),
                 style: TextStyle(color: AirwayColors.primary, fontWeight: FontWeight.w700)),
           ],
         ],
@@ -947,60 +947,33 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     final parts = current[key]!.split(':');
     final initial = TimeOfDay(hour: int.parse(parts[0]), minute: int.parse(parts[1]));
     final picked = await showTimePicker(context: context, initialTime: initial);
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     final value = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
     setState(() => current[key] = value);
   }
 
   Widget _buildScheduleSection() {
-    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    final t = AirwayText.tr;
     return Column(
+      key: _scheduleKey,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Weekly Working Hours *',
-          key: _scheduleKey,
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _fieldErrors.containsKey('schedule') ? Colors.red : AirwayColors.text),
-        ),
+        WorkerIntro(Icons.calendar_month_outlined,
+          t('Working days · ${_weeklySchedule.length} of 7', 'काम के दिन · 7 में से ${_weeklySchedule.length}'),
+          t('Choose when you can accept jobs each week.', 'हर सप्ताह काम लेने का समय चुनें।')),
         if (_fieldErrors['schedule'] != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(_fieldErrors['schedule']!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-          ),
-        const SizedBox(height: 6),
-        Text(AirwayText.tr('Choose the days and exact hours when you can accept jobs.', 'वे दिन और सही समय चुनें जब आप काम स्वीकार कर सकते हैं।'), style: TextStyle(color: AirwayColors.textSecondary)),
-        const SizedBox(height: 8),
-        ...List.generate(7, (day) {
-          final selected = _weeklySchedule.containsKey(day);
-          return Card(
-            child: Column(
-              children: [
-                CheckboxListTile(
-                  value: selected,
-                  title: Text(days[day]),
-                  onChanged: (value) => setState(() {
-                    if (value == true) {
-                      _weeklySchedule[day] = {'start': '09:00', 'end': '18:00'};
-                    } else {
-                      _weeklySchedule.remove(day);
-                    }
-                  }),
-                ),
-                if (selected)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Row(
-                      children: [
-                        Expanded(child: OutlinedButton(onPressed: () => _pickScheduleTime(day, 'start'), child: Text(AirwayText.tr('From ${_timeText(_weeklySchedule[day]!['start']!)}', 'से: ${_timeText(_weeklySchedule[day]!['start']!)}')))),
-                        const SizedBox(width: 8),
-                        Expanded(child: OutlinedButton(onPressed: () => _pickScheduleTime(day, 'end'), child: Text(AirwayText.tr('To ${_timeText(_weeklySchedule[day]!['end']!)}', 'तक: ${_timeText(_weeklySchedule[day]!['end']!)}')))),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          );
-        }),
+          Text(_fieldErrors['schedule']!, style: const TextStyle(color: AirwayColors.error, fontSize: 12)),
+        WorkerWeek(
+          hours: _weeklySchedule, format: _timeText, onTime: _pickScheduleTime,
+          onToggle: (day, selected) => setState(() {
+            if (selected) {
+              _weeklySchedule[day] = {'start': '09:00', 'end': '18:00'};
+            } else {
+              _weeklySchedule.remove(day);
+            }
+            _fieldErrors.remove('schedule');
+          }),
+        ),
       ],
     );
   }
@@ -1013,9 +986,9 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'ID Document *',
+          AirwayText.tr('ID document *', 'पहचान पत्र *'),
           key: _idDocumentKey,
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _fieldErrors.containsKey('id_document') ? Colors.red : AirwayColors.text),
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: _fieldErrors.containsKey('id_document') ? Colors.red : AirwayColors.text),
         ),
         if (_fieldErrors['id_document'] != null)
           Padding(
@@ -1025,7 +998,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         const SizedBox(height: 8),
         Text(
           AirwayText.tr('Please upload a valid government ID for verification. Aadhaar or any government-issued photo ID is accepted.', 'वेरिफ़िकेशन के लिए वैध सरकारी पहचान पत्र अपलोड करें। आधार या सरकार द्वारा जारी कोई भी फ़ोटो ID स्वीकार है।'),
-          style: const TextStyle(color: AirwayColors.textSecondary),
+          style: const TextStyle(color: WorkerLook.muted),
         ),
         const SizedBox(height: 16),
         DropdownButtonFormField<String>(
@@ -1070,8 +1043,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         if (hasExistingIdDoc && !isReplacingDoc) ...[
           const SizedBox(height: 16),
           Card(
-            elevation: 2,
-            color: Colors.green.withAlpha(20),
+              elevation: 0, color: WorkerLook.soft,
             child: ListTile(
               leading: const Icon(Icons.check_circle, color: Colors.green),
               title: Text(AirwayText.tr('Document Submitted', 'दस्तावेज़ जमा हो गया'), style: TextStyle(color: Colors.green)),
@@ -1083,7 +1055,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         if (isReplacingDoc) ...[
           const SizedBox(height: 16),
           Card(
-            elevation: 2,
+              elevation: 0,
             child: ListTile(
               leading: const Icon(Icons.description, color: AirwayColors.primary),
               title: Text(
@@ -1098,7 +1070,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         const SizedBox(height: 24),
         Text(
           AirwayText.tr('Note: Your application will be reviewed by our team. You will receive a notification once approved.', 'नोट: हमारी टीम आपके आवेदन की समीक्षा करेगी। स्वीकृति मिलने पर आपको नोटिफ़िकेशन मिलेगा।'),
-          style: const TextStyle(color: AirwayColors.textSecondary, fontSize: 12),
+          style: const TextStyle(color: WorkerLook.muted, fontSize: 12),
         ),
       ],
     );
@@ -1133,51 +1105,51 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   Widget _buildReviewSection() {
     final hasPhoto = _profilePhoto != null || _hasExistingPhoto;
     final hasIdDoc = _idDocument != null || _idDocumentUploaded;
-
+    final t = AirwayText.tr;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Review Your Application',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AirwayColors.text),
-        ),
-        const SizedBox(height: 16),
-        _buildReviewItem('Profile Photo', hasPhoto),
-        const Divider(),
-        _buildReviewItem('Services', _selectedServiceIds.isNotEmpty, '${_selectedServiceIds.length} selected'),
-        const Divider(),
-        _buildReviewItem('Service Zones', _selectedZoneIds.isNotEmpty, '${_selectedZoneIds.length} selected'),
-        const Divider(),
-        _buildReviewItem('ID Document', hasIdDoc, hasIdDoc ? _selectedIdType.toUpperCase() : null),
-        const Divider(),
-        _buildReviewItem('Residential address', _addressController.text.trim().isNotEmpty),
-        const Divider(),
-        _buildReviewItem('Weekly working hours', _weeklySchedule.isNotEmpty, _weeklySchedule.length.toString() + ' day(s) selected'),
-        const Divider(),
-        _buildReviewItem('Qualification', _qualificationController.text.trim().isNotEmpty, _qualificationController.text.trim().isNotEmpty ? 'Added' : 'Optional'),
-        const Divider(),
-        const Divider(),
-        _buildReviewItem('Equipment / products', _equipmentController.text.trim().isNotEmpty, _equipmentController.text.trim().isNotEmpty ? 'Added' : 'Optional'),
-        const Divider(),
-        _buildReviewItem('Bio', _bioController.text.trim().isNotEmpty, _bioController.text.trim().isNotEmpty ? 'Added' : 'Optional'),
-        const SizedBox(height: 18),
-        Text(AirwayText.tr('Worker referral code (optional)', 'वर्कर रेफरल कोड (वैकल्पिक)'), style: const TextStyle(fontWeight: FontWeight.w800)),
+        Card(child: Column(children: [
+          _buildReviewItem(t('Profile photo', 'प्रोफ़ाइल फ़ोटो'), hasPhoto, _nameController.text.trim()),
+          _buildReviewItem(t('Residential address', 'निवास का पता'),
+              _addressController.text.trim().isNotEmpty, _addressController.text.trim()),
+          _buildReviewItem(t('Services', 'सेवाएँ'), _selectedServiceIds.isNotEmpty,
+              _services.where((s) => _selectedServiceIds.contains(s.id)).map((s) => s.title).join(', ')),
+          _buildReviewItem(t('Service areas', 'सेवा क्षेत्र'), _selectedZoneIds.isNotEmpty,
+              _zones.where((z) => _selectedZoneIds.contains(int.tryParse(z['id'].toString())))
+                  .map((z) => z['name']).join(', ')),
+          _buildReviewItem(t('Weekly hours', 'साप्ताहिक समय'), _weeklySchedule.isNotEmpty,
+              (_weeklySchedule.keys.toList()..sort()).map((day) {
+                final slot = _weeklySchedule[day]!;
+                return '${WorkerWeek.weekday(day)} · ${_timeText(slot['start']!)} – ${_timeText(slot['end']!)}';
+              }).join('\n')),
+          _buildReviewItem(t('ID document', 'पहचान पत्र'), hasIdDoc, hasIdDoc ? _selectedIdType.toUpperCase() : null),
+          for (final field in {
+            t('Qualification', 'योग्यता'): _qualificationController,
+            t('Equipment', 'उपकरण'): _equipmentController,
+            t('About your work', 'आपका काम'): _bioController,
+          }.entries)
+            _buildReviewItem(field.key, field.value.text.trim().isNotEmpty,
+                field.value.text.trim().isEmpty ? t('Optional', 'वैकल्पिक') : field.value.text.trim()),
+        ])),
+        const SizedBox(height: 12),
+        Text(AirwayText.tr('Worker referral code (optional)', 'वर्कर रेफरल कोड (वैकल्पिक)'), style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         TextField(
           controller: _workerReferralCodeController,
           textCapitalization: TextCapitalization.characters,
           decoration: InputDecoration(
-            hintText: 'Enter an approved AIRway worker code',
+            hintText: t('Enter worker code', 'वर्कर कोड दर्ज करें'),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            helperText: 'Referral is attached only after the application is submitted successfully.',
+            helperText: t('Applied after successful submission.', 'आवेदन जमा होने पर कोड लागू होगा।'),
           ),
         ),
         const SizedBox(height: 24),
         Card(
-          color: Colors.amber,
+          color: WorkerLook.soft,
           child: ListTile(
             leading: const Icon(Icons.info_outline),
-            title: Text(AirwayText.tr('Important: Your application is subject to admin verification.', 'महत्वपूर्ण: आपका आवेदन एडमिन वेरिफ़िकेशन के अधीन है।')),
+            title: Text(t('AIRway will review your application.', 'AIRway आपके आवेदन की समीक्षा करेगा।')),
             subtitle: Text(AirwayText.tr('You will be notified via in-app notification once approved.', 'स्वीकृति मिलने पर ऐप में नोटिफ़िकेशन भेजा जाएगा।')),
           ),
         ),
@@ -1189,11 +1161,10 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     return ListTile(
       leading: Icon(
         hasItem ? Icons.check_circle : Icons.radio_button_unchecked,
-        color: hasItem ? Colors.green : AirwayColors.textSecondary,
+        color: hasItem ? WorkerLook.green : WorkerLook.muted,
       ),
       title: Text(label),
       subtitle: detail != null ? Text(detail) : null,
-      trailing: hasItem ? const Icon(Icons.check, color: Colors.green) : null,
     );
   }
 
@@ -1201,48 +1172,17 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     final isFirstStep = _currentStep == WorkerApplicationStep.photo;
     final isLastStep = _currentStep == WorkerApplicationStep.review;
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        if (!isFirstStep && !isLastStep)
-          TextButton(onPressed: _goBack, child: Text(AirwayText.tr('Back', 'वापस')))
-        else
-          const SizedBox(width: 80),
-        if (!isFirstStep && !isLastStep) ...[
-          Expanded(
-            child: ElevatedButton(
-              onPressed: _nextStep,
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: Text(AirwayText.tr('Next', 'आगे'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            ),
-          ),
-        ] else if (isLastStep) ...[
-          Expanded(
-            child: ElevatedButton(
-              onPressed: _submitApplication,
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: Text(AirwayText.tr('Submit Application', 'आवेदन जमा करें'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            ),
-          ),
-        ] else ...[
-          Expanded(
-            child: ElevatedButton(
-              onPressed: _nextStep,
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: Text(AirwayText.tr('Next', 'आगे'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            ),
-          ),
-        ],
+    final t = AirwayText.tr;
+    return Row(children: [
+      if (!isFirstStep) ...[
+        OutlinedButton(onPressed: _goBack, child: Text(t('Back', 'वापस'))),
+        const SizedBox(width: 10),
       ],
-    );
+      Expanded(child: FilledButton.icon(
+        onPressed: isLastStep ? _submitApplication : _nextStep,
+        icon: Icon(isLastStep ? Icons.check_rounded : Icons.arrow_forward_rounded, size: 19),
+        label: Text(isLastStep ? t('Submit application', 'आवेदन भेजें') : t('Next', 'आगे')),
+      )),
+    ]);
   }
 }

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -31,6 +33,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   String? _error;
   bool _isActionInProgress = false;
   bool _hasRatedCustomer = false;
+  bool _adminReviewPending = false;
   Timer? _locationTimer;
   StreamSubscription<Position>? _locationSubscription;
   Timer? _contactRefreshTimer;
@@ -251,6 +254,9 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _locationTimer?.cancel();
         _locationTimer = null;
         _sharingAssignmentId = null;
+        _contactRefreshTimer?.cancel();
+        unawaited(_stopLocationStream());
+        _jobDetail = null;
         if (mounted) {
           setState(() {
             _loading = false;
@@ -268,6 +274,9 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _locationTimer?.cancel();
         _locationTimer = null;
         _sharingAssignmentId = null;
+        _contactRefreshTimer?.cancel();
+        unawaited(_stopLocationStream());
+        _jobDetail = null;
         if (mounted) {
           setState(() {
             _error = AirwayText.tr('This job is no longer assigned to your account.', 'यह जॉब अब आपके खाते को असाइन नहीं है।');
@@ -295,6 +304,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _scheduleContactUnlock(parsedDetail);
         setState(() {
           _hasRatedCustomer = hasRatedCustomer;
+          _adminReviewPending = selectedJob['start_otp_exception_status'] == 'pending';
           _locationSharingEnabled = parsedDetail.assignment.locationSharingEnabled;
           _loading = false;
         });
@@ -398,16 +408,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     } finally {
       if (mounted) setState(() => _isActionInProgress = false);
     }
-  }
-
-  Future<void> _startJob() async {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Enter the customer OTP on the Worker Home service card to start this job.'),
-      ),
-    );
-    Navigator.of(context).pop();
   }
 
   Future<void> _proposeExtraWork() async {
@@ -650,17 +650,17 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0xFFE8E2F5)),
+        side: const BorderSide(color: Color(0xFFEAE6DE)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            const Icon(Icons.history_rounded, color: Color(0xFF6C4AE3)),
+            const Icon(Icons.history_rounded, color: Color(0xFF315C46)),
             const SizedBox(width: 9),
             Expanded(child: Text(
               AirwayText.tr('Support case history', 'सपोर्ट केस का इतिहास'),
-              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
             )),
           ]),
           const SizedBox(height: 8),
@@ -672,20 +672,20 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               )),
               Text(
                 (item['status']?.toString() ?? 'open').replaceAll('_', ' ').toUpperCase(),
-                style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF6C4AE3), fontSize: 10),
+                style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF315C46), fontSize: 10),
               ),
             ]),
             if ((item['resolution_note']?.toString() ?? '').isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(item['resolution_note'].toString(),
-                  style: const TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                  style: const TextStyle(color: WorkerLook.muted, fontSize: 12)),
             ],
             for (final event in (item['status_history'] as List? ?? const []).whereType<Map>())
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
                   '${(event['to_status']?.toString() ?? '').replaceAll('_', ' ').toUpperCase()}${(event['note']?.toString() ?? '').isNotEmpty ? ' — ${event['note']}' : ''}',
-                  style: const TextStyle(color: AirwayColors.textSecondary, fontSize: 11),
+                  style: const TextStyle(color: WorkerLook.muted, fontSize: 11),
                 ),
               ),
             finalEvidenceCount(item),
@@ -703,7 +703,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       padding: const EdgeInsets.only(top: 4),
       child: Text(
         AirwayText.tr('${files.length} evidence photo(s) attached', '${files.length} सबूत की फ़ोटो संलग्न'),
-        style: const TextStyle(color: AirwayColors.textSecondary, fontSize: 11),
+        style: const TextStyle(color: WorkerLook.muted, fontSize: 11),
       ),
     );
   }
@@ -731,11 +731,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             const SizedBox(width: 8),
             Expanded(child: Text(
               AirwayText.tr('Service recovery instructions', 'सेवा सुधार के निर्देश'),
-              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
             )),
             Text(
               (recovery['category']?.toString() ?? 'other').replaceAll('_', ' '),
-              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
+              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
             ),
           ]),
           const SizedBox(height: 9),
@@ -747,7 +747,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             const SizedBox(height: 8),
             Text(
               'AIRway decision: ${recovery['resolution_note']}',
-              style: const TextStyle(fontSize: 12, color: AirwayColors.textSecondary),
+              style: const TextStyle(fontSize: 12, color: WorkerLook.muted),
             ),
           ],
           for (final event in (recovery['status_history'] as List? ?? const []).whereType<Map>())
@@ -755,14 +755,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 '${(event['to_status']?.toString() ?? '').replaceAll('_', ' ').toUpperCase()}${(event['note']?.toString() ?? '').isNotEmpty ? ' — ${event['note']}' : ''}',
-                style: const TextStyle(fontSize: 11, color: AirwayColors.textSecondary),
+                style: const TextStyle(fontSize: 11, color: WorkerLook.muted),
               ),
             ),
           if (evidence.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(
               AirwayText.tr('Customer evidence', 'ग्राहक के सबूत'),
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
             const SizedBox(height: 8),
             SizedBox(
@@ -829,24 +829,24 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0xFFE8E2F5)),
+        side: const BorderSide(color: Color(0xFFEAE6DE)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            const Icon(Icons.support_agent_rounded, color: Color(0xFF6C4AE3)),
+            const Icon(Icons.support_agent_rounded, color: Color(0xFF315C46)),
             const SizedBox(width: 9),
             Expanded(child: Text(
               AirwayText.tr('AIRway support', 'AIRway सहायता'),
-              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
             )),
           ]),
           const SizedBox(height: 7),
           Text(AirwayText.tr(
             'If there is a safety, conduct, payment or service concern, report it to AIRway support for review.',
             'सुरक्षा, व्यवहार, भुगतान या सेवा से जुड़ी समस्या होने पर AIRway सपोर्ट को रिपोर्ट करें।',
-          ), style: const TextStyle(color: AirwayColors.textSecondary, fontSize: 13)),
+          ), style: const TextStyle(color: WorkerLook.muted, fontSize: 13)),
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
@@ -869,7 +869,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0xFFE8E2F5)),
+        side: const BorderSide(color: Color(0xFFEAE6DE)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -882,19 +882,19 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 color: const Color(0xFFF1EDFF),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: const Icon(Icons.add_task_rounded, color: Color(0xFF6C4AE3), size: 19),
+              child: const Icon(Icons.add_task_rounded, color: Color(0xFF315C46), size: 19),
             ),
             const SizedBox(width: 9),
             const Expanded(child: Text(
               'Additional work',
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
             )),
           ]),
           if (canPropose) ...[
             const SizedBox(height: 7),
             const Text(
               'If the customer needs work beyond the booked service, send a priced request. Do not start or charge for it until the customer approves.',
-              style: TextStyle(color: AirwayColors.textSecondary, fontSize: 13),
+              style: TextStyle(color: WorkerLook.muted, fontSize: 13),
             ),
           ],
           if (job.extraWorkRequests.isNotEmpty) ...[
@@ -915,7 +915,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 'approved' => AirwayColors.success,
                 'rejected' || 'cancelled' => AirwayColors.error,
                 'expired' => AirwayColors.warning,
-                _ => const Color(0xFF6C4AE3),
+                _ => const Color(0xFF315C46),
               };
               final labelBackground = switch (status) {
                 'approved' => AirwayColors.successSoft,
@@ -940,9 +940,9 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFBFAFF),
+                    color: const Color(0xFFF3F7F3),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE8E2F5)),
+                    border: Border.all(color: const Color(0xFFEAE6DE)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -961,7 +961,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                                 child: Text(
                                   label,
                                   style: TextStyle(
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w700,
                                     color: labelColor,
                                     fontSize: 11,
                                   ),
@@ -969,7 +969,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                               ),
                             ),
                           ),
-                          Text('₹${request['total_amount'] ?? '0.00'}', style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF6C4AE3))),
+                          Text('₹${request['total_amount'] ?? '0.00'}', style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF315C46))),
                         ],
                       ),
                       if ((request['reason']?.toString() ?? '').isNotEmpty)
@@ -980,20 +980,20 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                       if (items.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
-                          child: Text(items, style: TextStyle(fontSize: 12, color: AirwayColors.textSecondary)),
+                          child: Text(items, style: TextStyle(fontSize: 12, color: WorkerLook.muted)),
                         ),
                       if ((request['additional_duration_minutes'] as num? ?? 0) > 0)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
                           child: Text(
                             'Additional time: ${request['additional_duration_minutes']} minutes',
-                            style: const TextStyle(fontSize: 12, color: AirwayColors.textSecondary),
+                            style: const TextStyle(fontSize: 12, color: WorkerLook.muted),
                           ),
                         ),
                       if (paymentLabel.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
-                          child: Text(paymentLabel, style: TextStyle(fontSize: 12, color: AirwayColors.textSecondary)),
+                          child: Text(paymentLabel, style: TextStyle(fontSize: 12, color: WorkerLook.muted)),
                         ),
                       if ((request['customer_response_note']?.toString() ?? '').isNotEmpty)
                         Padding(
@@ -1164,58 +1164,65 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return Scaffold(
+      return WorkerPage(
         appBar: AppBar(title: Text(AirwayText.tr('Assigned Job', 'असाइन की गई जॉब'))),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
     if (_error != null) {
-      return Scaffold(
+      return WorkerPage(
         appBar: AppBar(title: Text(AirwayText.tr('Assigned Job', 'असाइन की गई जॉब'))),
         body: _errorWidget(_error!),
       );
     }
 
     if (_jobDetail == null) {
-      return Scaffold(
+      return WorkerPage(
         appBar: AppBar(title: Text(AirwayText.tr('Assigned Job', 'असाइन की गई जॉब'))),
         body: Center(child: Text(AirwayText.tr('No assigned job', 'कोई जॉब असाइन नहीं है'))),
       );
     }
 
     final job = _jobDetail!;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(AirwayText.tr('Assigned Job', 'असाइन की गई जॉब')),
-      ),
+    final waiting = job.status == BookingStatus.assigned || job.status == BookingStatus.confirmed;
+    final showOtp = waiting && job.assignment.arrivedAt != null;
+    final pinned = (waiting && !showOtp) || job.status == BookingStatus.inProgress;
+    final t = AirwayText.tr;
+    return WorkerPage(
+      appBar: AppBar(title: Text('${t('Job', 'काम')} #${job.bookingId}')),
+      bottomNavigationBar: pinned ? WorkerActionBar(child: _buildActions(job)) : null,
       body: RefreshIndicator(
         onRefresh: _loadAssignedJob,
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
           children: [
-            _buildServiceInfo(job),
-            const SizedBox(height: 16),
+            _jobProgress(job),
+            if (showOtp)
+              Card(child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 16, 14, 6),
+                child: WorkerStartOtp(
+                  key: ValueKey(job.assignmentId),
+                  assignmentId: job.assignmentId,
+                  adminReviewPending: _adminReviewPending,
+                  onChanged: () async {
+                    if (mounted) await _loadAssignedJob();
+                  },
+                ),
+              )),
             _buildScheduleInfo(job),
-            const SizedBox(height: 16),
             _buildCustomerInfo(job),
-            const SizedBox(height: 16),
+            _buildServiceInfo(job),
             _buildAssignmentInfo(job),
-            const SizedBox(height: 16),
             _buildPaymentInfo(job),
-            const SizedBox(height: 16),
             _buildQuoteCard(job),
-            const SizedBox(height: 16),
             _buildExtraWorkCard(job),
-            const SizedBox(height: 16),
             _buildEvidenceCard(job),
-            const SizedBox(height: 16),
             _buildDisputeCard(job),
-            const SizedBox(height: 16),
             _buildReworkCaseCard(job),
-            const SizedBox(height: 16),
             _buildDisputeHistoryCard(),
-            const SizedBox(height: 16),
             if (_canShareLocation(job))
               Container(
                 padding: const EdgeInsets.all(12),
@@ -1248,7 +1255,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                         'Customer visibility starts 30 minutes before the appointment. You can turn sharing off at any time.',
                         'ग्राहक को लोकेशन अपॉइंटमेंट से 30 मिनट पहले दिखेगी। आप कभी भी शेयरिंग बंद कर सकते हैं।',
                       ),
-                      style: TextStyle(color: AirwayColors.textSecondary, fontSize: 11),
+                      style: TextStyle(color: WorkerLook.muted, fontSize: 11),
                     ),
                     Align(
                       alignment: Alignment.centerRight,
@@ -1273,45 +1280,81 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ],
                 ),
               ),
-            const SizedBox(height: 16),
-            _buildActions(job),
+            if (!pinned && !showOtp) _buildActions(job),
           ],
         ),
       ),
     );
   }
 
+  Widget _jobProgress(WorkerAssignmentDetail job) {
+    final t = AirwayText.tr;
+    final stage = switch (job.status) {
+      BookingStatus.completed => 3,
+      BookingStatus.inProgress => 2,
+      BookingStatus.assigned || BookingStatus.confirmed => job.assignment.arrivedAt == null ? 0 : 1,
+      _ => -1,
+    };
+    final labels = [
+      t('Assigned', 'सौंपा गया'), t('Arrived', 'पहुंचे'),
+      t('In progress', 'काम जारी'), t('Completed', 'पूरा हुआ'),
+    ];
+    return Card(child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        WorkerServiceHeading(
+          title: job.serviceTitle,
+          variant: job.variantTitle,
+          reference: job.serviceUnitLabel?.isNotEmpty == true
+              ? '${job.quantity} ${job.serviceUnitLabel}'
+              : '${t('Quantity', 'मात्रा')} · ${job.quantity}',
+          badge: stage < 0
+              ? WorkerTag(BookingStatus.display(job.status), color: WorkerLook.muted)
+              : null,
+        ),
+        if (stage >= 0) ...[
+          const SizedBox(height: 14),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (var i = 0; i < labels.length; i++)
+              Expanded(child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Column(children: [
+                  Container(
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: i <= stage ? WorkerLook.green : WorkerLook.line,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Semantics(selected: i == stage, child: Text(labels[i], textAlign: TextAlign.center,
+                      style: WorkerLook.small.copyWith(fontSize: 11,
+                          color: i <= stage ? WorkerLook.green : WorkerLook.muted,
+                          fontWeight: i == stage ? FontWeight.w700 : FontWeight.w400))),
+                ]),
+              )),
+          ]),
+        ],
+      ]),
+    ));
+  }
+
   Widget _buildServiceInfo(WorkerAssignmentDetail job) {
+    if (job.customerAnswers.isEmpty && job.formResponses.isEmpty &&
+        job.addons.isEmpty && job.requiredMaterials.isEmpty &&
+        job.notes?.isNotEmpty != true && job.issuePhotoUrl?.isNotEmpty != true) {
+      return const SizedBox.shrink();
+    }
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(Icons.book, color: AirwayColors.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(job.serviceTitle, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                ),
-              ],
-            ),
-            if (job.variantTitle?.isNotEmpty == true || job.quantity > 1) ...[
-              const SizedBox(height: 8),
-              Text(
-                [
-                  if (job.variantTitle?.isNotEmpty == true) job.variantTitle!,
-                  job.serviceUnitLabel?.isNotEmpty == true
-                      ? '${job.quantity} ${job.serviceUnitLabel}'
-                      : 'Qty ${job.quantity}',
-                ].join(' • '),
-                style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12),
-              ),
-            ],
+            Text(AirwayText.tr('Work details', 'काम की जानकारी'), style: WorkerLook.title),
             if (job.customerAnswers.isNotEmpty) ...[
               const Divider(height: 22),
-              Text(AirwayText.tr('Customer selections', 'ग्राहक के चयन'), style: TextStyle(fontWeight: FontWeight.w800)),
+              Text(AirwayText.tr('Customer selections', 'ग्राहक के चयन'), style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               for (final entry in job.customerAnswers.entries)
                 if (!entry.key.endsWith('_id') &&
@@ -1321,13 +1364,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Text(
                     workerCustomerAnswerLabel(entry.key, entry.value),
-                    style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12),
+                    style: TextStyle(color: WorkerLook.muted, fontSize: 12),
                   ),
                 ),
             ],
             if (job.formResponses.isNotEmpty) ...[
               const Divider(height: 22),
-              Text(AirwayText.tr('Service details', 'सेवा का विवरण'), style: TextStyle(fontWeight: FontWeight.w800)),
+              Text(AirwayText.tr('Service details', 'सेवा का विवरण'), style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               for (final answer in job.formResponses)
                 Padding(
@@ -1337,7 +1380,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                     children: [
                       Text(
                         '${answer['label'] ?? answer['key']}: ${answer['value']}',
-                        style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12),
+                        style: TextStyle(color: WorkerLook.muted, fontSize: 12),
                       ),
                       if (answer['photo_url']?.toString().isNotEmpty == true)
                         Padding(
@@ -1369,33 +1412,33 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             ],
             if (job.addons.isNotEmpty) ...[
               const Divider(height: 22),
-              Text(AirwayText.tr('Add-ons', 'अतिरिक्त सेवाएँ'), style: TextStyle(fontWeight: FontWeight.w800)),
+              Text(AirwayText.tr('Add-ons', 'अतिरिक्त सेवाएँ'), style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               for (final addon in job.addons)
                 Text(
                   '${addon['title']} × ${addon['quantity']}',
-                  style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12),
+                  style: TextStyle(color: WorkerLook.muted, fontSize: 12),
                 ),
             ],
             if (job.requiredMaterials.isNotEmpty) ...[
               const Divider(height: 22),
-              Text(AirwayText.tr('Materials & tools to bring', 'साथ लाने वाली सामग्री और उपकरण'), style: const TextStyle(fontWeight: FontWeight.w800)),
+              Text(AirwayText.tr('Materials & tools to bring', 'साथ लाने वाली सामग्री और उपकरण'), style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               for (final item in job.requiredMaterials)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 4),
-                  child: Text('• $item', style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                  child: Text('• $item', style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
                 ),
             ],
             if (job.notes?.isNotEmpty == true) ...[
               const Divider(height: 22),
-              Text(AirwayText.tr('Customer note', 'ग्राहक का नोट'), style: TextStyle(fontWeight: FontWeight.w800)),
+              Text(AirwayText.tr('Customer note', 'ग्राहक का नोट'), style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
-              Text(job.notes!, style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+              Text(job.notes!, style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
             ],
             if (job.issuePhotoUrl?.isNotEmpty == true) ...[
               const Divider(height: 22),
-              Text(AirwayText.tr('Customer issue photo', 'ग्राहक द्वारा साझा की गई समस्या की फ़ोटो'), style: TextStyle(fontWeight: FontWeight.w800)),
+              Text(AirwayText.tr('Customer issue photo', 'ग्राहक द्वारा साझा की गई समस्या की फ़ोटो'), style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               FutureBuilder<Map<String, String>>(
                 future: WorkerApi.getAuthHeaders(),
@@ -1429,13 +1472,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   Widget _buildScheduleInfo(WorkerAssignmentDetail job) {
     return Card(
       child: ListTile(
-        leading: const Icon(Icons.event_available_rounded),
-        title: Text(AirwayText.tr('Service appointment', 'सेवा का अपॉइंटमेंट')),
+        leading: const WorkerIcon(Icons.event_available_rounded),
+        title: Text(_formatDateTime(job.scheduledAt)),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(AirwayText.tr('Service time: ${_formatDateTime(job.scheduledAt)}', 'सेवा का समय: ${_formatDateTime(job.scheduledAt)}')),
+            Text(AirwayText.tr('Service appointment', 'सेवा का अपॉइंटमेंट')),
             if (job.recurringVisit != null) ...[
               const SizedBox(height: 4),
               Text(
@@ -1451,7 +1494,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             ],
           ],
         ),
-        trailing: Icon(job.dropScheduledAt != null ? Icons.inventory_2 : Icons.schedule),
       ),
     );
   }
@@ -1484,21 +1526,18 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const Icon(Icons.person_outline_rounded, color: AirwayColors.primary),
-            const SizedBox(width: 10),
-            Expanded(child: Text(job.customerName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
-          ]),
+          WorkerInfo(Icons.person_outline_rounded, job.customerName),
           const SizedBox(height: 10),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: const Color(0xFFEAF7EF), borderRadius: BorderRadius.circular(12)),
+            decoration: BoxDecoration(color: WorkerLook.soft, borderRadius: BorderRadius.circular(12)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(AirwayText.tr('YOUR FIXED EARNING', 'आपकी तय कमाई'), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Color(0xFF267747))),
-              const SizedBox(height: 3),
-              Text(job.workerPayout == null ? AirwayText.tr('Not available', 'उपलब्ध नहीं') : '₹${job.workerPayout!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: Color(0xFF176B3A))),
-              Text(AirwayText.tr('This amount is locked for this job and is settled after service completion.', 'यह राशि इस जॉब के लिए तय है और सेवा पूरी होने के बाद सेटल होगी।'), style: const TextStyle(fontSize: 11, color: Color(0xFF5D6F62))),
+              WorkerAmounts(AirwayText.tr('Fixed payout', 'तय कमाई'), job.workerPayout == null
+                  ? AirwayText.tr('Unavailable', 'उपलब्ध नहीं') : '₹${job.workerPayout!.toStringAsFixed(2)}'),
+              const SizedBox(height: 4),
+              Text(AirwayText.tr('Settled after service completion.', 'काम पूरा होने के बाद सेटल होगी।'),
+                style: WorkerLook.small),
             ]),
           ),
           const SizedBox(height: 10),
@@ -1507,7 +1546,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               Expanded(child: OutlinedButton.icon(
                 onPressed: () => _openCustomerContact(job, message: false),
                 icon: const Icon(Icons.call_rounded),
-                label: Text(AirwayText.tr('Call customer', 'ग्राहक को कॉल करें')),
+              label: Text(AirwayText.tr('Call', 'कॉल करें')),
               )),
               const SizedBox(width: 8),
               Expanded(child: FilledButton.icon(
@@ -1519,17 +1558,17 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           ] else if (job.customerContactAvailableAt != null) ...[
             Text(
               AirwayText.tr('Call and message unlock one hour before the appointment: ${_formatDateTime(job.customerContactAvailableAt!)}', 'कॉल और मैसेज अपॉइंटमेंट से एक घंटे पहले उपलब्ध होंगे: ${_formatDateTime(job.customerContactAvailableAt!)}'),
-              style: const TextStyle(fontSize: 12, color: AirwayColors.textSecondary),
+              style: const TextStyle(fontSize: 12, color: WorkerLook.muted),
             ),
           ] else if (job.assignment.acceptedAt == null) ...[
             Text(
               AirwayText.tr('Accept this job to view the exact customer address. Call and SMS unlock one hour before the appointment.', 'ग्राहक का पूरा पता देखने के लिए जॉब स्वीकार करें। कॉल और SMS अपॉइंटमेंट से एक घंटे पहले उपलब्ध होंगे।'),
-              style: const TextStyle(fontSize: 12, color: AirwayColors.textSecondary),
+              style: const TextStyle(fontSize: 12, color: WorkerLook.muted),
             ),
           ],
           if (job.address?.isNotEmpty == true) ...[
             const SizedBox(height: 8),
-            Text(job.address!, style: const TextStyle(fontSize: 12, height: 1.4)),
+            WorkerInfo(Icons.location_on_outlined, job.address!),
             Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
@@ -1545,34 +1584,24 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Widget _buildAssignmentInfo(WorkerAssignmentDetail job) {
-    final assignment = job.assignment;
-
-    return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.people),
-            title: Text(AirwayText.tr('Assignment', 'असाइनमेंट')),
-            subtitle: Text(
-              'Assigned: ${_formatDateTimeIfNotNull(assignment.assignedAt)}',
-            ),
-            trailing: Chip(
-              label: Text(assignment.statusDisplay),
-              backgroundColor: _getStatusColor(assignment.statusDisplay),
-            ),
-          ),
-          if (job.address != null && job.address!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                'Address: ${job.address}',
-                style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12),
-              ),
-            ),
-        ],
-      ),
-    );
+    final a = job.assignment;
+    final t = AirwayText.tr;
+    return Card(child: ExpansionTile(
+      leading: const WorkerIcon(Icons.history_rounded),
+      title: Text(t('Job timeline', 'काम का समयक्रम')),
+      childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      children: [
+        WorkerInfo(Icons.assignment_outlined, '${t('Assigned', 'सौंपा गया')} · ${_formatDateTimeIfNotNull(a.assignedAt)}'),
+        if (a.acceptedAt != null)
+          WorkerInfo(Icons.done_rounded, '${t('Accepted', 'स्वीकृत')} · ${_formatDateTime(a.acceptedAt!)}'),
+        if (a.arrivedAt != null)
+          WorkerInfo(Icons.place_outlined, '${t('Arrived', 'पहुंचे')} · ${_formatDateTime(a.arrivedAt!)}'),
+        if (a.startedAt != null)
+          WorkerInfo(Icons.play_circle_outline, '${t('Started', 'शुरू')} · ${_formatDateTime(a.startedAt!)}'),
+        if (a.completedAt != null)
+          WorkerInfo(Icons.task_alt_rounded, '${t('Completed', 'पूरा हुआ')} · ${_formatDateTime(a.completedAt!)}'),
+      ],
+    ));
   }
 
   Widget _buildPaymentInfo(WorkerAssignmentDetail job) {
@@ -1580,7 +1609,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final isCompleted = status == BookingStatus.completed;
     final paymentLabel = job.paymentLabel ??
         (isCompleted ? 'Service completion verified.' : 'Payment status unavailable.');
-    final statusLabel = isCompleted ? 'Completion verified' : 'Advance / payment';
+    final statusLabel = isCompleted ? AirwayText.tr('Completion verified', 'काम की पुष्टि हुई')
+        : AirwayText.tr('Advance / payment', 'अग्रिम / भुगतान');
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -1589,13 +1619,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           children: [
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.payment),
+              leading: const WorkerIcon(Icons.payments_outlined),
               title: Text(AirwayText.tr('Payment', 'भुगतान')),
-              subtitle: Text(paymentLabel),
-              trailing: Chip(
-                label: Text(statusLabel),
-                backgroundColor: isCompleted ? Colors.green.shade100 : Colors.orange.shade100,
-              ),
+              subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(paymentLabel),
+                const SizedBox(height: 6),
+                WorkerTag(statusLabel, color: isCompleted ? WorkerLook.green : WorkerLook.muted),
+              ]),
             ),
             if (isCompleted) ...[
               const SizedBox(height: 8),
@@ -1609,7 +1639,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   'Use only after receiving the balance in cash. Online-paid or multi-worker appointments cannot be settled here.',
                   'केवल बाकी राशि नकद मिलने के बाद उपयोग करें। ऑनलाइन भुगतान या कई वर्कर वाले अपॉइंटमेंट यहाँ से सेटल नहीं होंगे।',
                 ),
-                style: const TextStyle(fontSize: 11, color: AirwayColors.textSecondary),
+                style: const TextStyle(fontSize: 11, color: WorkerLook.muted),
               ),
             ],
           ],
@@ -1632,32 +1662,32 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(AirwayText.tr('Inspection estimate', 'निरीक्षण का अनुमान'), style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+            Text(AirwayText.tr('Inspection estimate', 'निरीक्षण का अनुमान'), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
             if (quote != null) ...[
               const SizedBox(height: 8),
               Text('Quote v${quote['version']} • ${quoteStatus.replaceAll('_', ' ')}',
-                  style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                  style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
               const SizedBox(height: 8),
               for (final item in lineItems)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 5),
                   child: Row(children: [
                     Expanded(child: Text('${item['description']} (${item['type']})',
-                        style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12))),
+                        style: TextStyle(color: WorkerLook.muted, fontSize: 12))),
                     Text('₹${item['line_total'] ?? '0'}',
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
                   ]),
                 ),
               const Divider(height: 18),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(AirwayText.tr('Estimate including tax', 'टैक्स सहित अनुमान'), style: TextStyle(fontWeight: FontWeight.w800)),
+                Text(AirwayText.tr('Estimate including tax', 'टैक्स सहित अनुमान'), style: TextStyle(fontWeight: FontWeight.w700)),
                 Text('₹${quote['total_amount'] ?? '0'}',
-                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17)),
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
               ]),
               if (quote['notes']?.toString().isNotEmpty == true) ...[
                 const SizedBox(height: 7),
                 Text(quote['notes'].toString(),
-                    style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                    style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
               ],
               if (quoteStatus == 'pending_customer') ...[
                 const SizedBox(height: 8),
@@ -1667,7 +1697,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               if (quote?['worker_payout_amount'] != null) ...[
                 const SizedBox(height: 6),
                 Text('Your configured earning: ₹${quote!['worker_payout_amount']}',
-                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
               ],
               if (quoteStatus == 'accepted' && quote?['repair_payment_status'] != 'paid') ...[
                 const SizedBox(height: 8),
@@ -1740,7 +1770,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 Text(AirwayText.tr(
                   'Select the work and parts actually required. AIRway prices are fixed; you can only set quantities.',
                   'वास्तव में आवश्यक काम और पार्ट चुनें। AIRway की कीमत तय है; आप केवल मात्रा चुन सकते हैं।',
-                ), style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                ), style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
                 const SizedBox(height: 10),
                 for (final option in options) ...[
                   CheckboxListTile(
@@ -1852,14 +1882,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(AirwayText.tr('Work photos', 'काम की फ़ोटो'), style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+            Text(AirwayText.tr('Work photos', 'काम की फ़ोटो'), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
             const SizedBox(height: 6),
             Text(AirwayText.tr('Capture the service condition before work and the completed result after work.', 'काम शुरू होने से पहले और पूरा होने के बाद सेवा की स्थिति की फ़ोटो लें।'),
-                style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
             for (final stage in ['before', 'after']) ...[
               const SizedBox(height: 12),
               Text(stage == 'before' ? 'Before work' : 'After work',
-                  style: const TextStyle(fontWeight: FontWeight.w800)),
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 7),
               for (final evidence in job.workEvidence.where((row) => row['stage'] == stage))
                 Padding(
@@ -1868,13 +1898,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (evidence['note']?.toString().isNotEmpty == true)
-                        Text(evidence['note'].toString(), style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
+                        Text(evidence['note'].toString(), style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
                       if (DateTime.tryParse(evidence['created_at']?.toString() ?? '') case final capturedAt?)
                         Padding(
                           padding: const EdgeInsets.only(top: 3, bottom: 5),
                           child: Text(
                             'Captured: ${capturedAt.toLocal()}',
-                            style: TextStyle(color: AirwayColors.textSecondary, fontSize: 11),
+                            style: TextStyle(color: WorkerLook.muted, fontSize: 11),
                           ),
                         ),
                       FutureBuilder<Map<String, String>>(
@@ -1968,23 +1998,22 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final status = job.status;
 
     if (status == BookingStatus.assigned || status == BookingStatus.confirmed) {
-      final hasArrived = job.assignment.arrivedAt != null;
       return SizedBox(
         width: double.infinity,
         child: FilledButton.icon(
           onPressed: _isActionInProgress
               ? null
-              : (hasArrived ? _startJob : _markJobArrived),
+                : _markJobArrived,
           icon: _isActionInProgress
               ? const SizedBox(
                   width: 16,
                   height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Icon(hasArrived ? Icons.lock_outline_rounded : Icons.location_on_rounded),
-          label: Text(_isActionInProgress
-              ? 'Saving arrival...'
-              : (hasArrived ? 'Enter OTP on Worker Home' : "I've Arrived")),
+                : const Icon(Icons.location_on_rounded),
+            label: Text(_isActionInProgress
+                ? AirwayText.tr('Saving arrival…', 'समय सहेज रहे हैं…')
+                : AirwayText.tr("I've arrived", 'मैं पहुँच गया हूँ')),
         ),
       );
     }
@@ -1993,7 +2022,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       return Row(
         children: [
           Expanded(
-            child: OutlinedButton.icon(
+            child: FilledButton.icon(
               onPressed: _isActionInProgress ? null : () => _completeJob(),
               icon: _isActionInProgress
                   ? const SizedBox(
@@ -2036,16 +2065,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               label: Text(AirwayText.tr('Rate customer', 'ग्राहक को रेट करें')),
             ),
         ],
-      );
-    }
-
-    if (status == BookingStatus.confirmed) {
-      return Card(
-        child: ListTile(
-          leading: const Icon(Icons.pending_outlined),
-          title: Text(AirwayText.tr('Job Status', 'जॉब की स्थिति')),
-          subtitle: Text(AirwayText.tr('Payment pending - awaiting worker assignment', 'भुगतान लंबित है - वर्कर असाइन होने की प्रतीक्षा है')),
-        ),
       );
     }
 
@@ -2131,28 +2150,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
   }
 
-  Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Completed':
-        return Colors.green.shade800;
-      case 'In Progress':
-        return Colors.blue.shade800;
-      case 'Accepted':
-      case 'Assigned':
-        return Colors.orange.shade800;
-      default:
-        return Colors.grey.shade800;
-    }
-  }
+  String _formatDateTime(DateTime dt) =>
+      DateFormat('dd MMM yyyy, hh:mm a').format(dt.toLocal());
 
-  String _formatDateTime(DateTime dt) {
-    return DateFormat('dd/MM/yyyy HH:mm').format(dt);
-  }
-
-  String _formatDateTimeIfNotNull(DateTime? dt) {
-    if (dt == null) return 'Not assigned';
-    return DateFormat('dd/MM/yyyy HH:mm').format(dt);
-  }
+  String _formatDateTimeIfNotNull(DateTime? dt) => dt == null
+      ? AirwayText.tr('Not assigned', 'असाइन नहीं है') : _formatDateTime(dt);
 
   Widget _errorWidget(String message) {
     return Center(
@@ -2165,7 +2167,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             const SizedBox(height: 14),
             Text(message,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: AirwayColors.textSecondary)),
+                style: const TextStyle(color: WorkerLook.muted)),
             const SizedBox(height: 20),
             FilledButton(onPressed: _loadAssignedJob, child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें'))),
           ],

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:airway/core/theme/airway_colors.dart';
@@ -8,7 +9,8 @@ import 'package:airway/features/worker/data/worker_api.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
 class JobOffersScreen extends StatefulWidget {
-  const JobOffersScreen({super.key});
+  const JobOffersScreen({super.key, this.focusOfferId});
+  final int? focusOfferId;
 
   @override
   State<JobOffersScreen> createState() => _JobOffersScreenState();
@@ -21,15 +23,23 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   int _actionInProgress = -1;
   Timer? _pollTimer;
   Timer? _countdownTimer;
+  Future<Map<String, String>>? _photoHeaders;
   bool _fetching = false;
+  int _filter = 0;
+  bool _focused = false;
 
   @override
   void initState() {
     super.initState();
+    _focused = widget.focusOfferId != null;
     WidgetsBinding.instance.addObserver(this);
     _loadOffers();
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (mounted && (_focused || _filter == 0) &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          _offers.any((offer) => offer.status == WorkerOffer.pending)) {
+        setState(() {});
+      }
     });
     // Keep this route current even when it was already open before a customer
     // completed checkout. The dashboard's polling does not refresh this page.
@@ -64,7 +74,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     }
     try {
       final offers = await WorkerApi.getJobOffers();
-      if (mounted) {
+      if (mounted && (_actionInProgress == -1 || showLoader)) {
         setState(() {
           _offers = offers;
         });
@@ -82,10 +92,14 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   }
 
   Future<void> _refresh() async {
+    _photoHeaders = null;
     await _loadOffers();
   }
 
-  Future<void> _acceptOffer(int offerId) async {
+  Future<void> _acceptOffer(WorkerOffer offer) async {
+    if (_actionInProgress != -1 || offer.currentStatus != WorkerOffer.pending ||
+        !offer.canAccept || offer.workerPayout == null) return;
+    final offerId = offer.id;
     setState(() => _actionInProgress = offerId);
     try {
       await WorkerApi.acceptOffer(offerId);
@@ -93,7 +107,11 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AirwayText.tr('Offer accepted!', 'ऑफ़र स्वीकार कर लिया गया!'))),
         );
-        _loadOffers();
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop(offer);
+        } else {
+          await _loadOffers();
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -106,7 +124,10 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     }
   }
 
-  Future<void> _declineOffer(int offerId) async {
+  Future<void> _declineOffer(WorkerOffer offer) async {
+    if (_actionInProgress != -1 || !offer.canDecline ||
+        offer.currentStatus != WorkerOffer.pending) return;
+    final offerId = offer.id;
     setState(() => _actionInProgress = offerId);
     try {
       await WorkerApi.declineOffer(offerId);
@@ -114,7 +135,11 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AirwayText.tr('Offer declined', 'ऑफ़र अस्वीकार कर दिया गया'))),
         );
-        _loadOffers();
+        setState(() {
+          _focused = false;
+          _offers = _offers.where((item) => item.id != offer.id).toList();
+        });
+        await _loadOffers();
       }
     } catch (e) {
       if (mounted) {
@@ -129,7 +154,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return WorkerPage(
       appBar: AppBar(
         title: Text(AirwayText.tr('Job Offers', 'जॉब ऑफ़र')),
       ),
@@ -158,68 +183,58 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       );
     }
 
-    final pendingOffers = _offers.where((o) => o.currentStatus == WorkerOffer.pending).toList();
-    final acceptedOffers = _offers.where((o) => o.currentStatus == WorkerOffer.accepted).toList();
-    final otherOffers = _offers.where((o) => [WorkerOffer.declined, WorkerOffer.expired, WorkerOffer.withdrawn].contains(o.currentStatus)).toList();
-
-    if (_offers.isEmpty) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(24),
-        children: [
-          const SizedBox(height: 55),
-          Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(color: AirwayColors.primary.withValues(alpha: 0.07), borderRadius: BorderRadius.circular(22)),
-            child: Column(
-              children: [
-                const Icon(Icons.inbox_rounded, size: 52, color: AirwayColors.primary),
-                const SizedBox(height: 14),
-                Text(AirwayText.tr('No service requests yet', 'अभी कोई सर्विस रिक्वेस्ट नहीं है'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900), textAlign: TextAlign.center),
-                const SizedBox(height: 8),
-                Text(AirwayText.tr('New requests for the services you provide will appear here. Keep your availability on and pull down to refresh.', 'आपकी सेवाओं की नई रिक्वेस्ट यहाँ दिखेंगी। उपलब्धता ऑनलाइन रखें और रीफ़्रेश करने के लिए नीचे खींचें।'), textAlign: TextAlign.center, style: TextStyle(color: AirwayColors.textSecondary, height: 1.4)),
-              ],
-            ),
-          ),
-        ],
-      );
+    final t = AirwayText.tr;
+    final groups = <List<WorkerOffer>>[[], [], []];
+    for (final offer in _offers) {
+      final group = switch (offer.currentStatus) {
+        WorkerOffer.pending => 0,
+        WorkerOffer.accepted => 1,
+        _ => 2,
+      };
+      groups[group].add(offer);
     }
-
-    return ListView(
+    final labels = [t('New', 'नई'), t('Accepted', 'स्वीकृत'), t('Past', 'पुरानी')];
+    final visible = _focused
+        ? _offers.where((o) => o.id == widget.focusOfferId).toList()
+        : groups[_filter];
+    return ListView.builder(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-      children: [
-        if (pendingOffers.isNotEmpty) ...[
-          Row(
-            children: [
-              Expanded(child: Text(AirwayText.tr('Needs your response', 'आपके जवाब का इंतज़ार'), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900))),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(color: AirwayColors.primary.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(20)),
-                child: Text('${pendingOffers.length} NEW', style: const TextStyle(color: AirwayColors.primary, fontSize: 11, fontWeight: FontWeight.w900)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...pendingOffers.map((o) => _buildOfferCard(o, isAccepted: false)),
-        ],
-        if (acceptedOffers.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Text(AirwayText.tr('Accepted requests', 'स्वीकृत रिक्वेस्ट'), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 10),
-          ...acceptedOffers.map((o) => _buildOfferCard(o, isAccepted: true)),
-        ],
-        if (otherOffers.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Text(AirwayText.tr('Past requests', 'पुरानी रिक्वेस्ट'), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 10),
-          ...otherOffers.take(5).map((o) => _buildOfferCard(o, isAccepted: false)),
-        ],
-      ],
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      itemCount: visible.isEmpty ? 2 : visible.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _focused
+                ? Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                    onPressed: () => setState(() => _focused = false),
+                    icon: const Icon(Icons.list_alt_rounded),
+                    label: Text(t('All requests', 'सभी अनुरोध')),
+                  ))
+                : Wrap(spacing: 6, children: [
+                    for (var i = 0; i < labels.length; i++)
+                      ChoiceChip(
+                        label: Text('${labels[i]} (${groups[i].length})'),
+                        selected: _filter == i, showCheckmark: false,
+                        onSelected: (_) => setState(() => _filter = i),
+                      ),
+                  ]),
+          );
+        }
+        if (visible.isEmpty) {
+          return WorkerIntro(
+            Icons.inbox_outlined,
+            _focused ? t('Request unavailable', 'यह अनुरोध उपलब्ध नहीं है')
+                : t('No requests here', 'यहाँ कोई अनुरोध नहीं है'),
+            t('Pull down to refresh or check another tab.', 'अपडेट के लिए नीचे खींचें या दूसरा टैब देखें।'),
+          );
+        }
+        return _buildOfferCard(visible[index - 1]);
+      },
     );
   }
 
-  Widget _buildOfferCard(WorkerOffer offer, {required bool isAccepted}) {
+  Widget _buildOfferCard(WorkerOffer offer) {
     final inProgress = _actionInProgress == offer.id;
     final pending = offer.currentStatus == WorkerOffer.pending;
     final serviceName = offer.serviceTitle?.trim().isNotEmpty == true
@@ -233,80 +248,56 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       WorkerOffer.withdrawn => AirwayText.tr('No longer available', 'अब उपलब्ध नहीं'),
       _ => AirwayText.tr('New request', 'नई रिक्वेस्ट'),
     };
-
+    final deadline = offer.expiresAt ?? offer.scheduledAt;
+    final t = AirwayText.tr;
+    final ratingCount = offer.customerReputation['customer_rating_count'] as num? ?? 0;
     return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(16),
+      key: ValueKey(offer.id),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: pending ? AirwayColors.primary.withValues(alpha: 0.28) : const Color(0xFFE8E2F5)),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.035), blurRadius: 12, offset: const Offset(0, 4))],
+        color: Colors.white, borderRadius: WorkerLook.corners,
+        border: Border.all(color: WorkerLook.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (offer.serviceImageUrl?.isNotEmpty == true)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Image.network(
-                offer.serviceImageUrl!,
-                width: double.infinity,
-                height: 150,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-              ),
-            ),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(color: AirwayColors.primary.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(14)),
-                child: const Icon(Icons.home_repair_service_rounded, color: AirwayColors.primary, size: 25),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(serviceName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
-                    const SizedBox(height: 3),
-                    Text('Booking #${offer.bookingId}', style: TextStyle(fontSize: 12, color: AirwayColors.textSecondary)),
-                    if (offer.variantTitle?.trim().isNotEmpty == true)
-                      Padding(padding: const EdgeInsets.only(top: 3), child: Text(offer.variantTitle!, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700))),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: pending ? const Color(0xFFEAF7EF) : const Color(0xFFF1EFF7),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(statusLabel, style: TextStyle(color: pending ? const Color(0xFF21834A) : AirwayColors.textSecondary, fontSize: 10, fontWeight: FontWeight.w800)),
-              ),
-            ],
+          WorkerServiceHeading(
+            title: serviceName, image: offer.serviceImageUrl, variant: offer.variantTitle,
+            reference: '${t('Booking', 'बुकिंग')} #${offer.bookingId}',
+            badge: WorkerTag(statusLabel, color: pending ? WorkerLook.amber
+                : offer.currentStatus == WorkerOffer.accepted ? WorkerLook.green : WorkerLook.muted),
           ),
-          const SizedBox(height: 14),
-          if (offer.customerName?.trim().isNotEmpty == true)
-            _infoLine(Icons.person_outline_rounded, 'Customer: ${offer.customerName}'),
-          const SizedBox(height: 8),
-          _infoLine(Icons.calendar_month_outlined, offer.scheduledAt == null ? 'Schedule to be confirmed' : 'Service time: ${_formatDateTime(offer.scheduledAt!)}'),
-          if (pending && offer.expiresAt != null) ...[
-            const SizedBox(height: 8),
-            _infoLine(Icons.timer_outlined, 'Offer expires at service start: ${_offerExpiryLabel(offer.expiresAt!)}'),
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: WorkerLook.soft, borderRadius: BorderRadius.circular(12)),
+            child: WorkerAmounts(t('Payout after completion', 'काम के बाद कमाई'),
+              offer.workerPayout == null ? t('Not set', 'तय नहीं है') : '₹${offer.workerPayout!.toStringAsFixed(2)}'),
+          ),
+          if (pending && offer.workerPayout == null)
+            Text(t('You can accept once AIRway sets the payout.', 'कमाई तय होने के बाद आप अनुरोध स्वीकार कर सकते हैं।'), style: WorkerLook.small),
+          if (ratingCount > 0) ...[
+            WorkerInfo(Icons.star_outline_rounded, '${offer.customerReputation['customer_rating_average']}/5 ($ratingCount)'),
+            for (final comment in (offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2))
+              WorkerInfo(Icons.comment_outlined, comment.toString()),
           ],
+          if (offer.customerName?.trim().isNotEmpty == true)
+            _infoLine(Icons.person_outline_rounded, offer.customerName!),
+          _infoLine(Icons.calendar_month_outlined, offer.scheduledAt == null
+              ? t('Schedule to be confirmed', 'समय की पुष्टि बाकी है')
+              : _formatDateTime(offer.scheduledAt!)),
+          if (pending && deadline != null)
+            _infoLine(Icons.timer_outlined, '${t('Time left', 'बाकी समय')} · ${_offerExpiryLabel(deadline)}'),
           if (address.isNotEmpty) ...[
             const SizedBox(height: 8),
-            _infoLine(Icons.location_on_outlined, address, maxLines: 3),
+            WorkerInfo(Icons.location_on_outlined, address),
             Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: OutlinedButton.icon(
                   onPressed: () => _openMap(offer),
                   icon: const Icon(Icons.directions_rounded),
-                  label: Text(AirwayText.tr('Open customer location in Maps', 'ग्राहक की लोकेशन Maps में खोलें')),
+                label: Text(t('Open map', 'मैप खोलें')),
                 ),
               ),
           ] else if (pending) ...[
@@ -315,17 +306,18 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           ],
           if (offer.serviceDescription?.trim().isNotEmpty == true) ...[
             const SizedBox(height: 12),
-            Text(AirwayText.tr('What you need to do', 'आपको क्या काम करना है'), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
+            Text(AirwayText.tr('What you need to do', 'आपको क्या काम करना है'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
             const SizedBox(height: 5),
             Text(offer.serviceDescription!, style: const TextStyle(fontSize: 13, height: 1.45)),
           ],
           if (offer.customerIssuePhotoUrl?.isNotEmpty == true) ...[
             const SizedBox(height: 12),
-            Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+            Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
             const SizedBox(height: 6),
             FutureBuilder<Map<String, String>>(
-              future: WorkerApi.getAuthHeaders(),
+              future: _photoHeaders ??= WorkerApi.getAuthHeaders(),
               builder: (context, snapshot) {
+                if (snapshot.hasError) return Text(t('Photo unavailable', 'फ़ोटो उपलब्ध नहीं है'));
                 if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
                 return ClipRRect(
                   borderRadius: BorderRadius.circular(12),
@@ -341,36 +333,16 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
               },
             ),
           ],
-          const SizedBox(height: 8),
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(top: 12),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEAF7EF),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(AirwayText.tr('YOUR EARNING AFTER COMPLETION', 'काम पूरा होने पर आपकी कमाई'), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Color(0xFF267747), letterSpacing: 0.4)),
-                const SizedBox(height: 3),
-                Text(offer.workerPayout == null ? AirwayText.tr('Not configured yet', 'अभी तय नहीं है') : '₹${offer.workerPayout!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Color(0xFF176B3A))),
-                if (offer.workerPayout == null)
-                  Text(AirwayText.tr('AIRway finance must configure this service payout before you can accept it.', 'इस सेवा को स्वीकार करने से पहले AIRway finance को आपकी कमाई तय करनी होगी।'), style: const TextStyle(fontSize: 11, color: Color(0xFF5D6F62))),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          _infoLine(Icons.timer_outlined, 'Estimated duration: ${offer.expectedDurationMinutes} minutes'),
+          const Divider(height: 24),
+          _infoLine(Icons.timer_outlined, t('${offer.expectedDurationMinutes} min estimated', 'लगभग ${offer.expectedDurationMinutes} मिनट')),
           if (offer.serviceMaterialRequirements.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text(AirwayText.tr('Materials & tools to bring', 'साथ लाने वाली सामग्री और उपकरण'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+            Text(AirwayText.tr('Materials & tools to bring', 'साथ लाने वाली सामग्री और उपकरण'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
             for (final item in offer.serviceMaterialRequirements)
               Padding(
                 padding: const EdgeInsets.only(bottom: 3),
-                child: Text('• $item', style: TextStyle(fontSize: 12, color: AirwayColors.textSecondary)),
+                child: Text('• $item', style: TextStyle(fontSize: 12, color: WorkerLook.muted)),
               ),
           ],
           if (offer.quantity > 1) ...[
@@ -379,20 +351,20 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           ],
           if (offer.orderServices.length > 1) ...[
             const SizedBox(height: 10),
-            Text(AirwayText.tr('Services in this appointment', 'इस अपॉइंटमेंट की सेवाएँ'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+            Text(AirwayText.tr('Services in this appointment', 'इस अपॉइंटमेंट की सेवाएँ'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
             ...offer.orderServices.map((service) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('• ${service['service_title'] ?? 'Service'}${service['variant_title'] == null ? '' : ' — ${service['variant_title']}'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                Text('• ${service['service_title'] ?? 'Service'}${service['variant_title'] == null ? '' : ' — ${service['variant_title']}'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 if (service['service_description']?.toString().trim().isNotEmpty == true)
-                  Padding(padding: const EdgeInsets.only(left: 12, top: 3), child: Text(service['service_description'].toString(), style: TextStyle(fontSize: 11, color: AirwayColors.textSecondary, height: 1.35))),
+                  Padding(padding: const EdgeInsets.only(left: 12, top: 3), child: Text(service['service_description'].toString(), style: TextStyle(fontSize: 11, color: WorkerLook.muted, height: 1.35))),
                 if ((service['material_requirements'] as List? ?? []).isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(left: 12, top: 4),
                     child: Text(
                       'Bring: ${(service['material_requirements'] as List).map((item) => item.toString()).join(', ')}',
-                      style: TextStyle(fontSize: 11, color: AirwayColors.textSecondary),
+                      style: TextStyle(fontSize: 11, color: WorkerLook.muted),
                     ),
                   ),
                 if (service['service_image_url']?.toString().isNotEmpty == true)
@@ -402,14 +374,14 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           ],
           if (offer.bookingNotes?.trim().isNotEmpty == true) ...[
             const SizedBox(height: 10),
-            _infoLine(Icons.notes_rounded, 'Customer instructions: ${offer.bookingNotes}', maxLines: 4),
+            WorkerInfo(Icons.notes_rounded, '${t('Customer instructions', 'ग्राहक के निर्देश')} · ${offer.bookingNotes}'),
           ],
           if (offer.customerAnswers.isNotEmpty || offer.formResponses.isNotEmpty || offer.addons.isNotEmpty) ...[
             const SizedBox(height: 10),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: 8),
-              title: Text(AirwayText.tr('Service details & customer answers', 'सेवा विवरण और ग्राहक के जवाब'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+              title: Text(AirwayText.tr('Service details & customer answers', 'सेवा विवरण और ग्राहक के जवाब'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
               children: [
                 for (final entry in offer.customerAnswers.entries)
                   Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(workerCustomerAnswerLabel(entry.key, entry.value), style: const TextStyle(fontSize: 12)))),
@@ -419,8 +391,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: FutureBuilder<Map<String, String>>(
-                        future: WorkerApi.getAuthHeaders(),
+                        future: _photoHeaders ??= WorkerApi.getAuthHeaders(),
                         builder: (context, snapshot) {
+                          if (snapshot.hasError) return Text(t('Photo unavailable', 'फ़ोटो उपलब्ध नहीं है'));
                           if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
                           return ClipRRect(
                             borderRadius: BorderRadius.circular(10),
@@ -437,7 +410,11 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
             ),
           ],
           if (offer.currentStatus == WorkerOffer.accepted)
-            Padding(padding: const EdgeInsets.only(top: 10), child: Text(AirwayText.tr('You accepted this request. Open Assigned Jobs to continue.', 'आपने यह रिक्वेस्ट स्वीकार की है। आगे बढ़ने के लिए Assigned Jobs खोलें।'), style: const TextStyle(color: AirwayColors.success, fontSize: 12, fontWeight: FontWeight.w700))),
+            Padding(padding: const EdgeInsets.only(top: 12), child: TextButton.icon(
+              onPressed: () => Navigator.of(context).pop(offer),
+              icon: const Icon(Icons.work_outline_rounded),
+              label: Text(t('View job', 'काम देखें')),
+            )),
           if (pending) ...[
             const SizedBox(height: 14),
             if (inProgress)
@@ -447,13 +424,14 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                 children: [
                   if (offer.canDecline)
                     Expanded(child: OutlinedButton(
-                      onPressed: () => _declineOffer(offer.id),
+                  onPressed: _actionInProgress == -1 ? () => _declineOffer(offer) : null,
                       style: OutlinedButton.styleFrom(foregroundColor: AirwayColors.error, side: const BorderSide(color: AirwayColors.error), minimumSize: const Size.fromHeight(48)),
                       child: Text(AirwayText.tr('Decline', 'मना करें')),
                     )),
-                  if (offer.canDecline && offer.canAccept) const SizedBox(width: 10),
+                if (offer.canDecline) const SizedBox(width: 10),
                   Expanded(flex: 2, child: FilledButton.icon(
-                    onPressed: offer.canAccept ? () => _acceptOffer(offer.id) : null,
+                  onPressed: _actionInProgress == -1 && offer.canAccept && offer.workerPayout != null
+                      ? () => _acceptOffer(offer) : null,
                     icon: const Icon(Icons.check_circle_outline_rounded),
                     label: Text(offer.workerPayout == null
                         ? AirwayText.tr('Payout not set', 'कमाई तय नहीं')
@@ -484,87 +462,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     }
   }
 
-  Widget _infoLine(IconData icon, String value, {int maxLines = 1}) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 17, color: AirwayColors.primary),
-        const SizedBox(width: 8),
-        Expanded(child: Text(value, maxLines: maxLines, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: AirwayColors.textSecondary, height: 1.35))),
-      ],
-    );
-  }
-
-  Widget _buildActionButtons(WorkerOffer offer, bool inProgress, bool isAccepted) {
-    final status = offer.currentStatus;
-
-    // Accepted offers show status only
-    if (status == WorkerOffer.accepted) {
-      return Chip(
-        label: Text(AirwayText.tr('Accepted', 'स्वीकृत'), style: TextStyle(fontSize: 12)),
-        backgroundColor: Colors.green.shade100,
-      );
-    }
-
-    // Declined offers show status
-    if (status == WorkerOffer.declined) {
-      return Chip(
-        label: Text(AirwayText.tr('Declined', 'अस्वीकृत')),
-        backgroundColor: Colors.red.shade100,
-      );
-    }
-
-    // Expired offers show status
-    if (status == WorkerOffer.expired) {
-      return Chip(
-        label: Text(AirwayText.tr('Expired', 'समाप्त')),
-        backgroundColor: Colors.grey.shade200,
-      );
-    }
-
-    // Withdrawn offers show status
-    if (status == WorkerOffer.withdrawn) {
-      return Chip(
-        label: Text(AirwayText.tr('Withdrawn', 'वापस लिया गया')),
-        backgroundColor: Colors.grey.shade200,
-      );
-    }
-
-    // Pending offers - show action buttons
-    if (status == WorkerOffer.pending) {
-      if (inProgress) {
-        return const SizedBox(
-          width: 24,
-          height: 24,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        );
-      }
-
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (offer.canDecline)
-            OutlinedButton(
-              onPressed: () => _declineOffer(offer.id),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AirwayColors.error,
-                side: const BorderSide(color: AirwayColors.error),
-              ),
-              child: Text(AirwayText.tr('Decline', 'अस्वीकार करें')),
-            ),
-          const SizedBox(width: 8),
-          if (offer.canAccept)
-            FilledButton(
-              onPressed: () => _acceptOffer(offer.id),
-              child: Text(AirwayText.tr('Accept', 'स्वीकार करें')),
-            ),
-        ],
-      );
-    }
-
-    // Unknown status - no action
-    return const SizedBox.shrink();
-  }
+  Widget _infoLine(IconData icon, String value, {int? maxLines}) =>
+      WorkerInfo(icon, value, lines: maxLines);
 
   String _offerExpiryLabel(DateTime expiresAt) {
     final remaining = expiresAt.toLocal().difference(DateTime.now());
@@ -576,7 +475,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     return days > 0 ? '${days}d ${hours}h ${minutes}m' : '${hours}:${minutes}:${seconds}';
   }
 
-  String _formatDateTime(DateTime dt) {
+  String _formatDateTime(DateTime time) {
+    final dt = time.toLocal();
     final h = dt.hour.toString().padLeft(2, '0');
     final m = dt.minute.toString().padLeft(2, '0');
     final d = dt.day.toString();

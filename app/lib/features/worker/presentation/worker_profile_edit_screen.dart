@@ -1,6 +1,7 @@
 import 'dart:io';
-
+import 'package:airway/core/network/auth_api.dart';
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:airway/features/worker/data/worker_api.dart';
@@ -105,43 +106,57 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
   @override
   Widget build(BuildContext context) {
     final image = _photo;
-    return Scaffold(
-      appBar: AppBar(title: Text(AirwayText.tr('Edit profile', 'प्रोफ़ाइल संपादित करें'))),
+    final t = AirwayText.tr;
+    final previous = widget.profile.photoUrl?.trim() ?? '';
+    final ImageProvider? avatar = image != null ? FileImage(image)
+        : previous.isEmpty ? null : NetworkImage(Uri.parse(AuthApi.baseUrl).resolve(previous).toString());
+    return WorkerPage(
+      appBar: AppBar(title: Text(t('Edit profile', 'प्रोफ़ाइल संपादित करें'))),
+      bottomNavigationBar: WorkerActionBar(child: FilledButton.icon(
+        onPressed: _saving ? null : _save,
+        icon: const Icon(Icons.check_rounded),
+        label: Text(_saving ? t('Saving…', 'सहेज रहे हैं…') : t('Save changes', 'बदलाव सहेजें')),
+      )),
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
-            Center(
-              child: Column(children: [
-                CircleAvatar(
-                  radius: 46,
-                  backgroundImage: image != null ? FileImage(image) : null,
-                  child: image == null ? const Icon(Icons.person, size: 42) : null,
-                ),
-                TextButton.icon(onPressed: _saving ? null : _choosePhoto, icon: const Icon(Icons.photo_camera_outlined), label: Text(AirwayText.tr('Change profile photo', 'प्रोफ़ाइल फ़ोटो बदलें'))),
-                if (image != null)
-                  Text(AirwayText.tr('New photo will be visible after admin verification.', 'नई फ़ोटो एडमिन वेरिफ़िकेशन के बाद दिखाई देगी।'), textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
-              ]),
-            ),
-            const SizedBox(height: 18),
-            _field('Full name', _name, validator: (v) => v == null || v.trim().isEmpty ? 'Name is required' : null),
-            _field('Experience (years)', _experience, keyboardType: TextInputType.number, validator: (v) {
+            Card(child: ListTile(
+              onTap: _saving ? null : _choosePhoto,
+              contentPadding: const EdgeInsets.all(14),
+              leading: CircleAvatar(
+                radius: 27, backgroundColor: WorkerLook.soft, foregroundImage: avatar,
+                onForegroundImageError: avatar == null ? null : (_, __) {},
+                child: const Icon(Icons.person_outline_rounded, color: WorkerLook.green),
+              ),
+              title: Text(t('Change photo', 'फ़ोटो बदलें')),
+              subtitle: Text(image == null ? t('Choose from your gallery', 'गैलरी से चुनें')
+                  : t('Your new photo needs admin approval.', 'नई फ़ोटो को एडमिन की मंज़ूरी चाहिए।')),
+              trailing: const Icon(Icons.photo_camera_outlined),
+            )),
+            const SizedBox(height: 10),
+            WorkerIntro(Icons.badge_outlined, t('Work profile', 'वर्क प्रोफ़ाइल'),
+                t('Your name, experience and equipment.', 'नाम, अनुभव और उपकरण।')),
+            _field(t('Full name', 'पूरा नाम'), _name, validator: (v) =>
+                v == null || v.trim().isEmpty ? t('Name is required', 'नाम ज़रूरी है') : null),
+            _field(t('Experience (years)', 'अनुभव (वर्ष)'), _experience, keyboardType: TextInputType.number, validator: (v) {
               final n = int.tryParse(v ?? '');
-              return n == null || n < 0 || n > 60 ? 'Enter a value from 0 to 60' : null;
+              return n == null || n < 0 || n > 60 ? t('Enter 0 to 60 years', '0 से 60 वर्ष दर्ज करें') : null;
             }),
-            _field('About your work', _bio, lines: 3),
-            _field('Qualification', _qualification),
-            _field('Tools / equipment', _equipment, lines: 2),
-            _field('Residential address', _address, lines: 2),
-            _field('Landmark', _landmark),
-            _field('UPI ID for payout', _upi),
+            _field(t('About your work', 'अपने काम के बारे में'), _bio, lines: 3),
+            _field(t('Qualification', 'योग्यता'), _qualification),
+            _field(t('Tools / equipment', 'औज़ार / उपकरण'), _equipment, lines: 2),
             const SizedBox(height: 8),
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save_outlined),
-              label: Text(_saving ? 'Saving…' : 'Save changes'),
-            ),
+            WorkerIntro(Icons.home_outlined, t('Residential address', 'निवास का पता'),
+                t('Service areas are managed separately.', 'सेवा क्षेत्र अलग से तय होते हैं।')),
+            _field(t('Address', 'पता'), _address, lines: 2),
+            _field(t('Landmark', 'पहचान स्थल'), _landmark),
+            const SizedBox(height: 8),
+            WorkerIntro(Icons.account_balance_outlined, t('Payout account', 'भुगतान खाता'),
+                t('Check the UPI ID before saving.', 'सहेजने से पहले UPI ID जाँचें।')),
+            _field(t('UPI ID for payout', 'भुगतान UPI ID'), _upi),
           ],
         ),
       ),

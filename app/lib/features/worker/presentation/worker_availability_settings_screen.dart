@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
-import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/worker/data/worker_api.dart';
 
 class WorkerAvailabilitySettingsScreen extends StatefulWidget {
@@ -13,10 +13,6 @@ class WorkerAvailabilitySettingsScreen extends StatefulWidget {
 
 class _WorkerAvailabilitySettingsScreenState
     extends State<WorkerAvailabilitySettingsScreen> {
-  static const _days = [
-    'Monday', 'Tuesday', 'Wednesday', 'Thursday',
-    'Friday', 'Saturday', 'Sunday',
-  ];
   final Map<int, Map<String, String>> _hours = {};
   bool _loading = true;
   bool _saving = false;
@@ -78,14 +74,14 @@ class _WorkerAvailabilitySettingsScreenState
   Future<void> _save() async {
     if (_hours.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Select at least one working day.')),
+        SnackBar(content: Text(AirwayText.tr('Select at least one working day.', 'कम से कम एक दिन चुनें।'))),
       );
       return;
     }
     for (final entry in _hours.entries) {
       if (entry.value['start']!.compareTo(entry.value['end']!) >= 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${_days[entry.key]}: end time must be after start time.')),
+          SnackBar(content: Text('${WorkerWeek.weekday(entry.key)} · ${AirwayText.tr('End time must be after start time.', 'समाप्ति समय शुरू होने के बाद होना चाहिए।')}')),
         );
         return;
       }
@@ -112,7 +108,7 @@ class _WorkerAvailabilitySettingsScreenState
         }
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Working hours updated.')),
+        SnackBar(content: Text(AirwayText.tr('Working hours updated.', 'कार्य समय अपडेट हो गया।'))),
       );
     } catch (e) {
       if (mounted) {
@@ -129,8 +125,15 @@ class _WorkerAvailabilitySettingsScreenState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(AirwayText.tr('Availability settings', 'उपलब्धता सेटिंग्स'))),
+    final t = AirwayText.tr;
+    return WorkerPage(
+      appBar: AppBar(title: Text(t('Working hours', 'कार्य समय'))),
+      bottomNavigationBar: _loading || _error != null ? null : WorkerActionBar(
+        child: FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? t('Saving…', 'सहेज रहे हैं…') : t('Save working hours', 'कार्य समय सहेजें')),
+        ),
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
@@ -142,64 +145,25 @@ class _WorkerAvailabilitySettingsScreenState
                     OutlinedButton.icon(onPressed: () {
                       setState(() { _loading = true; _error = null; });
                       _load();
-                    }, icon: const Icon(Icons.refresh), label: const Text('Try again')),
+                    }, icon: const Icon(Icons.refresh), label: Text(t('Try again', 'फिर कोशिश करें'))),
                   ]),
                 ))
               : ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
-                    Card(child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        const Text('Set your weekly working hours',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                        const SizedBox(height: 6),
-                        Text(
-                          'You can receive new offers only when you are online and within these approved working hours. Going offline does not cancel jobs you have already accepted.',
-                          style: TextStyle(color: AirwayColors.textSecondary, height: 1.4),
-                        ),
-                      ]),
-                    )),
-                    const SizedBox(height: 8),
-                    ...List.generate(7, (day) {
-                      final selected = _hours.containsKey(day);
-                      return Card(
-                        child: Column(children: [
-                          CheckboxListTile(
-                            value: selected,
-                            title: Text(_days[day], style: const TextStyle(fontWeight: FontWeight.w700)),
-                            onChanged: _saving ? null : (value) => setState(() {
-                              if (value == true) {
-                                _hours[day] = {'start': '09:00', 'end': '18:00'};
-                              } else {
-                                _hours.remove(day);
-                              }
-                            }),
-                          ),
-                          if (selected)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                              child: Row(children: [
-                                Expanded(child: OutlinedButton(
-                                  onPressed: _saving ? null : () => _pickTime(day, 'start'),
-                                  child: Text('From ${_displayTime(_hours[day]!['start']!)}'),
-                                )),
-                                const SizedBox(width: 8),
-                                Expanded(child: OutlinedButton(
-                                  onPressed: _saving ? null : () => _pickTime(day, 'end'),
-                                  child: Text('To ${_displayTime(_hours[day]!['end']!)}'),
-                                )),
-                              ]),
-                            ),
-                        ]),
-                      );
-                    }),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: _saving ? null : _save,
-                      child: _saving
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Text('Save working hours'),
+                    WorkerIntro(Icons.calendar_month_outlined,
+                      t('Working days · ${_hours.length} of 7', 'काम के दिन · 7 में से ${_hours.length}'),
+                      t('Go online during your approved hours to receive new requests. Accepted jobs stay on your schedule.',
+                          'नई रिक्वेस्ट के लिए तय समय में ऑनलाइन रहें। स्वीकार किए गए काम आपके शेड्यूल में रहेंगे।')),
+                    WorkerWeek(
+                      hours: _hours, format: _displayTime, onTime: _pickTime, saving: _saving,
+                      onToggle: (day, selected) => setState(() {
+                        if (selected) {
+                          _hours[day] = {'start': '09:00', 'end': '18:00'};
+                        } else {
+                          _hours.remove(day);
+                        }
+                      }),
                     ),
                   ],
                 ),

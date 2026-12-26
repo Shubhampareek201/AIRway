@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/theme/airway_colors.dart';
+import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/features/catalog/data/catalog_models.dart';
 
 class WorkerServicePicker extends StatefulWidget {
@@ -22,6 +24,25 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
   String _audience = 'all';
   String _query = '';
   final Set<String> _expanded = {};
+
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _chooseCategory(String root) {
+    _search.clear();
+    setState(() {
+      _root = root;
+      _step = 1;
+      _query = '';
+      _audience = 'all';
+      _expanded.clear();
+    });
+  }
 
   String _rootName(Service s) => s.categoryRootName.trim().isEmpty ? s.categoryName : s.categoryRootName;
   List<String> get _roots => widget.services.map(_rootName).toSet().toList()..sort();
@@ -58,13 +79,14 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
 
   Widget _allTile(String title, List<Service> list) {
     final count = _count(list);
+    final all = list.isNotEmpty && count == list.length;
     return CheckboxListTile(
       dense: true, contentPadding: EdgeInsets.zero, tristate: true,
-      value: list.isNotEmpty && count == list.length ? true : (count == 0 ? false : null),
+      value: all ? true : count == 0 ? false : null,
       controlAffinity: ListTileControlAffinity.leading,
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-      subtitle: Text(count.toString() + ' of ' + list.length.toString() + ' selected'),
-      onChanged: list.isEmpty ? null : (v) => _select(list, v == true),
+      title: Text(title, style: WorkerLook.title),
+      secondary: WorkerTag('$count / ${list.length}'),
+      onChanged: list.isEmpty ? null : (_) => _select(list, !all),
     );
   }
 
@@ -75,82 +97,178 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
 
   @override
   Widget build(BuildContext context) {
+    final t = AirwayText.tr;
     final selected = widget.services.where((s) => widget.selectedIds.contains(s.id)).toList();
-    Service? current;
-    for (final s in selected) { if (s.id == _skillServiceId) current = s; }
-    current ??= selected.isEmpty ? null : selected.first;
-
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [_dot(0, 'Category'), const Expanded(child: Divider()), _dot(1, 'Services'), const Expanded(child: Divider()), _dot(2, 'Skills')]),
-      const SizedBox(height: 14),
-      if (widget.errorText != null) Text(widget.errorText!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+    final current = selected.isEmpty ? null
+        : selected.firstWhere((s) => s.id == _skillServiceId, orElse: () => selected.first);
+    final titles = [t('Category', 'श्रेणी'), t('Services', 'सेवाएँ'), t('Skills', 'कौशल')];
+    final groups = _groups;
+    final filtered = _query.trim().isNotEmpty || _audience != 'all';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing: 6, children: [
+        for (var i = 0; i < titles.length; i++)
+          ChoiceChip(
+            label: Text(titles[i]), selected: _step == i, showCheckmark: false,
+            onSelected: (i == 1 && _root == null) || (i == 2 && current == null)
+                ? null : (_) => setState(() => _step = i),
+          ),
+      ]),
+      const SizedBox(height: 10),
+      if (widget.errorText != null)
+        Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(widget.errorText!,
+          style: const TextStyle(color: AirwayColors.error, fontSize: 12))),
       if (_step == 0) ...[
-        const Text('What type of work can you do?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-        const Text('Open a category to choose service groups, or select the whole category.'),
+        Text(t('Choose a category to see individual services.', 'सेवाएँ देखने के लिए श्रेणी चुनें।'), style: WorkerLook.small),
         const SizedBox(height: 10),
-        ..._roots.map((root) {
-          final list = widget.services.where((s) => _rootName(s) == root).toList();
-          return Card(child: Column(children: [
-            ListTile(title: Text(root, style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: Text(_count(list).toString() + ' of ' + list.length.toString() + ' selected'), trailing: const Icon(Icons.chevron_right), onTap: () => setState(() { _root = root; _step = 1; _query = ''; _audience = 'all'; _expanded.clear(); })),
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: _allTile('Select all in ' + root, list)),
-          ]));
-        }),
+        for (final root in _roots)
+          _category(root, widget.services.where((s) => _rootName(s) == root).toList()),
       ] else if (_step == 1) ...[
-        Row(children: [IconButton(onPressed: () => setState(() => _step = 0), icon: const Icon(Icons.arrow_back)), Expanded(child: Text(_root ?? 'Services', style: const TextStyle(fontWeight: FontWeight.w800))), Text(widget.selectedIds.length.toString() + ' selected')]),
-        TextField(onChanged: (v) => setState(() => _query = v), decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Find a service', border: OutlineInputBorder(), isDense: true)),
+        Row(children: [
+          IconButton(
+            tooltip: t('Categories', 'श्रेणियाँ'),
+            icon: const Icon(Icons.arrow_back_rounded, size: 20),
+            onPressed: () => setState(() => _step = 0),
+          ),
+          Expanded(child: Text(_root ?? titles[1], style: WorkerLook.title)),
+          WorkerTag(t('${selected.length} selected', '${selected.length} चुनी गईं')),
+        ]),
+        TextField(
+          controller: _search,
+          onChanged: (v) => setState(() => _query = v),
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search_rounded),
+            hintText: t('Find a service', 'सेवा खोजें'),
+            suffixIcon: _query.isEmpty ? null : IconButton(
+              tooltip: t('Clear', 'हटाएँ'), icon: const Icon(Icons.close_rounded),
+              onPressed: () {
+                _search.clear();
+                setState(() => _query = '');
+              },
+            ),
+          ),
+        ),
         if (_isBeauty) ...[
           const SizedBox(height: 8),
-          SegmentedButton<String>(segments: const [ButtonSegment(value: 'all', label: Text('All')), ButtonSegment(value: 'women', label: Text('Women')), ButtonSegment(value: 'men', label: Text('Men')), ButtonSegment(value: 'unisex', label: Text('Unisex'))], selected: {_audience}, showSelectedIcon: false, onSelectionChanged: (v) => setState(() => _audience = v.first)),
+          Wrap(spacing: 5, children: [
+            for (final item in {
+              'all': t('All', 'सभी'), 'women': t('Women', 'महिला'),
+              'men': t('Men', 'पुरुष'), 'unisex': t('Unisex', 'सभी के लिए'),
+            }.entries)
+              ChoiceChip(
+                label: Text(item.value), selected: _audience == item.key, showCheckmark: false,
+                onSelected: (_) => setState(() => _audience = item.key),
+              ),
+          ]),
         ],
-        const SizedBox(height: 8),
-        _allTile('Select all services in ' + (_root ?? 'this category'), _rootServices),
-        const Divider(),
-        ..._groups.entries.map((entry) {
-          final name = entry.key, list = entry.value;
-          final expanded = _expanded.contains(name);
-          return Card(child: Column(children: [
-            ListTile(title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: Text(_count(list).toString() + ' of ' + list.length.toString() + ' selected'), trailing: IconButton(icon: Icon(expanded ? Icons.expand_less : Icons.expand_more), onPressed: () => setState(() { if (expanded) { _expanded.remove(name); } else { _expanded.add(name); } }))),
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: _allTile('Select all ' + name, list)),
-            if (expanded) ...list.map((s) => CheckboxListTile(dense: true, value: widget.selectedIds.contains(s.id), title: Text(s.title), controlAffinity: ListTileControlAffinity.leading, onChanged: (v) {
-              if (v == true) { widget.onServiceAdded(s.id); setState(() => _skillServiceId = s.id); }
-              else { widget.onServiceRemoved(s.id); setState(() {}); }
-            })),
-          ]));
-        }),
-        const SizedBox(height: 8),
-        SizedBox(width: double.infinity, child: FilledButton(onPressed: widget.selectedIds.isEmpty ? null : () => setState(() { _step = 2; _skillServiceId = selected.isEmpty ? null : selected.first.id; }), child: Text('Continue · ' + widget.selectedIds.length.toString() + ' selected'))),
-      ] else ...[
-        Row(children: [IconButton(onPressed: () => setState(() => _step = 1), icon: const Icon(Icons.arrow_back)), const Expanded(child: Text('Choose your skills', style: TextStyle(fontWeight: FontWeight.w800)))]),
-        const Text('Select only the work you are trained to perform. Changed skills may need admin verification.'),
-        const SizedBox(height: 10),
-        if (selected.isEmpty) const Text('Go back and select at least one service.')
+        if (groups.isEmpty)
+          Padding(padding: const EdgeInsets.symmetric(vertical: 18), child: WorkerIntro(
+            Icons.search_off_rounded, t('No matching services', 'कोई सेवा नहीं मिली'),
+            t('Try another name or filter.', 'दूसरा नाम या फ़िल्टर आज़माएँ।'),
+          ))
         else ...[
-          DropdownButtonFormField<int>(value: current?.id, decoration: const InputDecoration(labelText: 'Service', border: OutlineInputBorder(), isDense: true), items: selected.map((s) => DropdownMenuItem(value: s.id, child: Text(s.title, overflow: TextOverflow.ellipsis))).toList(), onChanged: (id) => setState(() => _skillServiceId = id)),
-          const SizedBox(height: 12),
-          if (current != null) Builder(builder: (context) {
-            final service = current!;
-            final tasks = _tasks(service);
-            final chosen = widget.capabilities.putIfAbsent(service.id, () => <String>{});
-            if (tasks.isEmpty) return const Text('No task options are configured for this service. You can still provide the service; AIRway may verify skills separately.');
-            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(chosen.length.toString() + ' of ' + tasks.length.toString() + ' work options selected', style: const TextStyle(fontWeight: FontWeight.w700)),
-              ...tasks.map((task) => CheckboxListTile(dense: true, contentPadding: EdgeInsets.zero, value: chosen.contains(task), title: Text(task), onChanged: (v) => widget.onCapabilityChanged(service.id, task, v == true))),
-            ]);
-          }),
-          OutlinedButton.icon(onPressed: () => setState(() => _step = 1), icon: const Icon(Icons.add), label: const Text('Add or change services')),
+          _allTile(filtered ? t('Select all results', 'सभी नतीजे चुनें')
+              : t('Select this category', 'पूरी श्रेणी चुनें'), _visible),
+          for (final group in groups.entries) _group(group.key, group.value),
         ],
-      ],
-      if (_step != 1) Padding(padding: const EdgeInsets.only(top: 12), child: Text(widget.selectedIds.length.toString() + ' services selected', style: const TextStyle(fontWeight: FontWeight.w700, color: AirwayColors.primary))),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: current == null ? null : () => setState(() => _step = 2),
+          icon: const Icon(Icons.checklist_rounded),
+          label: Text(t('Review skills', 'कौशल देखें')),
+        ),
+      ] else if (current != null) ...[
+        Text(t('Select only the work you are trained for. Changes may need approval.',
+            'सिर्फ़ वही काम चुनें जिनका प्रशिक्षण मिला है। बदलाव के लिए मंज़ूरी लग सकती है।'), style: WorkerLook.small),
+        const SizedBox(height: 14),
+        DropdownButtonFormField<int>(
+          key: ValueKey(current.id), isExpanded: true, initialValue: current.id,
+          decoration: InputDecoration(labelText: t('Service', 'सेवा')),
+          items: selected.map((s) => DropdownMenuItem(
+            value: s.id, child: Text(s.title, overflow: TextOverflow.ellipsis),
+          )).toList(),
+          onChanged: (id) => setState(() => _skillServiceId = id),
+        ),
+        const SizedBox(height: 12),
+        _skills(current),
+        OutlinedButton.icon(
+          onPressed: () => setState(() => _step = 0), icon: const Icon(Icons.add),
+          label: Text(t('Add or change services', 'सेवाएँ जोड़ें या बदलें')),
+        ),
+      ] else
+        Text(t('Select at least one service.', 'कम से कम एक सेवा चुनें।')),
     ]);
   }
 
-  Widget _dot(int index, String label) {
-    final active = _step == index, done = _step > index;
-    final color = active || done ? AirwayColors.primary : AirwayColors.textSecondary;
-    return Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: Column(mainAxisSize: MainAxisSize.min, children: [
-      CircleAvatar(radius: 13, backgroundColor: color.withAlpha(24), child: Icon(done ? Icons.check : Icons.circle, size: 12, color: color)),
-      const SizedBox(height: 3),
-      Text(label, style: TextStyle(fontSize: 10, color: color, fontWeight: active ? FontWeight.w800 : FontWeight.w500)),
+  Widget _category(String root, List<Service> list) {
+    final count = _count(list);
+    final t = AirwayText.tr;
+    return Card(child: Column(children: [
+      ListTile(
+        leading: WorkerIcon(count == 0 ? Icons.grid_view_rounded : Icons.check_circle_outline),
+        title: Text(root),
+        subtitle: Text(t('$count of ${list.length} selected', '${list.length} में से $count चुनी गईं')),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () => _chooseCategory(root),
+      ),
+      const Divider(height: 1),
+      Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: _allTile(t('Select all', 'सभी चुनें'), list)),
+    ]));
+  }
+
+  Widget _group(String name, List<Service> list) {
+    final expanded = _query.trim().isNotEmpty || _expanded.contains(name);
+    final t = AirwayText.tr;
+    return Card(child: Column(children: [
+      ListTile(
+        title: Text(name),
+        subtitle: Text('${_count(list)} / ${list.length}'),
+        trailing: _query.trim().isNotEmpty ? null
+            : Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+        onTap: _query.trim().isNotEmpty ? null : () => setState(() {
+          if (!_expanded.remove(name)) _expanded.add(name);
+        }),
+      ),
+      if (expanded) ...[
+        const Divider(height: 1),
+        if (list.length > 1)
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: _allTile(t('Select group', 'पूरा समूह चुनें'), list)),
+        for (final service in list)
+          CheckboxListTile(
+            dense: true, controlAffinity: ListTileControlAffinity.leading,
+            value: widget.selectedIds.contains(service.id), title: Text(service.title),
+            onChanged: (value) {
+              if (value == true) {
+                widget.onServiceAdded(service.id);
+                setState(() => _skillServiceId = service.id);
+              } else {
+                widget.onServiceRemoved(service.id);
+              }
+            },
+          ),
+      ],
+    ]));
+  }
+
+  Widget _skills(Service service) {
+    final tasks = _tasks(service);
+    final chosen = widget.capabilities[service.id] ?? const <String>{};
+    final t = AirwayText.tr;
+    if (tasks.isEmpty) {
+      return Padding(padding: const EdgeInsets.only(bottom: 16), child: Text(
+        t('No additional skills to select for this service.', 'इस सेवा के लिए अलग से कौशल चुनने की ज़रूरत नहीं है।'),
+        style: WorkerLook.small,
+      ));
+    }
+    return Card(child: Column(children: [
+      ListTile(title: Text(t('Skills selected', 'चुने हुए कौशल')),
+          trailing: WorkerTag('${tasks.where(chosen.contains).length} / ${tasks.length}')),
+      for (final task in tasks)
+        CheckboxListTile(
+          value: chosen.contains(task), title: Text(task), dense: true,
+          onChanged: (value) => widget.onCapabilityChanged(service.id, task, value == true),
+        ),
     ]));
   }
 }
