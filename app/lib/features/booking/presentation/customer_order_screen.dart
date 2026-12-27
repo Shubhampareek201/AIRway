@@ -11,6 +11,8 @@ import 'package:airway/features/booking/presentation/booking_list_screen.dart';
 import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/features/booking/presentation/booking_schedule_screen.dart';
 import 'package:airway/features/payment/data/payment_api.dart';
+import 'package:airway/features/payment/data/customer_money.dart';
+import 'package:airway/features/payment/presentation/order_money_panel.dart';
 import 'package:airway/features/ratings/data/rating_api.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
@@ -31,13 +33,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
   static const line = AirwayColors.border;
 
   final Razorpay razorpay = Razorpay();
-  final TextEditingController walletAmountController = TextEditingController(text: '0.00');
   Map<String, dynamic>? order;
   List<Map<String, dynamic>> disputes = [];
   bool _disputesLoaded = false;
   final Set<int> _reworkResponding = {};
-  double walletBalance = 0;
-  bool walletLoading = true;
   bool loading = true;
   bool paying = false;
   bool _quoteResponding = false;
@@ -55,11 +54,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, onPaymentError);
     razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, onExternalWallet);
     loadOrder();
-    loadWalletBalance();
     refreshTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (mounted && !paying) {
         loadOrder(showLoader: false);
-        loadWalletBalance();
       }
     });
   }
@@ -67,7 +64,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
   @override
   void dispose() {
     refreshTimer?.cancel();
-    walletAmountController.dispose();
     razorpay.clear();
     super.dispose();
   }
@@ -85,22 +81,32 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
 
   double amount(dynamic value) => double.tryParse(value?.toString() ?? '') ?? 0;
 
-  double get selectedWalletAmount {
-    final value = double.tryParse(walletAmountController.text.trim());
-    return value == null || !value.isFinite ? 0 : value;
-  }
-
-  Future<void> loadWalletBalance() async {
+  Future<int?> reviewStage(String stage, int due, {
+    int? groupId, int? extraId, String? appointment,
+  }) async {
+    if (paying || due <= 0 || !mounted) return null;
+    setState(() => paying = true);
+    final attempts = moneyRows(order?['payments']).where((p) =>
+        p['stage'] == stage && p['status'] == 'pending' &&
+        p['appointment_group_id'] == groupId && p['extra_work_id'] == extraId);
+    int? available;
     try {
-      final result = await BookingApi.request('/api/v1/wallet/balance/');
-      if (!mounted) return;
-      setState(() {
-        walletBalance = amount(result['balance']);
-        walletLoading = false;
-      });
+      final data = await BookingApi.request('/api/v1/wallet/balance/');
+      available = parsePaise(data['balance']);
     } catch (_) {
-      if (mounted) setState(() => walletLoading = false);
+      // Wallet availability is optional for an online-only payment.
     }
+    if (!mounted) return null;
+    final selected = await reviewPayment(context,
+      title: appointment != null ? 'Appointment #$appointment · Balance'
+          : extraId != null ? 'Extra work #$extraId' : stageName(stage),
+      due: due, available: available, pending: attempts.isEmpty ? null : attempts.first,
+    );
+    if (selected == null && mounted) {
+      setState(() => paying = false);
+      loadOrder(showLoader: false);
+    }
+    return selected;
   }
 
 
@@ -134,45 +140,19 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
 
   Future<void> startExtraWorkPayment(Map<String, dynamic> proposal) async {
     final id = int.tryParse(proposal['id']?.toString() ?? '');
-    final total = amount(proposal['total_amount']);
-    if (id == null || total <= 0 || paying) return;
-    final walletController = TextEditingController(text: '0.00');
-    final walletAmount = await showDialog<double>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Pay for approved extra work'),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Total: ₹' + total.toStringAsFixed(2)),
-          const SizedBox(height: 12),
-          Text('Available AIRway wallet: ₹' + walletBalance.toStringAsFixed(2)),
-          const SizedBox(height: 8),
-          TextField(controller: walletController, keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: 'Use wallet amount (₹)', border: OutlineInputBorder())),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Pay later')),
-          FilledButton(onPressed: () {
-            final value = double.tryParse(walletController.text.trim());
-            if (value == null || !value.isFinite || value < 0 || value > walletBalance || value > total ||
-                (value * 100).roundToDouble() != value * 100) {
-              ScaffoldMessenger.of(dialogContext).showSnackBar(const SnackBar(content: Text('Enter a valid wallet amount within your available balance and proposal total.')));
-              return;
-            }
-            Navigator.pop(dialogContext, value);
-          }, child: const Text('Continue')),
-        ],
-      ),
-    );
-    walletController.dispose();
-    if (walletAmount == null || !mounted) return;
-    setState(() { paying = true; _currentExtraWorkId = id; });
+    final due = paise(proposal['total_amount']);
+    if (id == null || due <= 0 || paying) return;
+    final wallet = await reviewStage('extra_work', due, extraId: id);
+    if (wallet == null || !mounted) return;
+    _currentExtraWorkId = id;
     try {
-      final payment = await PaymentApi.createExtraWorkPayment(id, walletAmount: walletAmount.toStringAsFixed(2));
-      await loadWalletBalance();
+      final payment = await PaymentApi.createExtraWorkPayment(id,
+          walletAmount: decimalAmount(wallet), expectedAmount: decimalAmount(due));
+      if (!mounted) return;
       if (payment['already_paid'] == true || payment['payment_status']?.toString() == 'paid') {
-        if (!mounted) return;
         setState(() { paying = false; _currentExtraWorkId = null; });
         await loadOrder(showLoader: false);
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Extra-work payment is complete.')));
         return;
       }
@@ -188,7 +168,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       if (mounted) {
         setState(() { paying = false; _currentExtraWorkId = null; });
         await loadOrder(showLoader: false);
-        await loadWalletBalance();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not start extra-work payment: ' + e.toString())));
       }
@@ -211,9 +190,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F4FF),
+        color: pale,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE5DDFB)),
+        border: Border.all(color: line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -228,7 +207,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
           ]),
           const SizedBox(height: 7),
           for (var index = 0; index < refunds.length; index++) ...[
-            if (index > 0) const Divider(height: 12, color: Color(0xFFE5DDFB)),
+            if (index > 0) const Divider(height: 12, color: line),
             _refundRow(refunds[index]),
           ],
         ],
@@ -245,7 +224,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       for (final proposal in proposals)
         Container(
           margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(color: const Color(0xFFFBFAFF), borderRadius: BorderRadius.circular(15), border: Border.all(color: AirwayColors.border)),
+          decoration: BoxDecoration(color: const Color(0xFFF7FAF8), borderRadius: BorderRadius.circular(15), border: Border.all(color: AirwayColors.border)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               const Icon(Icons.add_task_rounded, color: accent, size: 18), const SizedBox(width: 7),
@@ -277,7 +256,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
               ),
             ),
             _extraWorkRefundSection(row, proposal),
-            if (proposal['status'] == 'pending_customer') ...[
+            if (row['booking_status'] != 'cancelled' && proposal['status'] == 'pending_customer') ...[
               const SizedBox(height: 10),
               if (_extraWorkBusyId == proposal['id'])
                 const Center(child: CircularProgressIndicator())
@@ -297,7 +276,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                   ).then((choice) { if (choice != null) respondToExtraWork(proposal, 'approve', paymentChoice: choice); }),
                     child: const Text('Approve')),
                 ]),
-            ] else if (proposal['status'] == 'approved' && proposal['payment_choice'] == 'separate' && proposal['payment_status'] != 'paid') ...[
+              ] else if (row['booking_status'] != 'cancelled' && proposal['status'] == 'approved' &&
+                  proposal['payment_choice'] == 'separate' && proposal['payment_status'] == 'pending') ...[
               const SizedBox(height: 8),
               SizedBox(width: double.infinity, child: OutlinedButton.icon(
                 onPressed: paying ? null : () => startExtraWorkPayment(proposal),
@@ -333,49 +313,22 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     final stage = selectedGroup != null
         ? 'balance'
         : advanceReady ? 'advance' : balanceReady ? 'balance' : 'legacy';
+    final due = paise(selectedGroup != null ? selectedGroup['balance_due']
+        : order?[advanceReady ? 'advance_due' : balanceReady ? 'balance_due' : 'legacy_payment_due']);
+    final wallet = await reviewStage(stage, due, groupId: appointmentGroupId,
+        appointment: selectedGroup?['group_number']?.toString());
+    if (wallet == null || !mounted) return;
     _currentPaymentStage = stage;
-    final stageDue = selectedGroup != null
-        ? amount(selectedGroup['balance_due'])
-        : amount(order == null
-            ? null
-            : order![advanceReady
-                ? 'advance_due'
-                : balanceReady ? 'balance_due' : 'legacy_payment_due']);
-    final rawWalletAmount = walletAmountController.text.trim();
-    final parsedWalletAmount = rawWalletAmount.isEmpty ? 0.0 : double.tryParse(rawWalletAmount);
-    if (parsedWalletAmount == null || !parsedWalletAmount.isFinite) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Enter a valid wallet amount.', 'वॉलेट की सही राशि दर्ज करें।'))),
-      );
-      return;
-    }
-    final walletAmount = selectedGroup != null
-        ? parsedWalletAmount.clamp(0.0, stageDue).toDouble()
-        : parsedWalletAmount;
-    if (walletAmount < 0 || walletAmount > walletBalance || walletAmount > stageDue) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Enter a wallet amount within your available balance and the amount due now.', 'उपलब्ध वॉलेट बैलेंस और अभी देय राशि के भीतर रकम दर्ज करें।'))),
-      );
-      return;
-    }
-    if ((walletAmount * 100).roundToDouble() != walletAmount * 100) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Wallet amount can have at most two decimal places.', 'वॉलेट राशि में अधिकतम दो दशमलव स्थान हो सकते हैं।'))),
-      );
-      return;
-    }
-
-    setState(() => paying = true);
     try {
       final payment = await PaymentApi.createOrderForParent(
         widget.orderId,
-        walletAmount: walletAmount.toStringAsFixed(2),
+        walletAmount: decimalAmount(wallet),
+        expectedAmount: decimalAmount(due),
         stage: stage,
         appointmentGroupId: appointmentGroupId,
       );
-      await loadWalletBalance();
+      if (!mounted) return;
       if (payment['fully_paid_by_wallet'] == true || payment['already_paid'] == true) {
-        if (!mounted) return;
         setState(() => paying = false);
         await loadOrder();
         if (!mounted) return;
@@ -387,8 +340,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             title: Text(AirwayText.tr('Payment successful', 'भुगतान सफल')),
             content: Text(
               paidByWallet
-                  ? 'Your ${_currentPaymentStage == 'advance' ? '30% advance' : _currentPaymentStage == 'balance' ? 'final 70% balance' : 'full payment'} was paid using your AIRway wallet.'
-                  : 'Your ${_currentPaymentStage == 'advance' ? '30% advance' : _currentPaymentStage == 'balance' ? 'final 70% balance' : 'full payment'} has already been paid.',
+                  ? '${stageName(stage)} of ₹${decimalAmount(due)} paid from your AIRway wallet.'
+                  : '${stageName(stage)} has already been paid.',
             ),
             actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(AirwayText.tr('Done', 'हो गया')))],
           ),
@@ -415,7 +368,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => paying = false);
-        loadWalletBalance();
+        loadOrder(showLoader: false);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Could not start payment: $e', 'भुगतान शुरू नहीं हो सका: $e'))));
       }
     }
@@ -451,7 +404,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         _currentExtraWorkId = null;
       });
       await loadOrder(showLoader: false);
-      await loadWalletBalance();
       if (!mounted) return;
       if (extraWorkId != null) {
         final extraPaid = verification['status']?.toString().toLowerCase() == 'paid';
@@ -477,12 +429,12 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       final title = paid
           ? 'Payment successful'
           : refunded
-              ? 'Payment refunded'
+              ? 'Payment reversal'
               : 'Payment not confirmed';
       final message = paid
-          ? 'Your ${_currentPaymentStage == 'advance' ? '30% advance' : 'final 70% balance'} has been verified successfully.'
+          ? '${stageName(_currentPaymentStage)} verified. Your payment details are in this order.'
           : refunded
-              ? 'The late payment was refunded because the wallet funds were no longer available. You can retry checkout.'
+              ? 'This payment could not be applied. Check the reversal status in your payment history.'
               : 'Razorpay returned control, but AIRway has not confirmed this payment as paid. Do not pay again yet. Refresh your order or contact support if the status does not update.';
 
       showDialog<void>(
@@ -509,7 +461,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
           _currentExtraWorkId = null;
         });
         await loadOrder(showLoader: false);
-        await loadWalletBalance();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AirwayText.tr('Payment verification is still unresolved: $e', 'भुगतान वेरिफ़िकेशन अभी स्पष्ट नहीं है: $e'))),
@@ -524,10 +475,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       paying = false;
       _currentExtraWorkId = null;
     });
-    loadWalletBalance();
     loadOrder(showLoader: false);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(response.message ?? 'Payment was not completed. You can try again.')),
+      const SnackBar(content: Text('Payment not confirmed. If debited, check the order status before paying again.')),
     );
   }
 
@@ -880,13 +830,14 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     final lateFeeApplies = cancellationPolicy['late_fee_applies'] == true;
     final lateFeePercent = cancellationPolicy['late_fee_percent']?.toString() ?? '30';
     final reasonController = TextEditingController();
-    final cancellationMessage = lateFeeApplies
-        ? 'This is within AIRway’s late-cancellation window. $lateFeePercent% of the already-paid advance will be retained as the cancellation fee; the remaining eligible amount will be refunded. Refund status will appear in this order.'
-        : 'Do you want to cancel $service? Any eligible captured payment will be sent for refund. Refund status will appear in this order.';
+    final cancellationMessage = 'Cancel $service?' +
+        (lateFeeApplies ? ' A $lateFeePercent% fee applies to the eligible paid advance.' : '') +
+        cancellationPreview([row]);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(AirwayText.tr('Cancel this service?', 'यह सेवा रद्द करें?')),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1049,13 +1000,14 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     final lateFeePercent = lateFeeApplies
         ? (lateFeeRows.first['cancellation_policy'] as Map)['late_fee_percent']?.toString() ?? '30'
         : '30';
-    final cancellationMessage = lateFeeApplies
-        ? 'At least one service in this appointment is within AIRway’s late-cancellation window. $lateFeePercent% of the already-paid advance for each affected service will be retained as the cancellation fee; remaining eligible amounts will be refunded. Other appointments in this order will remain unchanged.'
-        : 'All services in this appointment will be cancelled. Other appointments in this order will remain unchanged. Eligible refunds will be processed separately.';
+    final cancellationMessage = 'All services in this appointment will be cancelled. Other appointments stay unchanged.' +
+        (lateFeeApplies ? ' A $lateFeePercent% fee applies to affected paid advances.' : '') +
+        cancellationPreview(groupRows.where((r) => r['booking_status'] != 'cancelled').toList());
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(AirwayText.tr('Cancel this appointment?', 'यह अपॉइंटमेंट रद्द करें?')),
+        scrollable: true,
         content: Text(cancellationMessage),
         actions: [
           TextButton(
@@ -1326,7 +1278,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                       ],
                     ),
                   ),
-                  Text('₹${amount(visit['prepaid_amount']).toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.w700, color: ink)),
+                  Text('₹${amount(visit['prepaid_amount']).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700, color: ink)),
                 ],
               ),
             ),
@@ -1379,17 +1331,16 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     final legacyReady = order?['ready_for_legacy_payment'] == true;
     final hasAppointmentGroups =
         (order?['appointment_groups'] as List? ?? []).isNotEmpty;
-    final ready = advanceReady || balanceReady || legacyReady;
     final footerPaymentReady =
         advanceReady || (balanceReady && !hasAppointmentGroups) || legacyReady;
     final advancePaid = order?['advance_paid'] == true;
-    final paid = order?['balance_paid'] == true || order?['legacy_paid'] == true || order?['status'] == 'paid';
+    final money = moneySummary(order!);
+    final cancelled = money['cancelled'] == true || order?['status'] == 'cancelled';
+    final paid = money['fully_paid'] == true || (money.isEmpty && order?['legacy_paid'] == true);
     final total = amount(order?['total_amount']);
     final orderSubtotal = amount(order?['subtotal']);
     final orderDiscount = amount(order?['discount_amount']);
     final orderTax = amount(order?['tax_amount']);
-    final advanceTotal = amount(order?['advance_total']);
-    final balanceTotal = amount(order?['balance_total']);
     final campaignRows = (order?['campaigns'] as List? ?? [])
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
@@ -1418,44 +1369,13 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             : 'legacy_payment_due';
     final dueNow = amount(order == null ? null : order![dueNowKey]);
     final advancePercentage = double.tryParse(order?['advance_percentage']?.toString() ?? '30') ?? 30.0;
-    final balancePercentage = 100.0 - advancePercentage;
     final acceptedInspectionQuote = rows.any((row) =>
         row['quote'] is Map && row['quote']['status'] == 'accepted');
-    final advancePercentLabel = advancePercentage == advancePercentage.roundToDouble()
-        ? advancePercentage.toStringAsFixed(0)
-        : advancePercentage.toStringAsFixed(1);
-    final balancePercentLabel = balancePercentage == balancePercentage.roundToDouble()
-        ? balancePercentage.toStringAsFixed(0)
-        : balancePercentage.toStringAsFixed(1);
-    final initialPaymentLabel = acceptedInspectionQuote ? 'initial payment' : '$advancePercentLabel% advance';
-    final stageLabel = advanceReady ? initialPaymentLabel
-        : balanceReady ? (acceptedInspectionQuote ? 'Remaining balance' : 'Final $balancePercentLabel% balance')
-        : 'Full payment';
     return Column(children: [
       Expanded(child: ListView(
         padding: const EdgeInsets.all(18),
         children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(20)),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(paid ? 'Payment complete' : balanceReady ? 'An appointment is complete' : advancePaid ? 'Your professionals are being arranged' : advanceReady ? 'Confirm your order' : legacyReady ? 'Complete your payment' : 'Payment required',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: ink)),
-              const SizedBox(height: 6),
-              Text(paid ? 'Your order is fully paid.' : balanceReady
-                  ? 'One or more appointments are complete. Pay each completed appointment balance; other appointments continue independently.'
-                  : advancePaid
-                      ? 'Your $initialPaymentLabel is received. Worker matching and service progress will appear here.'
-                      : advanceReady
-                          ? 'Pay $initialPaymentLabel now to start worker matching. The remaining balance is due only after all services are completed and verified.'
-                          : legacyReady
-                              ? 'This order was created before staged payments. Complete the remaining full payment to confirm it.'
-                              : 'Pay the $initialPaymentLabel to start worker matching. This page refreshes automatically.',
-                  style: const TextStyle(color: sub, height: 1.4)),
-              const SizedBox(height: 12),
-              Text(AirwayText.tr('Order total ₹${total.toStringAsFixed(0)}', 'ऑर्डर कुल ₹${total.toStringAsFixed(0)}'), style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w900, color: accent)),
-            ]),
-          ),
+          OrderMoneyPanel(order!, onStatement: () => showOrderStatement(context, order!)),
           if (orderSubtotal > 0 || orderDiscount > 0 || orderTax > 0) ...[
             Container(
               width: double.infinity,
@@ -1472,27 +1392,24 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                   const SizedBox(height: 10),
                   _orderPriceRow('Service subtotal', orderSubtotal),
                   if (orderDiscount > 0) ...[
-                    _orderPriceRow('Campaign savings', -orderDiscount, valueColor: const Color(0xFF2E7D52)),
+                    _orderPriceRow('Offer savings', -orderDiscount, valueColor: const Color(0xFF2E7D52)),
                     for (final campaign in campaignRows)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
-                          campaign['name']?.toString() ?? 'Applied offer',
+                        offerLine(campaign),
                           style: const TextStyle(color: sub, fontSize: 11),
                         ),
                       ),
                   ],
                   _orderPriceRow('Taxes', orderTax),
                   const Divider(height: 20),
-                  _orderPriceRow('Total after offer', total, isTotal: true),
-                  if (order?['is_staged_payment'] == true) ...[
-                    const SizedBox(height: 8),
-                    _orderPriceRow(
-                      advancePaid ? 'Advance received' : (acceptedInspectionQuote ? 'Initial payment' : '$advancePercentLabel% advance'),
-                      advanceTotal,
-                    ),
-                    _orderPriceRow('Remaining balance', balanceTotal),
-                  ],
+                  _orderPriceRow('Order total', total, isTotal: true),
+                  if (paise(money['approved_extra_total']) > 0)
+                    _orderPriceRow('Approved extras (additional)', amount(money['approved_extra_total'])),
+                  if (cancelled || order?['status'] == 'partially_cancelled')
+                    const Text('Original prices are shown here. See payments and refunds above for the actual amounts.',
+                        style: TextStyle(color: sub, fontSize: 12)),
                 ],
               ),
             ),
@@ -1536,7 +1453,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             ),
           ],
           const SizedBox(height: 14),
-          orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true, advancePercentage.round(), acceptedInspectionQuote),
+          if (!cancelled) orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true, advancePercentage, acceptedInspectionQuote),
           const SizedBox(height: 14),
           appointmentGroupsOverview(rows),
           if (order?['recurring_wash_plan'] is Map) ...[
@@ -1558,101 +1475,21 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             const SizedBox(height: 10),
           ],
           for (final row in rows) serviceRow(row),
-          if (ready && !paid) ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(14)),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(stageLabel, style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
-                const SizedBox(height: 5),
-                Text(AirwayText.tr('Order total ₹${total.toStringAsFixed(2)}', 'ऑर्डर कुल ₹${total.toStringAsFixed(2)}'), style: const TextStyle(color: sub)),
-                const SizedBox(height: 3),
-                Text(AirwayText.tr('Due now ₹${dueNow.toStringAsFixed(2)}', 'अभी देय ₹${dueNow.toStringAsFixed(2)}'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: accent)),
-              ]),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(AirwayText.tr('AIRway wallet', 'AIRway वॉलेट'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ink)),
-                  const SizedBox(height: 5),
-                  Text(
-                    walletLoading
-                        ? AirwayText.tr('Loading available balance…', 'उपलब्ध बैलेंस लोड हो रहा है…')
-                        : AirwayText.tr('Available balance: ₹${walletBalance.toStringAsFixed(2)}', 'उपलब्ध बैलेंस: ₹${walletBalance.toStringAsFixed(2)}'),
-                    style: const TextStyle(color: sub, fontSize: 13),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: walletAmountController,
-                    enabled: !walletLoading,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      labelText: AirwayText.tr('Use wallet amount (₹)', 'वॉलेट से इस्तेमाल की राशि (₹)'),
-                      hintText: '0.00',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.account_balance_wallet_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(AirwayText.tr('Amount due now', 'अभी देय राशि'), style: TextStyle(color: sub)),
-                      Text('₹${dueNow.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700, color: ink)),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(AirwayText.tr('Wallet applied', 'वॉलेट से भुगतान'), style: TextStyle(color: sub)),
-                      Text('− ₹${selectedWalletAmount.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700, color: ink)),
-                    ],
-                  ),
-                  const Divider(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(AirwayText.tr('Pay online', 'ऑनलाइन भुगतान करें'), style: TextStyle(fontWeight: FontWeight.w900, color: ink)),
-                      Text(
-                        '₹${(dueNow - selectedWalletAmount).clamp(0, dueNow).toStringAsFixed(2)}',
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: accent),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
         ],
       )),
       Container(
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
         decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: line))),
         child: SafeArea(top: false, child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (footerPaymentReady && !paid)
+          if (footerPaymentReady && !paid && !cancelled) ...[
             SizedBox(width: double.infinity, child: FilledButton(
               onPressed: paying ? null : startPayment,
-              child: paying ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : Text(
-                  selectedWalletAmount > 0 && selectedWalletAmount >= dueNow
-                      ? AirwayText.tr('Pay with AIRway wallet', 'AIRway वॉलेट से भुगतान करें')
-                      : AirwayText.tr('Pay ₹${(dueNow - selectedWalletAmount).clamp(0, dueNow).toStringAsFixed(2)}', '₹${(dueNow - selectedWalletAmount).clamp(0, dueNow).toStringAsFixed(2)} का भुगतान करें'),
-                ),
+              child: paying
+                  ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : Text(AirwayText.tr('Review payment · ₹${dueNow.toStringAsFixed(2)}', 'भुगतान देखें · ₹${dueNow.toStringAsFixed(2)}')),
             )),
-          if (!ready && !paid)
-            Text(AirwayText.tr('Pay the 30% advance to start worker matching. The remaining 70% is due after all active services are verified.', 'वर्कर मिलान शुरू करने के लिए 30% अग्रिम दें। बाकी 70% सभी सक्रिय सेवाओं के वेरिफ़ाई होने के बाद देय होगा।'), textAlign: TextAlign.center, style: TextStyle(color: sub, fontSize: 12)),
-          if (paid)
-            Text(AirwayText.tr('Paid successfully', 'भुगतान सफलतापूर्वक हो गया'), style: TextStyle(color: Color(0xFF2E7D52), fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
+            const SizedBox(height: 8),
+          ],
           SizedBox(width: double.infinity, child: OutlinedButton(
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BookingListScreen())),
             child: Text(AirwayText.tr('View My Bookings', 'मेरी बुकिंग देखें')),
@@ -1751,6 +1588,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                         style: const TextStyle(color: sub, fontSize: 12),
                       ),
                     ),
+                  if (paise(group['balance_due']) > 0 && group['ready_for_balance'] != true)
+                    Padding(padding: const EdgeInsets.only(left: 37, top: 6),
+                      child: Text('Due later · ${rupees(group['balance_due'])}',
+                          style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700))),
                   if (group['ready_for_balance'] == true && groupId != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 37, top: 5),
@@ -1848,10 +1689,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     );
   }
 
-  Widget orderProgress(List<Map<String, dynamic>> rows, bool paid, bool advancePaid, bool staged, int advancePercentage, bool acceptedInspectionQuote) {
-    final balancePercentage = 100 - advancePercentage;
-    final firstPaymentLabel = acceptedInspectionQuote ? 'Initial payment' : '$advancePercentage% advance';
-    final remainingLabel = acceptedInspectionQuote ? 'Remaining balance' : 'Remaining $balancePercentage%';
+  Widget orderProgress(List<Map<String, dynamic>> rows, bool paid, bool advancePaid, bool staged, double advancePercentage, bool acceptedInspectionQuote) {
+    final percent = advancePercentage.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+    final firstPaymentLabel = acceptedInspectionQuote ? 'Initial payment' : '$percent% advance';
+    const remainingLabel = 'Remaining balance';
     final activeRows = rows
         .where((row) => row['booking_status']?.toString() != 'cancelled')
         .toList();
@@ -1867,7 +1708,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             (firstPaymentLabel, advancePaid ? 'Initial payment verified.' : 'Pay the initial amount to start worker matching.', advancePaid),
             ('Professionals assigned', assigned ? 'Every service has a professional.' : 'Waiting for worker acceptance.', assigned),
             ('Service completion', completed ? 'All services are verified with customer OTP.' : 'Each service is verified after the customer shares a code.', completed),
-            (remainingLabel, paid ? 'Final balance paid. Order complete.' : completed ? 'Final balance is now due.' : 'Unlocked after all active services are verified.', paid),
+          (remainingLabel, paid ? 'All balances paid.' : 'Review each balance when its appointment is ready.', paid),
           ]
         : <(String, String, bool)>[
             ('Order placed', 'Your service request is received.', true),
@@ -1910,9 +1751,12 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         Row(children: [
           Expanded(child: Text(snapshot['service_title']?.toString() ?? 'Service',
               style: const TextStyle(fontWeight: FontWeight.w800, color: ink))),
-          Text('₹' + amount(row['line_total']).toStringAsFixed(0),
+          Text('₹' + amount(row['line_total']).toStringAsFixed(2),
               style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
         ]),
+          if (paise(row['discount_amount']) > 0)
+            Text('Offer included · −${rupees(row['discount_amount'])}',
+                style: const TextStyle(fontSize: 12, color: accent)),
         if (row['appointment_group_number'] != null)
           Padding(
             padding: const EdgeInsets.only(top: 5),
@@ -2393,9 +2237,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F4FF),
+        color: pale,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5DDFB)),
+        border: Border.all(color: line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2409,7 +2253,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
           ),
           const SizedBox(height: 9),
           for (var index = 0; index < refunds.length; index++) ...[
-            if (index > 0) const Divider(height: 16, color: Color(0xFFE5DDFB)),
+            if (index > 0) const Divider(height: 16, color: line),
             _refundRow(refunds[index]),
           ],
         ],
@@ -2417,51 +2261,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     );
   }
 
-  Widget _refundRow(Map<String, dynamic> refund) {
-    final status = refund['status']?.toString() ?? 'pending';
-    final reason = refund['reason']?.toString() ?? '';
-    final statusText = switch (status) {
-      'processed' => 'Refund completed',
-      'failed' => 'Refund needs attention',
-      'processing' => 'Refund processing',
-      _ => 'Refund pending',
-    };
-    final statusColor = switch (status) {
-      'processed' => const Color(0xFF167447),
-      'failed' => const Color(0xFFB3261E),
-      'processing' => const Color(0xFF946200),
-      _ => const Color(0xFF52665A),
-    };
-    final reasonText = switch (reason) {
-      'platform_unfulfilled' => 'AIRway could not fulfil this service',
-      'admin_adjustment' => 'AIRway adjustment',
-      'dispute_resolution' => 'Dispute resolution',
-      'recurring_plan_cancellation' => 'Unused recurring plan visits',
-      _ => 'Service cancellation',
-    };
-    final amountValue = amount(refund['amount']);
-    final walletValue = amount(refund['wallet_amount']);
-    final gatewayValue = amount(refund['gateway_amount']);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(child: Text(statusText, style: TextStyle(fontWeight: FontWeight.w800, color: statusColor))),
-            Text('₹${amountValue.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w900, color: accent)),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(reasonText, style: const TextStyle(color: sub, fontSize: 12)),
-        Text(AirwayText.tr('AIRway wallet: ₹${walletValue.toStringAsFixed(2)}', 'AIRway वॉलेट: ₹${walletValue.toStringAsFixed(2)}'), style: const TextStyle(color: sub, fontSize: 12)),
-        Text(AirwayText.tr('Original payment method: ₹${gatewayValue.toStringAsFixed(2)}', 'मूल भुगतान माध्यम: ₹${gatewayValue.toStringAsFixed(2)}'), style: const TextStyle(color: sub, fontSize: 12)),
-        if (status == 'failed' && (refund['failure_reason']?.toString().isNotEmpty ?? false)) ...[
-          const SizedBox(height: 4),
-          Text(refund['failure_reason'].toString(), style: const TextStyle(color: Color(0xFFB3261E), fontSize: 12)),
-        ],
-      ],
-    );
-  }
+  Widget _refundRow(Map<String, dynamic> refund) => RefundRecord(refund);
 
   Widget emptyState(String title, String message, IconData icon, VoidCallback action) => Center(
     child: Padding(

@@ -89,33 +89,34 @@ class WalletApi {
         .toList();
   }
 
-  static Future<WalletTransactionModel> topUp({
-    required double amount,
-    String? referenceId,
+  static Future<Map<String, dynamic>> startTopUp({
+    required String amount,
+    int? resumeId,
   }) async {
     final result = await request(
       '/api/v1/wallet/top-up/',
       method: 'POST',
-      data: {
-        'amount': amount,
-        if (referenceId != null) 'reference_id': referenceId,
-      },
+      data: {'amount': amount, if (resumeId != null) 'resume_transaction_id': resumeId},
     );
-    if (result.status != 201) {
+    if (result.status != 201 && result.status != 200) {
       throw Exception(_errorMessage(result.body, 'Top-up failed.'));
     }
-    return WalletTransactionModel.fromMap(result.body as Map<String, dynamic>);
+    return Map<String, dynamic>.from(result.body as Map);
   }
 
   static Future<WalletTransactionModel> confirmTopUp({
     required int transactionId,
-    String? razorpayPaymentId,
+    required String razorpayPaymentId,
+    required String razorpayOrderId,
+    required String razorpaySignature,
   }) async {
     final result = await request(
       '/api/v1/wallet/top-up/$transactionId/confirm/',
       method: 'POST',
       data: {
-        if (razorpayPaymentId != null) 'razorpay_payment_id': razorpayPaymentId,
+        'razorpay_payment_id': razorpayPaymentId,
+        'razorpay_order_id': razorpayOrderId,
+        'razorpay_signature': razorpaySignature,
       },
     );
     if (result.status != 200) {

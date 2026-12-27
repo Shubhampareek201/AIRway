@@ -68,21 +68,20 @@ def _allocate_discount(lines, discount):
     subtotal = sum((line["remaining"] for line in lines), ZERO)
     if subtotal <= ZERO or discount <= ZERO:
         return {}
+    if discount > subtotal:
+        return {}
     allocation = {}
-    assigned = ZERO
-    for index, line in enumerate(lines):
-        if index == len(lines) - 1:
-            amount = discount - assigned
-        else:
-            amount = (discount * line["remaining"] / subtotal).quantize(
-                CENT, rounding=ROUND_HALF_UP
-            )
-            amount = min(amount, line["remaining"])
-            assigned += amount
-        if amount < ZERO or amount > line["remaining"]:
-            return {}
+    remaining = discount
+    future = subtotal
+    for line in lines:
+        capacity = line["remaining"]
+        future -= capacity
+        target = (discount * capacity / subtotal).quantize(CENT, rounding=ROUND_HALF_UP)
+        # Keep each discount bounded while leaving enough room for every last paisa.
+        amount = min(capacity, remaining, max(target, remaining - future))
         allocation[line["key"]] = amount
-    return allocation
+        remaining -= amount
+    return allocation if not remaining else {}
 
 
 def _contribution_floor_passes(lines, allocation, previous_discounts):
@@ -207,6 +206,7 @@ def evaluate_customer_campaigns(*, customer, zone, lines, now=None):
             "campaign_id": campaign.pk,
             "name": campaign.name,
             "discount_amount": discount,
+            "line_discounts": {key: str(value) for key, value in allocation.items() if value > ZERO},
             "allow_stacking": campaign.allow_stacking,
         })
         if not campaign.allow_stacking:
@@ -354,6 +354,7 @@ def build_customer_cart_campaign_preview(*, cart):
             "subtotal": "0.00", "discount_amount": "0.00",
             "tax_amount": "0.00", "total_amount": "0.00",
             "advance_amount": "0.00", "balance_amount": "0.00",
+            "advance_percentage": str(getattr(settings, "ORDER_ADVANCE_PERCENTAGE", 30)),
             "applied_campaigns": [],
         }
 
@@ -372,7 +373,6 @@ def build_customer_cart_campaign_preview(*, cart):
     subtotal = ZERO
     for item in items:
         quantity = item.quantity
-        snapshot = item.pricing_snapshot or {}
         variant_price = (
             Decimal(str(item.variant.price)) if item.variant_id else ZERO
         )
@@ -399,6 +399,9 @@ def build_customer_cart_campaign_preview(*, cart):
             quantity=quantity,
             booking_mode=item.service.booking_mode,
         )
+        # Checkout has no fixed payout snapshot for quote or inspection services.
+        if item.service.pricing_type == item.service.PricingType.QUOTE or item.service.booking_mode == "inspection":
+            payout = None
         lines.append({
             "key": str(item.pk),
             "service": item.service,
@@ -432,6 +435,7 @@ def build_customer_cart_campaign_preview(*, cart):
         "discount_amount": str(discount_amount),
         "tax_amount": str(tax_amount),
         "total_amount": str(total_amount.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "advance_percentage": str(advance_percentage),
         "advance_amount": str(advance_amount),
         "balance_amount": str((total_amount - advance_amount).quantize(CENT, rounding=ROUND_HALF_UP)),
         "applied_campaigns": [

@@ -114,6 +114,7 @@ def _process_verified_payment(
                 from apps.bookings.models import BookingExtraWork
                 extra_work_due = BookingExtraWork.objects.filter(
                     booking__order_item__order=staged_order,
+                    booking_id__in=active_items_query.values_list("booking_id", flat=True),
                     status=BookingExtraWork.Status.APPROVED,
                     payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
                     payment_status="pending",
@@ -268,12 +269,20 @@ def _process_verified_payment(
                         status=status.HTTP_502_BAD_GATEWAY,
                     )
 
-        if payment.order_id and payment.stage == Payment.Stage.ADVANCE:
-            advance_order = Order.objects.select_for_update().get(pk=payment.order_id)
-            has_active_services = advance_order.items.exclude(
-                booking__status=Booking.Status.CANCELLED
-            ).exists()
-            if advance_order.status == Order.Status.CANCELLED or not has_active_services:
+        if payment.order_id and payment.stage in (Payment.Stage.ADVANCE, Payment.Stage.EXTRA_WORK):
+            parent = Order.objects.select_for_update().get(pk=payment.order_id)
+            active = parent.items.exclude(booking__status=Booking.Status.CANCELLED)
+            if payment.stage == Payment.Stage.EXTRA_WORK:
+                from apps.bookings.models import BookingExtraWork
+                eligible = BookingExtraWork.objects.select_for_update().filter(
+                    pk=payment.extra_work_id, booking_id__in=active.values("booking_id"),
+                    status=BookingExtraWork.Status.APPROVED,
+                    payment_choice=BookingExtraWork.PaymentChoice.SEPARATE,
+                    payment_status="pending", total_amount=payment.wallet_amount + payment.amount,
+                ).exists()
+            else:
+                eligible = active.exists()
+            if parent.status == Order.Status.CANCELLED or not eligible:
                 try:
                     refund = {"status": "wallet_only"}
                     if razorpay_payment_id and payment.amount > 0:
@@ -290,7 +299,7 @@ def _process_verified_payment(
                                     "amount": remaining,
                                     "notes": {
                                         "airway_payment_id": str(payment.pk),
-                                        "reason": "Order cancelled before advance settlement",
+                                        "reason": "Service no longer payable before settlement",
                                     },
                                 },
                             )
@@ -302,7 +311,7 @@ def _process_verified_payment(
                         from apps.wallet.services import release_wallet_reservation
                         release_wallet_reservation(
                             payment,
-                            reason="Order cancelled before advance settlement.",
+                            reason="Service no longer payable before settlement.",
                         )
                     payment.razorpay_payment_id = razorpay_payment_id
                     payment.status = Payment.Status.REFUNDED
@@ -310,7 +319,7 @@ def _process_verified_payment(
                     payment.raw_response = {
                         **(payment.raw_response or {}),
                         "automatic_refund": refund,
-                        "reason": "Order was cancelled before worker dispatch.",
+                        "reason": "Service no longer payable before settlement.",
                         "refunded_at": timezone.now().isoformat(),
                         "source": source,
                     }
@@ -318,19 +327,19 @@ def _process_verified_payment(
                     Notification.objects.create(
                         user=payment.customer,
                         type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                        title="Advance payment refunded",
-                        body="Your advance payment was reversed because the order had no active services remaining.",
+                        title="Payment reversal",
+                        body="This payment could not be applied to the service. See your order for reversal details.",
                         channel=Notification.Channel.IN_APP,
                         data={"order_id": payment.order_id, "payment_id": payment.pk},
                     )
                     return Response(
-                        {"detail": "Advance payment was reversed because the order was cancelled.", "status": payment.status, "payment_id": payment.pk},
+                        {"detail": "Payment reversed because the service is no longer payable.", "status": payment.status, "payment_id": payment.pk},
                         status=status.HTTP_200_OK,
                     )
                 except Exception:
-                    logger.exception("Could not automatically refund advance for cancelled order %s", payment.order_id)
+                    logger.exception("Could not automatically reverse payment for order %s", payment.order_id)
                     return Response(
-                        {"detail": "Advance payment was captured but automatic refund could not be confirmed. AIRway support must reconcile it.", "payment_id": payment.pk},
+                        {"detail": "Payment was captured but automatic refund could not be confirmed. AIRway support must reconcile it.", "payment_id": payment.pk},
                         status=status.HTTP_502_BAD_GATEWAY,
                     )
 
@@ -406,6 +415,7 @@ def _process_verified_payment(
                 payment.status = Payment.Status.REFUNDED
                 payment.failed_at = timezone.now()
                 payment.raw_response = {
+                    **(payment.raw_response or {}),
                     "razorpay_order_id": razorpay_order_id,
                     "razorpay_payment_id": razorpay_payment_id,
                     "automatic_refund": refund,
@@ -511,11 +521,12 @@ def _process_verified_payment(
                         parent_order.save(update_fields=["status", "updated_at"])
                     from apps.bookings.dispatcher import DispatcherService
                     DispatcherService.dispatch_order(parent_order)
-                message = f"Your 30% advance for AIRway order #{parent_order.id} was received. We are arranging your services."
+                message = f"Your advance payment for AIRway order #{parent_order.id} was received. We are arranging your services."
             elif payment.stage == Payment.Stage.BALANCE:
                 from apps.bookings.models import BookingExtraWork
                 extra_work_due = BookingExtraWork.objects.filter(
                     booking__order_item__order=parent_order,
+                    booking_id__in=[row.booking_id for row in order_items if row.booking.status != Booking.Status.CANCELLED],
                     status=BookingExtraWork.Status.APPROVED,
                     payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
                     payment_status="pending",
@@ -874,12 +885,11 @@ class VerifyPaymentView(APIView):
                 payment.status = Payment.Status.FAILED
                 payment.failed_at = timezone.now()
                 payment.save(update_fields=["status", "failed_at", "updated_at"])
-            payment.raw_response = {
-                "error": "Signature verification failed",
-                "razorpay_order_id": razorpay_order_id,
-                "razorpay_payment_id": razorpay_payment_id,
-            }
-            payment.save(update_fields=["raw_response", "updated_at"])
+                payment.raw_response = {
+                    **(payment.raw_response or {}),
+                    "error": "Signature verification failed",
+                }
+                payment.save(update_fields=["raw_response", "updated_at"])
             logger.warning(
                 f"Payment verification failed for booking {payment.booking_id}: "
                 f"order_id={razorpay_order_id}"
@@ -992,6 +1002,72 @@ def _sanitize_webhook_payload(value):
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     return str(value)
+
+
+@transaction.atomic
+def _record_unsuccessful_attempt(order_id, payment_id, payload):
+    """One failed gateway attempt need not end a retriable parent payment."""
+    if not order_id and not payment_id:
+        return
+    query = Payment.objects.select_for_update()
+    payment = (query.filter(razorpay_order_id=order_id) if order_id else
+               query.filter(razorpay_payment_id=payment_id)).first()
+    if not payment or payment.status in (Payment.Status.PAID, Payment.Status.REFUNDED):
+        return
+    raw = dict(payment.raw_response or {})
+    raw["last_gateway_attempt_event"] = _sanitize_webhook_payload(payload)
+    fields = ["raw_response", "updated_at"]
+    if payment.order_id:
+        attempts = raw.setdefault("previous_attempts_v1", [])
+        if payment_id and not any(a.get("transaction_id") == payment_id for a in attempts):
+            attempts.append({
+                "status": "cancelled" if payload.get("event") == "payment.canceled" else "failed",
+                "amount": str(payment.amount + payment.wallet_amount),
+                "wallet_amount": str(payment.wallet_amount),
+                "online_amount": str(payment.amount),
+                "transaction_id": payment_id,
+                "ended_at": timezone.now().isoformat(),
+            })
+    else:
+        payment.status = Payment.Status.FAILED
+        payment.failed_at = timezone.now()
+        fields.extend(["status", "failed_at"])
+    payment.raw_response = raw
+    payment.save(update_fields=fields)
+
+
+@transaction.atomic
+def _update_automatic_reversal(entity, event_type):
+    """Match the original capture even when a later retry reused the stage row."""
+    notes = entity.get("notes") or {}
+    pk = notes.get("airway_payment_id") if isinstance(notes, dict) else None
+    if not str(pk).isdecimal() or not entity.get("payment_id") or not entity.get("id"):
+        return
+    payment = Payment.objects.select_for_update().filter(pk=pk).first()
+    if not payment:
+        return
+    raw = dict(payment.raw_response or {})
+    target = raw.get("automatic_refund") or {}
+    field = "status"
+    from .customer_money import reversal_amount
+    expected = reversal_amount(payment)
+    if (payment.status != Payment.Status.REFUNDED or target.get("id") != entity["id"]
+            or payment.razorpay_payment_id != entity["payment_id"]):
+        target = next((a for a in raw.get("previous_attempts_v1", [])
+                       if a.get("status") == Payment.Status.REFUNDED
+                       and a.get("reversal_reference") == entity["id"]
+                       and a.get("transaction_id") == entity["payment_id"]), None)
+        if not target:
+            return
+        field = "reversal_status"
+        expected = Decimal(target["online_amount"])
+    if target.get(field) in ("processed", "already_refunded"):
+        return
+    if str(entity.get("amount")) != str(int(expected * 100)):
+        return
+    target[field] = "processed" if event_type == "refund.processed" else "failed"
+    payment.raw_response = raw
+    payment.save(update_fields=["raw_response"])
 
 
 class PaymentWebhookView(APIView):
@@ -1218,6 +1294,9 @@ class PaymentWebhookView(APIView):
                         razorpay_currency = payment_entity.get("currency", "").upper()
                         expected_amount_paise = int(wallet_top_up.amount * 100)
 
+                        if (not payment_id or payment_entity.get("status") != "captured"
+                                or payment_entity.get("amount_refunded", 0) != 0):
+                            return Response({"detail": "Unconfirmed wallet capture."}, status=status.HTTP_400_BAD_REQUEST)
                         if razorpay_amount != expected_amount_paise:
                             logger.warning(
                                 "Wallet top-up webhook amount mismatch for transaction %s",
@@ -1361,7 +1440,7 @@ class PaymentWebhookView(APIView):
             refund_entity = payload.get("payload", {}).get("refund", {}).get("entity", {})
             gateway_refund_id = refund_entity.get("id")
             refund_notes = refund_entity.get("notes") or {}
-            refund_pk = refund_notes.get("airway_refund_id")
+            refund_pk = refund_notes.get("airway_refund_id") if isinstance(refund_notes, dict) else None
             if gateway_refund_id or refund_pk:
                 from .refunds import reconcile_gateway_refund
 
@@ -1372,81 +1451,24 @@ class PaymentWebhookView(APIView):
                     refund_entity.get("amount"),
                     refund_pk=refund_pk,
                 )
-                if refund is not None:
-                    payment = refund.payment
-                    payment.raw_response = {
-                        **(payment.raw_response or {}),
-                        "last_gateway_refund_event": {
-                            "event": event_type,
-                            "refund_id": gateway_refund_id,
-                            "status": refund_entity.get("status"),
-                            "amount": refund_entity.get("amount"),
-                            "updated_at": timezone.now().isoformat(),
-                        },
-                    }
-                    payment.save(update_fields=["raw_response", "updated_at"])
+                if refund is None and not refund_pk:
+                    _update_automatic_reversal(refund_entity, event_type)
+                elif refund is not None:
+                    with transaction.atomic():
+                        payment = Payment.objects.select_for_update().get(pk=refund.payment_id)
+                        payment.raw_response = {
+                            **(payment.raw_response or {}),
+                            "last_gateway_refund_event": {
+                                "event": event_type, "refund_id": gateway_refund_id,
+                                "status": refund_entity.get("status"), "amount": refund_entity.get("amount"),
+                                "updated_at": timezone.now().isoformat(),
+                            },
+                        }
+                        payment.save(update_fields=["raw_response", "updated_at"])
             return Response({"status": "ok"})
 
-        elif event_type == 'payment.failed':
-            # Handle failed payment
-            payment = None
-            try:
-                if order_id:
-                    payment = Payment.objects.get(razorpay_order_id=order_id)
-                elif payment_id:
-                    payment = Payment.objects.get(razorpay_payment_id=payment_id)
-            except Payment.DoesNotExist:
-                logger.warning(f"Payment not found for webhook (failed): payment_id={payment_id}, order_id={order_id}")
-                return Response({"status": "ok"})
-
-            if payment.status not in [Payment.Status.PAID, Payment.Status.REFUNDED]:
-                if payment.order_id:
-                    # A failed attempt can be retried against the same Razorpay order.
-                    # Keep the parent payment and wallet reservation pending.
-                    payment.raw_response = {
-                        **(payment.raw_response or {}),
-                        "last_gateway_attempt_event": payload,
-                    }
-                    payment.save(update_fields=["raw_response", "updated_at"])
-                    logger.info("Order payment %s attempt failed; reservation retained for retry", payment.id)
-                else:
-                    payment.status = Payment.Status.FAILED
-                    payment.failed_at = timezone.now()
-                    payment.raw_response = {
-                        **(payment.raw_response or {}),
-                        "last_gateway_attempt_event": payload,
-                    }
-                    payment.save(update_fields=["status", "failed_at", "raw_response", "updated_at"])
-                    logger.info(f"Payment {payment.id} marked as FAILED via webhook")
-            else:
-                logger.info(f"Payment {payment.id} already PAID, not marking as FAILED")
-
-            return Response({"status": "ok"})
-
-        elif event_type == 'payment.canceled':
-            # Handle canceled payment
-            payment = None
-            try:
-                if order_id:
-                    payment = Payment.objects.get(razorpay_order_id=order_id)
-                elif payment_id:
-                    payment = Payment.objects.get(razorpay_payment_id=payment_id)
-            except Payment.DoesNotExist:
-                logger.warning(f"Payment not found for webhook (canceled): payment_id={payment_id}, order_id={order_id}")
-                return Response({"status": "ok"})
-
-            if payment.status not in [Payment.Status.PAID, Payment.Status.REFUNDED]:
-                if payment.order_id:
-                    payment.raw_response = payload
-                    payment.save(update_fields=["raw_response", "updated_at"])
-                    logger.info("Order payment %s attempt canceled; reservation retained for retry", payment.id)
-                else:
-                    payment.status = Payment.Status.FAILED
-                    payment.failed_at = timezone.now()
-                    payment.raw_response = payload
-                    payment.save()
-                    logger.info(f"Payment {payment.id} marked as FAILED (canceled)")
-
+        elif event_type in ("payment.failed", "payment.canceled"):
+            _record_unsuccessful_attempt(order_id, payment_id, payload)
             return Response({"status": "ok"})
 
         # Return OK for unrecognized events (idempotency)

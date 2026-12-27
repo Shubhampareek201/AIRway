@@ -7,6 +7,7 @@ import 'package:airway/core/theme/airway_typography.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:intl/intl.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
+import 'package:airway/features/payment/data/customer_money.dart';
 import 'package:airway/features/booking/presentation/customer_order_screen.dart';
 import 'package:airway/features/booking/presentation/booking_schedule_screen.dart';
 import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
@@ -634,15 +635,23 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       CustomerCartState.itemCount.value = 0;
       if (!mounted) return;
       setState(() => busy = false);
+      final preview = cart?['campaign_preview'];
+      final changed = preview is Map && ['total_amount', 'advance_amount', 'discount_amount', 'tax_amount']
+          .any((key) => result[key] != null && paise(preview[key]) != paise(result[key]));
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
           icon: const Icon(Icons.check_circle_rounded, color: violet, size: 48),
-          title: Text(airway_localization.AirwayText.tr('Order placed', 'ऑर्डर दे दिया गया')),
-          content: Text(
-            'Your order #' + result['order_id'].toString() +
-            ' has been created. Pay the 30% advance to start worker matching. The remaining 70% is due only after every service is completed and verified with the customer OTP.',
+          scrollable: true,
+          title: Text(changed ? 'Order placed · Price updated' : airway_localization.AirwayText.tr('Order placed', 'ऑर्डर दे दिया गया')),
+          content: Text([
+            'Order #${result['order_id']} · ${rupees(result['total_amount'])}',
+            if (changed) 'Your price or offer changed at checkout. Review the updated amounts before paying.',
+            if (result['advance_amount'] != null)
+              'Advance ${rupees(result['advance_amount'])} · Later ${rupees(result['balance_amount'])}',
+            'No payment taken. Confirm the advance on the order screen to start worker matching.',
+          ].join('\n\n'),
             textAlign: TextAlign.center,
           ),
           actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(airway_localization.AirwayText.tr('Continue', 'जारी रखें')))],
@@ -706,6 +715,8 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     final total = number(preview['total_amount']);
     final advance = number(preview['advance_amount']);
     final balance = number(preview['balance_amount']);
+    final percent = preview['advance_percentage']?.toString().replaceFirst(RegExp(r'\.0+$'), '');
+    final percentLabel = percent == null ? '' : ' · $percent%';
     final scheduledCount = _slotConfirmed.where((id) => items.any((item) => item['id'] == id)).length;
     return Column(children: [
       Expanded(
@@ -737,7 +748,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
                   Row(children: [
                     _heroMetric(Icons.calendar_month_rounded, scheduledCount.toString() + '/' + items.length.toString(), 'Scheduled'),
                     const SizedBox(width: 10),
-                    _heroMetric(Icons.currency_rupee_rounded, subtotal.toStringAsFixed(0), 'Cart value'),
+                    _heroMetric(Icons.currency_rupee_rounded, subtotal.toStringAsFixed(2), 'Cart value'),
                   ]),
                 ]),
               ]),
@@ -768,24 +779,24 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
                 const SizedBox(height: 16),
                 priceRow(airway_localization.AirwayText.tr('Service subtotal', 'सेवा उप-योग'), '₹' + previewSubtotal.toStringAsFixed(2)),
                 if (discount > 0) ...[
-                  priceRow(airway_localization.AirwayText.tr('Campaign savings', 'ऑफ़र की बचत'), '−₹' + discount.toStringAsFixed(2)),
+                  priceRow(airway_localization.AirwayText.tr('Offer savings', 'ऑफ़र की बचत'), '−₹' + discount.toStringAsFixed(2)),
                   for (final campaign in (preview['applied_campaigns'] as List? ?? const []))
                     Padding(
                       padding: const EdgeInsets.only(bottom: 3),
                       child: Text(
-                        campaign is Map ? (campaign['name']?.toString() ?? 'Offer applied') : 'Offer applied',
+                        campaign is Map ? offerLine(Map<String, dynamic>.from(campaign)) : 'Offer applied',
                         style: const TextStyle(color: AirwayColors.success, fontSize: 10, fontWeight: FontWeight.w700),
                       ),
                     ),
                 ],
                 priceRow(airway_localization.AirwayText.tr('Taxes', 'टैक्स'), '₹' + tax.toStringAsFixed(2)),
                 const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(color: line)),
-                priceRow(airway_localization.AirwayText.tr('Total after offer', 'ऑफ़र के बाद कुल'), '₹' + total.toStringAsFixed(2)),
+                priceRow(airway_localization.AirwayText.tr('Order total', 'ऑर्डर कुल'), '₹' + total.toStringAsFixed(2)),
                 const SizedBox(height: 8),
-                priceRow(airway_localization.AirwayText.tr('Pay now · 30% advance', 'अभी भुगतान · 30% अग्रिम'), '₹' + advance.toStringAsFixed(2)),
-                priceRow(airway_localization.AirwayText.tr('Remaining · 70%', 'बाकी · 70%'), '₹' + balance.toStringAsFixed(2)),
+                priceRow(airway_localization.AirwayText.tr('Advance$percentLabel', 'अग्रिम$percentLabel'), rupees(preview['advance_amount'])),
+                priceRow(airway_localization.AirwayText.tr('Balance later', 'शेष राशि बाद में'), '₹' + balance.toStringAsFixed(2)),
                 const SizedBox(height: 5),
-                Text(airway_localization.AirwayText.tr('Offer is an estimate until checkout. Final pricing is revalidated before payment.', 'ऑफ़र चेकआउट तक अनुमानित है। भुगतान से पहले अंतिम कीमत दोबारा जाँची जाएगी।'), style: const TextStyle(fontSize: 10, height: 1.35, color: sub)),
+                Text(airway_localization.AirwayText.tr('Offers are checked at checkout. Review your advance before paying. Each appointment has its own balance.', 'चेकआउट पर ऑफ़र जाँचे जाएँगे। भुगतान से पहले अग्रिम राशि देखें। हर अपॉइंटमेंट का शेष अलग है।'), style: const TextStyle(fontSize: 11, height: 1.4, color: sub)),
               ]),
             ),
           ],
@@ -800,9 +811,9 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
         ),
         child: SafeArea(top: false, child: Row(children: [
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Text(airway_localization.AirwayText.tr('TOTAL AMOUNT', 'कुल राशि'), style: TextStyle(color: sub, fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: 1)),
+              Text(airway_localization.AirwayText.tr('ADVANCE', 'अग्रिम'), style: TextStyle(color: sub, fontSize: 10, fontWeight: FontWeight.w800)),
             const SizedBox(height: 2),
-            Text('₹' + total.toStringAsFixed(2), style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: ink)),
+              FittedBox(fit: BoxFit.scaleDown, child: Text('₹' + advance.toStringAsFixed(2), style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w900, color: ink))),
           ])),
           const SizedBox(width: 12),
           Expanded(flex: 2, child: SizedBox(
@@ -818,7 +829,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
               child: busy
                 ? const SizedBox(height: 19, width: 19, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                 : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Text(airway_localization.AirwayText.tr('Continue to checkout', 'चेकआउट पर जाएँ'), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+                Flexible(child: Text(airway_localization.AirwayText.tr('Place order', 'ऑर्डर करें'), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13))),
                     SizedBox(width: 7),
                     Icon(Icons.arrow_forward_rounded, size: 18),
                   ]),
@@ -962,7 +973,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     final quantity = item['quantity']?.toString() ?? '1';
     final unit = item['service_unit_label']?.toString() ?? '';
     final quantityLabel = unit.isNotEmpty ? '$quantity $unit' : 'Qty $quantity';
-    final amountLabel = '₹' + number(item['line_total']).toStringAsFixed(0);
+    final amountLabel = '₹' + number(item['line_total']).toStringAsFixed(2);
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1069,7 +1080,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
                   if (!entry.key.toString().endsWith('_id') && entry.key.toString() != 'vehicle_type' && entry.value != null && entry.value.toString().isNotEmpty)
                     Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(entry.key.toString().replaceAll('_', ' ') + ': ' + entry.value.toString(), style: const TextStyle(fontSize: 11, color: sub))),
               if (number(snapshot['visit_fee']) > 0)
-                Padding(padding: const EdgeInsets.only(top: 5), child: Text(airway_localization.AirwayText.tr('Inspection / visit charge: ₹${number(snapshot['visit_fee']).toStringAsFixed(0)} (included once)', 'निरीक्षण / विज़िट शुल्क: ₹${number(snapshot['visit_fee']).toStringAsFixed(0)} (एक बार शामिल)'), style: const TextStyle(fontSize: 11, color: sub, fontWeight: FontWeight.w700))),
+                Padding(padding: const EdgeInsets.only(top: 5), child: Text(airway_localization.AirwayText.tr('Inspection / visit charge: ₹${number(snapshot['visit_fee']).toStringAsFixed(2)} (included once)', 'निरीक्षण / विज़िट शुल्क: ₹${number(snapshot['visit_fee']).toStringAsFixed(2)} (एक बार शामिल)'), style: const TextStyle(fontSize: 11, color: sub, fontWeight: FontWeight.w700))),
               if (item['notes']?.toString().trim().isNotEmpty == true)
                 Padding(padding: const EdgeInsets.only(top: 7), child: Text(airway_localization.AirwayText.tr('Issue description: ${item['notes']}', 'समस्या का विवरण: ${item['notes']}'), style: const TextStyle(fontSize: 11, color: sub))),
               if (_scheduleMode == 'separate') ...[
@@ -1125,8 +1136,8 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
   Widget priceRow(String label, String value) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: Row(children: [
-      Text(label, style: const TextStyle(color: sub)),
-      const Spacer(),
+      Expanded(child: Text(label, style: const TextStyle(color: sub))),
+      const SizedBox(width: 6),
       Text(value, style: const TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12)),
     ]),
   );

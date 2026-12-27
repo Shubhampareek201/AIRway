@@ -1805,9 +1805,10 @@ class CustomerCheckoutView(APIView):
                     {
                         "id": row["campaign_id"],
                         "name": row["name"],
+                        "discount_amount": row.get("line_discounts", {}).get(str(order_item.pk), "0.00"),
                     }
                     for row in applied_campaigns
-                    if line_discount > Decimal("0.00")
+                    if str(order_item.pk) in row.get("line_discounts", {})
                 ],
             })
             order_item.tax_amount = line_tax
@@ -1824,7 +1825,6 @@ class CustomerCheckoutView(APIView):
             tax_total += line_tax
             grand_total += line_total
 
-        grand_total = grand_total
         order.subtotal = subtotal
         order.tax_amount = tax_total
         order.discount_amount = campaign_discount
@@ -1833,10 +1833,10 @@ class CustomerCheckoutView(APIView):
             "subtotal", "tax_amount", "discount_amount", "total_amount", "updated_at",
         ])
 
-        # Persist the exact 30/70 split before returning the checkout response so
+        # Persist the configured split before returning the checkout response so
         # the customer sees the due-now amount even before opening Razorpay.
         from decimal import ROUND_HALF_UP
-        allocation_items = list(order.items.all())
+        allocation_items = list(order.items.order_by("id"))
         advance_percentage = Decimal(str(getattr(settings, "ORDER_ADVANCE_PERCENTAGE", 30)))
         advance_total = (order.total_amount * advance_percentage / Decimal("100")).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -1853,6 +1853,12 @@ class CustomerCheckoutView(APIView):
                 ratio = item.line_total / order.total_amount if order.total_amount else Decimal("0")
                 advance_line = (advance_total * ratio).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                # Leave enough capacity for the remaining lines, including zero-price lines.
+                future_total = order.total_amount - allocated_advance - allocated_balance - item.line_total
+                advance_line = min(
+                    item.line_total, advance_total - allocated_advance,
+                    max(Decimal("0.00"), advance_line, advance_total - allocated_advance - future_total),
                 )
                 balance_line = item.line_total - advance_line
                 allocated_advance += advance_line
@@ -1886,7 +1892,7 @@ class CustomerCheckoutView(APIView):
         }
         order.save(update_fields=["metadata", "updated_at"])
 
-        # Worker dispatch is intentionally gated behind verified 30% advance.
+        # Worker dispatch is gated behind the verified advance.
         # Payment webhook/verification triggers DispatcherService.dispatch_order.
 
         cart.items.all().delete()
@@ -1906,6 +1912,9 @@ class CustomerCheckoutView(APIView):
                 for row in applied_campaigns
             ],
             "total_amount": str(order.total_amount),
+            "advance_percentage": str(advance_percentage),
+            "advance_amount": str(advance_total),
+            "balance_amount": str(balance_total),
             "items": [
                 {
                     "order_item_id": row.id,
@@ -1928,7 +1937,7 @@ class CustomerCheckoutView(APIView):
                 for group in order.appointment_groups.all()
             ],
             "dispatch": {"offers_sent": 0, "deferred_until_advance_payment": True},
-            "next_step": "Pay the 30% advance to start worker matching. The remaining 70% is due after all services are completed and verified.",
+            "next_step": "Pay the advance to start worker matching. Review each appointment for its remaining payment.",
 
         }, status=status.HTTP_201_CREATED)
 
@@ -2037,7 +2046,8 @@ class CustomerOrderDetailView(APIView):
     def get(self, request, order_id):
         from apps.payments.models import Payment
 
-        from apps.payments.models import PaymentRefund
+        from apps.payments.customer_money import order_money
+        from apps.payments.refunds import cancellation_estimate
         from apps.ratings.models import BookingRating
         from apps.bookings.models import DispatchConfiguration
 
@@ -2045,13 +2055,16 @@ class CustomerOrderDetailView(APIView):
         order = get_object_or_404(
             Order.objects.prefetch_related(
                 "items__booking__assignment__worker__user",
-                "items__booking__payment_refunds",
+                "items__booking__service", "items__booking__appointment_group",
                 "items__booking__extra_work_requests",
-                "payments",
+                "items__booking__quotes",
+                "appointment_groups__bookings",
+                "payments__refunds", "payments__wallet_reservations", "payments__extra_work",
             ),
             pk=order_id,
             customer=request.user,
         )
+        payment_data, group_money = order_money(order, detail=True)
         allocation = (order.metadata or {}).get("payment_allocation_v1", {})
         advance_rows = {row["order_item_id"]: row for row in allocation.get("advance", [])}
         balance_rows = {row["order_item_id"]: row for row in allocation.get("balance", [])}
@@ -2136,7 +2149,7 @@ class CustomerOrderDetailView(APIView):
             service_snapshot = dict(row.service_snapshot or {})
             service_snapshot.setdefault("unit_label", booking.service.unit_label)
             service_snapshot.setdefault("category_answers", booking.customer_answers or {})
-            latest_quote = booking.quotes.order_by("-version").first()
+            latest_quote = max(booking.quotes.all(), key=lambda quote: quote.version, default=None)
             quote_data = None
             if latest_quote:
                 quote_data = {
@@ -2160,6 +2173,12 @@ class CustomerOrderDetailView(APIView):
                     "expires_at": latest_quote.expires_at.isoformat() if latest_quote.expires_at else None,
                     "responded_at": latest_quote.responded_at.isoformat() if latest_quote.responded_at else None,
                 }
+            now = timezone.now()
+            late_applies = bool(
+                booking.can_cancel and cancellation_policy
+                and cancellation_policy.late_cancellation_window_hours > 0
+                and now < booking.scheduled_at <= now + timedelta(hours=cancellation_policy.late_cancellation_window_hours)
+            )
             items.append({
                 "order_item_id": row.id,
                 "booking_id": booking.id,
@@ -2181,13 +2200,11 @@ class CustomerOrderDetailView(APIView):
                 "cancellation_policy": {
                     "late_window_hours": cancellation_policy.late_cancellation_window_hours if cancellation_policy else 0,
                     "late_fee_percent": cancellation_policy.late_cancellation_fee_percent if cancellation_policy else 30,
-                    "late_fee_applies": bool(
-                        cancellation_policy
-                        and cancellation_policy.late_cancellation_window_hours > 0
-                        and booking.scheduled_at > timezone.now()
-                        and booking.scheduled_at <= timezone.now() + timedelta(hours=cancellation_policy.late_cancellation_window_hours)
-                        and booking.can_cancel
-                    ),
+                    "late_fee_applies": late_applies,
+                    "estimate": cancellation_estimate(
+                        booking, order.payments.all(),
+                        late_fee_percent=cancellation_policy.late_cancellation_fee_percent if late_applies else 0,
+                    ) if booking.can_cancel and not recurring_order else None,
                     "fee_basis": "captured_advance_only",
                 },
                 "can_report_no_show": bool(
@@ -2275,6 +2292,10 @@ class CustomerOrderDetailView(APIView):
                     if assignment else None
                 ),
                 "quantity": row.quantity,
+                "line_subtotal": str(row.line_subtotal),
+                "tax_amount": str(row.tax_amount),
+                "discount_amount": (row.pricing_snapshot or {}).get("campaign_discount_amount", "0.00"),
+                "campaigns": (row.pricing_snapshot or {}).get("campaigns", []),
                 "line_total": str(row.line_total),
                 "advance_amount": advance_rows.get(row.id, {}).get("amount"),
                 "balance_amount": balance_rows.get(row.id, {}).get("amount"),
@@ -2289,28 +2310,10 @@ class CustomerOrderDetailView(APIView):
                 ),
                 "service_start_otp": service_start_otp,
                 "refunds": [
-                    {
-                        "id": refund.pk,
-                        "extra_work_id": refund.extra_work_id,
-                        "amount": str(refund.amount),
-                        "wallet_amount": str(refund.wallet_amount),
-                        "gateway_amount": str(refund.gateway_amount),
-                        "status": refund.status,
-                        "reason": refund.reason,
-                        "failure_reason": refund.failure_reason,
-                        "created_at": refund.created_at,
-                        "processed_at": refund.processed_at,
-                    }
-                    for refund in booking.payment_refunds.all()
+                    refund for refund in payment_data["refunds"] if refund["booking_id"] == booking.pk
                 ],
             })
 
-        is_staged_payment = bool(allocation)
-        advance_payment = order.payments.filter(
-            stage=Payment.Stage.ADVANCE,
-            appointment_group__isnull=True,
-            status=Payment.Status.PAID,
-        ).first()
         pending_advance_payment = order.payments.filter(
             stage=Payment.Stage.ADVANCE,
             appointment_group__isnull=True,
@@ -2319,7 +2322,7 @@ class CustomerOrderDetailView(APIView):
         checkout_expires_at = None
         checkout_expiry_kind = None
         if (
-            not advance_payment
+            payment_data["ready_for_advance"]
             and order.status in (
                 Order.Status.AWAITING_ASSIGNMENT,
                 Order.Status.PARTIALLY_CANCELLED,
@@ -2338,105 +2341,10 @@ class CustomerOrderDetailView(APIView):
                     + timedelta(minutes=getattr(settings, "UNPAID_CHECKOUT_TIMEOUT_MINUTES", 15))
                 )
                 checkout_expiry_kind = "checkout_hold"
-        order_level_balance_payment = order.payments.filter(
-            stage=Payment.Stage.BALANCE,
-            appointment_group__isnull=True,
-            status=Payment.Status.PAID,
-        ).first()
-        paid_group_ids = set(
-            order.payments.filter(
-                stage=Payment.Stage.BALANCE,
-                appointment_group__isnull=False,
-                status=Payment.Status.PAID,
-            ).values_list("appointment_group_id", flat=True)
-        )
-        legacy_payment = order.payments.filter(
-            stage=Payment.Stage.LEGACY,
-            appointment_group__isnull=True,
-            status=Payment.Status.PAID,
-        ).first()
-        legacy_ready = (
-            not is_staged_payment
-            and order.status == Order.Status.AWAITING_PAYMENT
-            and all(row["booking_status"] == Booking.Status.ASSIGNED for row in items)
-            and not legacy_payment
-        )
-        active_item_ids = {
-            row["order_item_id"] for row in items
-            if row["booking_status"] != Booking.Status.CANCELLED
-        }
-        active_advance_due = sum(
-            (
-                Decimal(str(entry.get("amount", "0")))
-                for entry in allocation.get("advance", [])
-                if entry.get("order_item_id") in active_item_ids
-            ),
-            Decimal("0.00"),
-        )
-        advance_due = active_advance_due if not advance_payment else Decimal("0")
-        active_balance_due = sum(
-            (
-                Decimal(str(entry.get("amount", "0")))
-                for entry in allocation.get("balance", [])
-                if entry.get("order_item_id") in active_item_ids
-            ),
-            Decimal("0.00"),
-        )
-        group_balance_due = Decimal("0.00")
-        all_group_balances_paid = True
-        for group in order.appointment_groups.all():
-            group_item_ids = set(
-                order.items.filter(booking__appointment_group=group)
-                .exclude(booking__status=Booking.Status.CANCELLED)
-                .values_list("id", flat=True)
-            )
-            group_due = sum(
-                (
-                    Decimal(str(entry.get("amount", "0")))
-                    for entry in allocation.get("balance", [])
-                    if entry.get("order_item_id") in group_item_ids
-                ),
-                Decimal("0.00"),
-            )
-            group_due += sum(
-                BookingExtraWork.objects.filter(
-                    appointment_group=group,
-                    status=BookingExtraWork.Status.APPROVED,
-                    payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
-                    payment_status="pending",
-                ).values_list("total_amount", flat=True),
-                Decimal("0.00"),
-            )
-            if group_due > 0 and group.pk not in paid_group_ids:
-                group_balance_due += group_due
-                all_group_balances_paid = False
-        balance_payment = bool(order_level_balance_payment) or all_group_balances_paid
-        balance_due = (
-            Decimal("0.00")
-            if order_level_balance_payment else group_balance_due
-        )
-        active_rows = [
-            row for row in items
-            if row["booking_status"] != Booking.Status.CANCELLED
-        ]
-        all_services_verified = bool(active_rows) and all(
-            row["completion_verified"] for row in active_rows
-        )
-        ready_for_balance = bool(
-            advance_payment and not order_level_balance_payment and any(
-                group.bookings.exclude(status=Booking.Status.CANCELLED).exists()
-                and group.pk not in paid_group_ids
-                and (
-                    not group.bookings.exclude(status__in=(Booking.Status.CANCELLED, Booking.Status.COMPLETED)).exists()
-                    or group.bookings.filter(status=Booking.Status.IN_PROGRESS, booking_mode=Booking.BookingMode.INSPECTION, quotes__status=BookingQuote.Status.ACCEPTED).exists()
-                )
-                for group in order.appointment_groups.all()
-            )
-        )
         recurring_plan = RecurringWashPlan.objects.filter(order=order).first()
 
         appointment_groups = []
-        for group in order.appointment_groups.prefetch_related("bookings").all():
+        for group in order.appointment_groups.all():
             group_statuses = [booking.status for booking in group.bookings.all()]
             active_group_statuses = [
                 value for value in group_statuses
@@ -2454,35 +2362,6 @@ class CustomerOrderDetailView(APIView):
                 group_status = "confirmed"
             else:
                 group_status = "pending"
-            from apps.payments.models import Payment
-            group_item_ids = set(
-                order.items.filter(booking__appointment_group=group)
-                .exclude(booking__status=Booking.Status.CANCELLED)
-                .values_list("id", flat=True)
-            )
-            group_balance_due = sum(
-                (
-                    Decimal(str(entry.get("amount", "0")))
-                    for entry in allocation.get("balance", [])
-                    if entry.get("order_item_id") in group_item_ids
-                ),
-                Decimal("0.00"),
-            )
-            group_balance_due += sum(
-                BookingExtraWork.objects.filter(
-                    appointment_group=group,
-                    status=BookingExtraWork.Status.APPROVED,
-                    payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
-                    payment_status="pending",
-                ).values_list("total_amount", flat=True),
-                Decimal("0.00"),
-            )
-            group_balance_payment = Payment.objects.filter(
-                order=order,
-                appointment_group=group,
-                stage=Payment.Stage.BALANCE,
-                status=Payment.Status.PAID,
-            ).first()
             appointment_groups.append({
                 "id": group.id,
                 "group_number": group.group_number,
@@ -2490,20 +2369,12 @@ class CustomerOrderDetailView(APIView):
                 "customer_message": group.customer_message,
                 "status": group_status,
                 "booking_ids": [booking.id for booking in group.bookings.all()],
-                "balance_due": str(
-                    Decimal("0.00") if group_balance_payment else group_balance_due
-                ),
-                "balance_paid": bool(group_balance_payment),
-                "ready_for_balance": bool(
-                    advance_payment
-                    and (group_status == "completed" or group.bookings.filter(status=Booking.Status.IN_PROGRESS, booking_mode=Booking.BookingMode.INSPECTION, quotes__status=BookingQuote.Status.ACCEPTED).exists())
-                    and group_balance_due > 0
-                    and not group_balance_payment
-                ),
+                **group_money[group.pk],
             })
 
         return Response({
             "id": order.id,
+            "created_at": order.created_at,
             "address_id": order.address_id,
             "status": order.status,
             "checkout_expires_at": checkout_expires_at.isoformat() if checkout_expires_at else None,
@@ -2521,26 +2392,12 @@ class CustomerOrderDetailView(APIView):
                 {
                     "name": redemption.campaign.name,
                     "discount_amount": str(redemption.discount_amount),
+                    "status": redemption.status,
                 }
                 for redemption in order.campaign_redemptions.select_related("campaign").exclude(status="released")
             ],
             "total_amount": str(order.total_amount),
-            "is_staged_payment": is_staged_payment,
-            "advance_percentage": float(allocation.get("percentage", 30)),
-            "advance_total": allocation.get("advance_total"),
-            "balance_total": allocation.get("balance_total"),
-            "advance_paid": bool(advance_payment),
-            "balance_paid": bool(balance_payment),
-            "legacy_paid": bool(legacy_payment),
-            "advance_due": str(advance_due),
-            "balance_due": str(balance_due),
-            "legacy_payment_due": str(order.total_amount) if legacy_ready else "0.00",
-            "amount_due": str(advance_due + balance_due) if is_staged_payment else (str(order.total_amount) if legacy_ready else "0.00"),
-            "ready_for_advance": is_staged_payment and not advance_payment and order.status in (Order.Status.AWAITING_ASSIGNMENT, Order.Status.AWAITING_PAYMENT, Order.Status.PARTIALLY_CANCELLED),
-            "ready_for_balance": ready_for_balance,
-            "ready_for_legacy_payment": legacy_ready,
-            "ready_for_payment": ready_for_balance or legacy_ready,
-            "all_services_verified": all_services_verified,
+            **payment_data,
             "recurring_wash_plan": (
                 {
                     "id": recurring_plan.id,
@@ -2555,16 +2412,8 @@ class CustomerOrderDetailView(APIView):
                     "vehicle_quantity": recurring_plan.vehicle_quantity,
                     "quoted_total": str(recurring_plan.quoted_total),
                     "refunds": [
-                        {
-                            "id": refund.pk,
-                            "amount": str(refund.amount),
-                            "status": refund.status,
-                            "failure_reason": refund.failure_reason,
-                            "created_at": refund.created_at.isoformat(),
-                        }
-                        for refund in recurring_plan.source_booking.payment_refunds.filter(
-                            reason="recurring_plan_cancellation"
-                        ).order_by("-created_at")
+                        refund for refund in payment_data["refunds"]
+                        if refund["reason"] == "recurring_plan_cancellation"
                     ],
                     "can_cancel": recurring_plan.status in (
                         RecurringWashPlan.Status.PAID_PENDING_SETUP,
@@ -2760,41 +2609,28 @@ class CustomerOrderListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        from apps.payments.models import Payment
+        from apps.payments.customer_money import order_money
 
         orders = Order.objects.filter(customer=request.user).prefetch_related(
-            "items__booking", "payments"
+            "items__booking__service", "items__booking__variant", "items__booking__quotes",
+            "items__booking__extra_work_requests", "appointment_groups",
+            "payments__refunds", "payments__wallet_reservations",
+            "campaign_redemptions__campaign",
         ).order_by("-created_at")
         results = []
         for order in orders:
-            allocation = (order.metadata or {}).get("payment_allocation_v1", {})
-            staged = bool(allocation)
-            advance_paid = order.payments.filter(
-                stage=Payment.Stage.ADVANCE, status=Payment.Status.PAID
-            ).exists()
-            balance_paid = order.payments.filter(
-                stage=Payment.Stage.BALANCE, status=Payment.Status.PAID
-            ).exists()
-            legacy_paid = order.payments.filter(
-                stage=Payment.Stage.LEGACY, status=Payment.Status.PAID
-            ).exists()
-            active_items = order.items.exclude(booking__status=Booking.Status.CANCELLED)
-            all_completed = active_items.exists() and not active_items.exclude(
-                booking__status=Booking.Status.COMPLETED
-            ).exists()
-            ready_for_advance = staged and not advance_paid and order.status in (
-                Order.Status.AWAITING_ASSIGNMENT, Order.Status.AWAITING_PAYMENT,
-                Order.Status.PARTIALLY_CANCELLED,
-            )
-            ready_for_balance = staged and advance_paid and all_completed and not balance_paid
-            ready_for_legacy = (
-                not staged and order.status == Order.Status.AWAITING_PAYMENT and not legacy_paid
-            )
+            payment_data, _ = order_money(order)
             # Order state is changed by payment/assignment actions, never by a read.
             results.append({
                 "id": order.id,
                 "status": order.status,
                 "total_amount": str(order.total_amount),
+                "currency": order.currency,
+                "discount_amount": str(order.discount_amount),
+                "campaigns": [
+                    {"name": r.campaign.name, "discount_amount": str(r.discount_amount), "status": r.status}
+                    for r in order.campaign_redemptions.all() if r.status != "released"
+                ],
                 "created_at": order.created_at,
                 "item_count": order.items.count(),
                 "scheduling": (order.metadata or {}).get(
@@ -2811,14 +2647,9 @@ class CustomerOrderListView(APIView):
                         "status": item.booking.status,
                         "line_total": str(item.line_total),
                     }
-                    for item in order.items.select_related("booking__service", "booking__variant").all()
+                    for item in order.items.all()
                 ],
-                "is_staged_payment": staged,
-                "advance_paid": advance_paid,
-                "balance_paid": balance_paid,
-                "ready_for_advance": ready_for_advance,
-                "ready_for_balance": ready_for_balance,
-                "ready_for_payment": ready_for_balance or ready_for_legacy,
+                **payment_data,
             })
         return Response(results)
 

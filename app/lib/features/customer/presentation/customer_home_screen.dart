@@ -1836,7 +1836,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         item(Icons.favorite_border_rounded, hi ? 'पसंदीदा सेवाएँ' : 'Favorite services', hi ? 'बाद के लिए सेव की गई सेवाएँ' : 'Services you saved for later', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FavoriteServicesScreen(addressId: int.tryParse(address['id']?.toString() ?? ''))))), sep,
         item(Icons.account_balance_wallet_outlined, hi ? 'वॉलेट' : 'Wallet', hi ? 'बैलेंस और लेन-देन देखें' : 'View balance and transactions', () => _selectTab(3)), sep,
         item(Icons.rate_review_outlined, hi ? 'मेरी रेटिंग' : 'My Ratings', hi ? 'आपकी सेवा प्रतिक्रिया और रेटिंग' : 'Your service feedback and ratings', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RatingsScreen()))), sep,
-        item(Icons.payments_outlined, hi ? 'भुगतान विकल्प' : 'Payment options', hi ? 'वॉलेट और सुरक्षित ऑनलाइन भुगतान' : 'Wallet and secure online checkout methods', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaymentOptionsScreen()))),
+        item(Icons.payments_outlined, hi ? 'भुगतान और रिफ़ंड' : 'Payments & refunds', hi ? 'बकाया, ऑफ़र और ऑर्डर विवरण देखें' : 'Track dues, offers and order statements', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaymentOptionsScreen()))),
       ]),
       const SizedBox(height: 14),
       Text(hi ? 'प्राथमिकताएँ और सहायता' : 'PREFERENCES & SUPPORT', style: const TextStyle(fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w800, color: _Ui.sub)),

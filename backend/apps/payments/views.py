@@ -109,6 +109,43 @@ def create_or_get_payment(booking, customer, trigger_source="api"):
     return payment, razorpay_order_id, False
 
 
+def _check_reviewed_amount(expected, current):
+    """The client may require an exact match, never set the charge."""
+    if expected is None:
+        return
+    try:
+        reviewed = Decimal(str(expected))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Invalid reviewed payment amount.")
+    if not reviewed.is_finite() or reviewed != current:
+        raise ValueError("The amount changed. Refresh and review the updated payment before continuing.")
+
+
+def _record_retry(payment):
+    # Stage rows are reused. Keep a small, customer-safe history of earlier attempts.
+    from .customer_money import reversal_amount
+
+    raw = dict(payment.raw_response or {})
+    previous = list(raw.get("previous_attempts_v1", []))
+    if payment.status not in (Payment.Status.FAILED, Payment.Status.REFUNDED):
+        return raw
+    online = reversal_amount(payment) if payment.status == Payment.Status.REFUNDED else payment.amount
+    reversal = raw.get("automatic_refund")
+    previous.append({
+        "status": payment.status,
+        "amount": str(online + (payment.wallet_amount if payment.status != Payment.Status.REFUNDED else 0)),
+        "wallet_amount": str(payment.wallet_amount if payment.status != Payment.Status.REFUNDED else Decimal("0.00")),
+        "online_amount": str(online),
+        "method": payment.method,
+        "ended_at": (payment.failed_at or payment.updated_at).isoformat(),
+        "transaction_id": payment.razorpay_payment_id or None,
+        "reversal_status": reversal.get("status") if isinstance(reversal, dict) else None,
+        "reversal_reference": reversal.get("id") if isinstance(reversal, dict) else None,
+    })
+    return {"previous_attempts_v1": previous}
+
+
+
 def create_or_get_order_payment(
     order,
     customer,
@@ -116,13 +153,14 @@ def create_or_get_order_payment(
     trigger_source="checkout",
     stage=Payment.Stage.ADVANCE,
     appointment_group=None,
+    expected_amount=None,
 ):
     """Create or retrieve an idempotent order-stage or appointment-group balance payment."""
     try:
         requested = Decimal(str(wallet_amount))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError("Provide a valid wallet amount.")
-    if not requested.is_finite() or requested < 0 or requested.quantize(Decimal("0.01")) != requested:
+    if not requested.is_finite() or requested < 0 or requested > Decimal("99999999.99") or requested.quantize(Decimal("0.01")) != requested:
         raise ValueError("Wallet amount must be non-negative and have at most two decimal places.")
     if order.customer_id != customer.id:
         raise ValueError("Order not found or access denied.")
@@ -200,6 +238,7 @@ def create_or_get_order_payment(
     if stage == Payment.Stage.BALANCE:
         extra_work_query = BookingExtraWork.objects.filter(
             booking__order_item__order=order,
+            booking__pk__in=[item.booking_id for item in active_items],
             status=BookingExtraWork.Status.APPROVED,
             payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
             payment_status="pending",
@@ -273,6 +312,7 @@ def create_or_get_order_payment(
         if paid:
             return paid, paid.razorpay_order_id, True
 
+    _check_reviewed_amount(expected_amount, stage_total)
     if stage_total <= 0:
         raise ValueError("Payment amount must be greater than zero.")
     if requested > stage_total:
@@ -292,6 +332,15 @@ def create_or_get_order_payment(
         # state: successful retries naturally arrive after the order changed.
         if payment and payment.status == Payment.Status.PAID:
             return payment, payment.razorpay_order_id, True
+        if locked_order.status == Order.Status.CANCELLED:
+            raise ValueError("This order was cancelled. Refresh before continuing.")
+        if stage == Payment.Stage.BALANCE:
+            other_balances = Payment.objects.filter(order=locked_order, stage=Payment.Stage.BALANCE).exclude(
+                status__in=(Payment.Status.FAILED, Payment.Status.REFUNDED)
+            )
+            conflicts = other_balances.filter(appointment_group__isnull=appointment_group is not None)
+            if conflicts.exists():
+                raise ValueError("An order or appointment balance has already been started. Refresh before paying.")
 
         if stage in (Payment.Stage.ADVANCE, Payment.Stage.BALANCE):
             locked_allocation = (locked_order.metadata or {}).get(allocation_key, {})
@@ -321,6 +370,7 @@ def create_or_get_order_payment(
             if stage == Payment.Stage.BALANCE:
                 locked_extra_work = BookingExtraWork.objects.filter(
                     booking__order_item__order=locked_order,
+                    booking__pk__in=[item.booking_id for item in locked_active_items],
                     status=BookingExtraWork.Status.APPROVED,
                     payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
                     payment_status="pending",
@@ -386,6 +436,9 @@ def create_or_get_order_payment(
                     raise ValueError("Balance payment is available only after every active service is completed.")
         elif stage == Payment.Stage.LEGACY:
             locked_items = list(locked_order.items.select_related("booking"))
+            _check_reviewed_amount(expected_amount, locked_order.total_amount)
+            if locked_order.total_amount != stage_total:
+                raise ValueError("The order changed. Refresh before paying.")
             if locked_order.status != Order.Status.AWAITING_PAYMENT or any(
                 item.booking.status != Booking.Status.ASSIGNED for item in locked_items
             ):
@@ -420,17 +473,19 @@ def create_or_get_order_payment(
             )
         elif payment.status in (Payment.Status.FAILED, Payment.Status.REFUNDED):
             was_refunded = payment.status == Payment.Status.REFUNDED
+            history = _record_retry(payment)
+            payment.raw_response = history if was_refunded else {**(payment.raw_response or {}), **history}
+            payment.method = Payment.Method.WALLET if requested == stage_total else Payment.Method.RAZORPAY
             payment.status = Payment.Status.PENDING
             payment.failed_at = None
             payment.amount = stage_total - requested
             payment.wallet_amount = requested
-            fields = ["status", "failed_at", "amount", "wallet_amount", "updated_at"]
+            fields = ["status", "failed_at", "amount", "wallet_amount", "method", "raw_response", "updated_at"]
             if was_refunded:
                 payment.razorpay_order_id = ""
                 payment.razorpay_payment_id = ""
                 payment.razorpay_signature = ""
-                payment.raw_response = {}
-                fields += ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature", "raw_response"]
+                fields += ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature"]
             payment.save(update_fields=fields)
         # Persist the exact captured wallet/gateway split per service line.
         # This snapshot is immutable evidence for later partial cancellations.
@@ -448,6 +503,7 @@ def create_or_get_order_payment(
             if stage == Payment.Stage.BALANCE:
                 extra_work_due = BookingExtraWork.objects.filter(
                     booking__order_item__order=locked_order,
+                    booking__pk__in=[item.booking_id for item in locked_active_items],
                     status=BookingExtraWork.Status.APPROVED,
                     payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
                     payment_status="pending",
@@ -467,6 +523,7 @@ def create_or_get_order_payment(
             ]
         service_rows = []
         wallet_allocated = Decimal("0.00")
+        remaining_value = stage_total
         for index, (allocation_item, line_value, allocation_type) in enumerate(line_values):
             if index == len(line_values) - 1:
                 wallet_line = requested - wallet_allocated
@@ -478,7 +535,12 @@ def create_or_get_order_payment(
                     wallet_line,
                     max(Decimal("0.00"), requested - wallet_allocated),
                 )
-            wallet_line = max(Decimal("0.00"), min(wallet_line, line_value))
+            remaining_value -= line_value
+            remaining_wallet = requested - wallet_allocated
+            wallet_line = min(
+                line_value, remaining_wallet,
+                max(Decimal("0.00"), wallet_line, remaining_wallet - remaining_value),
+            )
             wallet_allocated += wallet_line
             service_rows.append({
                 "allocation_type": allocation_type,
@@ -490,6 +552,8 @@ def create_or_get_order_payment(
                 "gateway_amount": str(line_value - wallet_line),
             })
 
+        if remaining_value or wallet_allocated != requested:
+            raise ValueError("Service allocations no longer match the payment. Refresh before paying.")
         payment.raw_response = {
             **(payment.raw_response or {}),
             "service_allocation_v1": service_rows,
@@ -535,7 +599,7 @@ def create_or_get_order_payment(
     raise ValueError("Razorpay order could not be initialized. Please retry.")
 
 
-def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00"):
+def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00", *, expected_amount=None):
     """Create one idempotent gateway/wallet payment for an approved extra-work proposal."""
     try:
         requested = Decimal(str(wallet_amount)).quantize(Decimal("0.01"))
@@ -570,9 +634,18 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00")
         payment = Payment.objects.select_for_update().filter(extra_work=locked).first()
         if payment and payment.status == Payment.Status.PAID:
             return payment, payment.razorpay_order_id, True
+        if (locked.booking.order_item.order.status == Order.Status.CANCELLED
+                or locked.booking.status == Booking.Status.CANCELLED
+                or locked.status != BookingExtraWork.Status.APPROVED
+                or locked.payment_choice != BookingExtraWork.PaymentChoice.SEPARATE
+                or locked.payment_status != "pending" or locked.total_amount != total):
+            raise ValueError("The extra work changed or is no longer payable. Refresh the order.")
+        _check_reviewed_amount(expected_amount, locked.total_amount)
         if payment and payment.status == Payment.Status.PENDING:
             if payment.wallet_amount != requested:
                 raise ValueError("A payment attempt already exists with a different wallet amount.")
+            if payment.amount + payment.wallet_amount != locked.total_amount:
+                raise ValueError("The amount changed while another payment was pending. Refresh the order.")
             if payment.amount > 0 and payment.razorpay_order_id:
                 return payment, payment.razorpay_order_id, True
         if payment is None:
@@ -587,6 +660,8 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00")
                 status=Payment.Status.PENDING,
             )
         else:
+            history = _record_retry(payment)
+            payment.method = Payment.Method.WALLET if requested == total else Payment.Method.RAZORPAY
             payment.amount = total - requested
             payment.wallet_amount = requested
             payment.status = Payment.Status.PENDING
@@ -594,9 +669,9 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00")
             payment.razorpay_order_id = ""
             payment.razorpay_payment_id = ""
             payment.razorpay_signature = ""
-            payment.raw_response = {}
+            payment.raw_response = history
             payment.save(update_fields=[
-                "amount", "wallet_amount", "status", "failed_at",
+                "amount", "wallet_amount", "method", "status", "failed_at",
                 "razorpay_order_id", "razorpay_payment_id",
                 "razorpay_signature", "raw_response", "updated_at",
             ])
@@ -646,7 +721,8 @@ class CreateExtraWorkPaymentView(APIView):
             return Response({"detail": "Extra-work proposal not found."}, status=status.HTTP_404_NOT_FOUND)
         try:
             payment, razorpay_order_id, existed = create_or_get_extra_work_payment(
-                extra_work, request.user, request.data.get("wallet_amount", "0.00")
+                extra_work, request.user, request.data.get("wallet_amount", "0.00"),
+                expected_amount=request.data.get("expected_amount"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -757,6 +833,7 @@ class CreateOrderView(APIView):
                     trigger_source="checkout",
                     stage=requested_stage,
                     appointment_group=appointment_group,
+                    expected_amount=request.data.get("expected_amount"),
                 )
             except ValueError as exc:
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

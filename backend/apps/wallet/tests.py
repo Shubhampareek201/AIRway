@@ -230,7 +230,43 @@ class WalletTopUpConfirmTest(TestCase):
             format="json",
         )
 
-    def test_valid_signature_credits_wallet_once(self):
+    def _capture(self, **overrides):
+        return {
+            "id": "pay_xyz", "order_id": "order_wallet_abc", "amount": 100000,
+            "currency": "INR", "status": "captured", **overrides,
+        }
+
+    @patch("apps.wallet.views.razorpay_client.payment.fetch")
+    def test_confirmation_requires_matching_capture(self, fetch):
+        for changes in (
+            {"amount": 99000}, {"currency": "USD"}, {"status": "authorized"},
+            {"order_id": "order_other"}, {"id": "pay_other"}, {"amount_refunded": 100},
+        ):
+            with self.subTest(changes=changes):
+                fetch.return_value = self._capture(**changes)
+                self.assertEqual(self._confirm().status_code, 409)
+                self.wallet.refresh_from_db()
+                self.assertEqual(self.wallet.balance, Decimal("0.00"))
+                self.pending.refresh_from_db()
+                self.assertEqual(self.pending.status, WalletTransaction.Status.PENDING)
+
+    @patch("apps.wallet.views.razorpay_client.order.create")
+    def test_resume_reuses_only_own_pending_top_up_for_same_amount(self, create):
+        data = {"amount": "1000.00", "resume_transaction_id": self.pending.id}
+        response = self.client.post("/api/v1/wallet/top-up/", data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["order_id"], self.pending.reference_id)
+        self.assertEqual(response.data["id"], self.pending.id)
+        changed = self.client.post("/api/v1/wallet/top-up/", {**data, "amount": "100.00"}, format="json")
+        self.assertEqual(changed.status_code, 409)
+        self.client.force_authenticate(user=self.other_user)
+        denied = self.client.post("/api/v1/wallet/top-up/", data, format="json")
+        self.assertEqual(denied.status_code, 409)
+        create.assert_not_called()
+
+    @patch("apps.wallet.views.razorpay_client.payment.fetch")
+    def test_valid_signature_credits_wallet_once(self, fetch):
+        fetch.return_value = self._capture()
         response = self._confirm()
         self.assertEqual(response.status_code, 200, response.data)
         self.wallet.refresh_from_db()
@@ -243,6 +279,7 @@ class WalletTopUpConfirmTest(TestCase):
         self.assertEqual(duplicate.status_code, 200)
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal("1000.00"))
+        fetch.assert_called_once_with("pay_xyz")
 
     def test_checkout_callback_is_idempotent_after_webhook_capture(self):
         from apps.wallet.views import complete_top_up_transaction
@@ -442,6 +479,20 @@ class WalletRefundAdminTest(TestCase):
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 400)
         self.assertEqual(Wallet.objects.get(user=self.customer).balance, Decimal("200.00"))
+
+    def test_order_refund_cannot_be_duplicated_through_direct_wallet_credit(self):
+        from apps.bookings.models import Order, OrderItem
+
+        order = Order.objects.create(
+            customer=self.customer, address=self.booking.address, status=Order.Status.CANCELLED,
+            subtotal=Decimal("250.00"), total_amount=Decimal("250.00"),
+        )
+        OrderItem.objects.create(order=order, booking=self.booking, line_total=Decimal("250.00"), quantity=1)
+        response = self.admin_client.post(
+            "/api/v1/wallet/refund/", {"booking_id": self.booking.pk, "amount": "100.00"}, format="json"
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Wallet.objects.get(user=self.customer).balance, Decimal("0.00"))
 
     def test_unpaid_booking_cannot_be_refunded(self):
         Payment.objects.filter(booking=self.booking).update(status=Payment.Status.FAILED)

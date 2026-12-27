@@ -74,12 +74,14 @@ class PaymentApi {
   static Future<Map<String, dynamic>> createOrderForParent(
     int orderId, {
     String walletAmount = '0.00',
+    String? expectedAmount,
     String stage = 'advance',
     int? appointmentGroupId,
   }) async {
     final data = <String, dynamic>{
       'order_id': orderId,
       'wallet_amount': walletAmount,
+      if (expectedAmount != null) 'expected_amount': expectedAmount,
       'stage': stage,
     };
     if (appointmentGroupId != null) {
@@ -95,11 +97,15 @@ class PaymentApi {
   static Future<Map<String, dynamic>> createExtraWorkPayment(
     int extraWorkId, {
     String walletAmount = '0.00',
+    String? expectedAmount,
   }) {
     return _request(
       '/api/v1/payments/extra-work/$extraWorkId/create-order/',
       method: 'POST',
-      data: {'wallet_amount': walletAmount},
+      data: {
+        'wallet_amount': walletAmount,
+        if (expectedAmount != null) 'expected_amount': expectedAmount,
+      },
     );
   }
 

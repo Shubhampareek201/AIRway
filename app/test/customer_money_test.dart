@@ -1,0 +1,80 @@
+import 'package:airway/features/booking/presentation/order_statement.dart';
+import 'package:airway/features/payment/data/customer_money.dart';
+import 'package:airway/features/payment/presentation/order_money_panel.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('wallet amounts use exact paise', () {
+    expect(parsePaise('0.29'), 29);
+    expect(parsePaise('.05'), 5);
+    expect(parsePaise('10'), 1000);
+    expect(decimalAmount(1001), '10.01');
+    for (final raw in ['-1', '1.001', 'NaN', '1e3', '.', '1,000']) {
+      expect(parsePaise(raw), isNull);
+    }
+  });
+
+  test('statement shows refund routes only once and excludes private fields', () {
+    final refund = {
+      'id': 34, 'amount': '210.00', 'status': 'pending',
+      'wallet_status': 'credited', 'wallet_amount': '56.00',
+      'gateway_status': 'submitted', 'gateway_amount': '154.00',
+      'gateway_refund_id': 'rfnd_demo', 'admin_note': 'private-note',
+    };
+    final statement = orderStatement({
+      'id': 19, 'currency': 'INR', 'status': 'cancelled',
+      'subtotal': '1100.00', 'discount_amount': '100.00', 'tax_amount': '0.00',
+      'total_amount': '1000.00',
+      'items': [
+        {'service': {'service_title': 'Cleaning'}, 'quantity': 1,
+          'line_total': '1000.00', 'booking_status': 'cancelled',
+          'refunds': [refund], 'completion_otp': {'code': 'secret-code'}},
+      ],
+      'money': {'paid': '300.00', 'wallet_amount': '80.00', 'online_amount': '220.00',
+        'refund_pending': '154.00', 'refunded': '56.00', 'net_paid': '244.00',
+        'due_now': '0.00', 'due_later': '0.00', 'cancellation_fee': '90.00'},
+      'refunds': [refund],
+      'payments': [
+        {'id': 7, 'stage': 'advance', 'amount': '300.00', 'status': 'paid',
+          'transaction_id': 'pay_demo', 'raw_response': 'hidden-payload'},
+      ],
+    });
+    expect('Refund #34'.allMatches(statement), hasLength(1));
+    expect(statement, contains('₹56.00 · Credited'));
+    expect(statement, contains('₹154.00 · Submitted'));
+    expect(statement, contains('Net paid: INR 244.00'));
+    expect(statement, contains('rfnd_demo'));
+    expect(statement, contains('pay_demo'));
+    for (final value in ['secret-code', 'private-note', 'hidden-payload']) {
+      expect(statement, isNot(contains(value)));
+    }
+  });
+
+  test('an individual paid appointment cannot hide remaining dues', () {
+    expect(paymentSummary({
+      'status': 'paid', 'advance_paid': true,
+      'money': {'due_now': '0.00', 'due_later': '700.00', 'fully_paid': false},
+    }), 'Due later ₹700.00');
+  });
+
+  testWidgets('payment review caps wallet use and displays the exact online remainder', (tester) async {
+    int? selected;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) =>
+      TextButton(onPressed: () async {
+        selected = await reviewPayment(context,
+            title: 'Advance', due: 1000, available: 29, pending: null);
+      }, child: const Text('Review'))))));
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '0.30');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    await tester.tap(find.text('Use max'));
+    await tester.pumpAndSettle();
+    expect(find.text('Continue online · ₹9.71'), findsOneWidget);
+    await tester.tap(find.text('Continue online · ₹9.71'));
+    await tester.pumpAndSettle();
+    expect(selected, 29);
+  });
+}

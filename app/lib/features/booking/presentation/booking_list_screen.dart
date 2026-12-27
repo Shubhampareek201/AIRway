@@ -5,6 +5,8 @@ import 'package:airway/features/booking/data/booking_models.dart';
 import 'package:airway/features/booking/presentation/customer_order_screen.dart';
 import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/core/localization/airway_text.dart';
+import 'package:airway/features/payment/data/customer_money.dart';
+import 'package:airway/features/account/presentation/payment_options_screen.dart';
 
 class BookingListScreen extends StatefulWidget {
   final VoidCallback? onBookNew;
@@ -199,7 +201,14 @@ class _BookingListScreenState extends State<BookingListScreen> {
           decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle, border: Border.all(color: line)),
           child: const Icon(Icons.arrow_back_ios_new_rounded, size: 15, color: ink)),
       ),
-      actions: [IconButton(
+        actions: [IconButton(
+          tooltip: AirwayText.tr('Payments & refunds', 'भुगतान और रिफ़ंड'),
+          onPressed: () async {
+            await Navigator.push(context, MaterialPageRoute(builder: (_) => const PaymentOptionsScreen()));
+            if (mounted) loadBookings();
+          },
+          icon: const Icon(Icons.receipt_long_outlined, color: green),
+        ), IconButton(
         tooltip: AirwayText.tr('Refresh bookings', 'बुकिंग रीफ़्रेश करें'),
         onPressed: loading ? null : loadBookings,
         icon: const Icon(Icons.refresh_rounded, color: green),
@@ -380,7 +389,6 @@ class _BookingListScreenState extends State<BookingListScreen> {
 
   Widget orderCard(Map<String, dynamic> order) {
     final id = int.tryParse(order['id']?.toString() ?? '');
-    final orderStatus = order['status']?.toString().toLowerCase() ?? '';
     final total = double.tryParse(order['total_amount']?.toString() ?? '') ?? 0;
     final items = (order['items'] as List? ?? [])
         .whereType<Map>()
@@ -410,27 +418,10 @@ class _BookingListScreenState extends State<BookingListScreen> {
       serviceStatus = BookingStatus.pending;
     }
 
-    String paymentStatus;
-    Color paymentColor;
-    if (order['ready_for_balance'] == true) {
-      paymentStatus = AirwayText.tr('Balance due', 'शेष भुगतान बाकी');
-      paymentColor = const Color(0xFFB7791F);
-    } else if (order['ready_for_advance'] == true) {
-      paymentStatus = AirwayText.tr('30% advance due', '30% अग्रिम बाकी');
-      paymentColor = const Color(0xFFB7791F);
-    } else if (order['balance_paid'] == true || orderStatus == 'paid') {
-      paymentStatus = AirwayText.tr('Fully paid', 'पूरा भुगतान');
-      paymentColor = const Color(0xFF2E7D52);
-    } else if (order['advance_paid'] == true) {
-      paymentStatus = AirwayText.tr('Advance paid', 'अग्रिम भुगतान');
-      paymentColor = const Color(0xFF2E7D52);
-    } else if (order['ready_for_payment'] == true) {
-      paymentStatus = AirwayText.tr('Payment due', 'भुगतान बाकी');
-      paymentColor = const Color(0xFFB7791F);
-    } else {
-      paymentStatus = AirwayText.tr('Payment pending', 'भुगतान लंबित');
-      paymentColor = sub;
-    }
+    final money = moneySummary(order);
+    final paymentStatus = paymentSummary(order);
+    final paymentColor = paise(money['due_now']) > 0 ? const Color(0xFF986413)
+        : money['fully_paid'] == true ? green : sub;
 
     final orderDate = _orderDate(order);
     return Material(
@@ -483,6 +474,10 @@ class _BookingListScreenState extends State<BookingListScreen> {
                   _statusPill(paymentStatus, paymentColor),
                 ],
               ),
+              if (hasRefund(money)) Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(refundSummary(money), style: const TextStyle(color: green, fontWeight: FontWeight.w600, fontSize: 12)),
+              ),
               if (completedCount > 0 || cancelledCount > 0) ...[
                 const SizedBox(height: 7),
                 Text(
@@ -532,7 +527,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
                   ),
                   style: const TextStyle(fontSize: 10.5, color: sub),
                 )),
-                Text('₹' + total.toStringAsFixed(0),
+                Text('₹' + total.toStringAsFixed(2),
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ink)),
               ]),
             ],
@@ -588,7 +583,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
                 const Icon(Icons.schedule_rounded, size: 14, color: green),
                 const SizedBox(width: 7),
                 Expanded(child: Text(time, style: const TextStyle(fontSize: 11.5, color: sub))),
-                Text('₹${booking.totalAmount.toStringAsFixed(0)}',
+                Text('₹${booking.totalAmount.toStringAsFixed(2)}',
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ink)),
               ]),
               if (worker != null) ...[

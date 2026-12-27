@@ -6,7 +6,7 @@ from decimal import Decimal
 import razorpay
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import status, permissions, viewsets
 from rest_framework.views import APIView
@@ -59,10 +59,11 @@ def complete_top_up_transaction(
 
         wallet = Wallet.objects.select_for_update().get(pk=wallet_tx.wallet_id)
         wallet_tx.status = WalletTransaction.Status.COMPLETED
+        wallet_tx.description = "Wallet top-up"
         if razorpay_payment_id:
             wallet_tx.razorpay_payment_id = razorpay_payment_id
         wallet_tx.save(update_fields=[
-            "status", "razorpay_payment_id", "updated_at"
+            "status", "description", "razorpay_payment_id", "updated_at"
         ])
 
         wallet.balance += wallet_tx.amount
@@ -127,7 +128,7 @@ class WalletTopUpView(APIView):
 
     def post(self, request):
         amount = parse_amount(request.data.get("amount"))
-        if amount is None or amount <= 0:
+        if amount is None or not amount.is_finite() or not 0 < amount <= Decimal("9999999999.99"):
             return Response(
                 {"detail": "A valid amount greater than zero is required."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -141,6 +142,23 @@ class WalletTopUpView(APIView):
             )
 
         amount_paise = int(normalized_amount * 100)
+        resume_id = request.data.get("resume_transaction_id")
+        if resume_id is not None:
+            if not str(resume_id).isdecimal() or len(str(resume_id)) > 18:
+                return Response({"detail": "Invalid top-up reference."}, status=status.HTTP_400_BAD_REQUEST)
+            pending = WalletTransaction.objects.filter(
+                pk=resume_id, wallet__user=request.user, type=WalletTransaction.Type.CREDIT,
+                status=WalletTransaction.Status.PENDING, amount=normalized_amount,
+                reference_id__startswith="order_",
+            ).first()
+            if pending is None:
+                return Response({"detail": "Refresh your wallet to see the latest status."},
+                                status=status.HTTP_409_CONFLICT)
+            return Response({
+                **WalletTransactionSerializer(pending).data,
+                "order_id": pending.reference_id, "amount_paise": amount_paise,
+                "currency": "INR", "key_id": settings.RAZORPAY_KEY_ID,
+            })
         try:
             razorpay_order = razorpay_client.order.create(data={
                 "amount": amount_paise,
@@ -183,7 +201,9 @@ class WalletTopUpConfirmView(APIView):
         razorpay_order_id = request.data.get("razorpay_order_id")
         razorpay_payment_id = request.data.get("razorpay_payment_id")
         razorpay_signature = request.data.get("razorpay_signature")
-        if not all([razorpay_order_id, razorpay_payment_id, razorpay_signature]):
+        if not all(isinstance(field, str) and field for field in (
+            razorpay_order_id, razorpay_payment_id, razorpay_signature,
+        )):
             return Response(
                 {"detail": "razorpay_order_id, razorpay_payment_id and razorpay_signature are required."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -237,6 +257,27 @@ class WalletTopUpConfirmView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # A signed checkout can return at authorization. Only a matching capture
+        # or a verified payment.captured webhook may make the credit spendable.
+        try:
+            captured = razorpay_client.payment.fetch(razorpay_payment_id)
+        except Exception:
+            logger.exception("Could not verify wallet top-up %s", transaction_id)
+            return Response({"detail": "Top-up verification is pending. Refresh your wallet before retrying."},
+                            status=status.HTTP_502_BAD_GATEWAY)
+        if (
+            not isinstance(captured, dict) or captured.get("id") != razorpay_payment_id
+            or captured.get("order_id") != wallet_tx.reference_id
+            or captured.get("currency") != "INR"
+            or captured.get("amount") != int(wallet_tx.amount * 100)
+            or captured.get("amount_refunded", 0) != 0
+        ):
+            return Response({"detail": "Top-up details do not match this wallet entry."},
+                            status=status.HTTP_409_CONFLICT)
+        if captured.get("status") != "captured":
+            return Response({"detail": "Top-up is awaiting capture. Check wallet history before paying again."},
+                            status=status.HTTP_409_CONFLICT)
+
         transaction_obj = complete_top_up_transaction(
             transaction_id,
             razorpay_payment_id=razorpay_payment_id,
@@ -275,7 +316,7 @@ class WalletRefundView(APIView):
                 {"detail": "booking_id and a valid amount are required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if amount <= 0 or amount.quantize(Decimal("0.01")) != amount:
+        if not amount.is_finite() or not 0 < amount <= Decimal("9999999999.99") or amount.quantize(Decimal("0.01")) != amount:
             return Response(
                 {"detail": "Refund amount must be positive and have at most two decimal places."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -296,44 +337,27 @@ class WalletRefundView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            booking_total = Decimal(str(booking.total_amount))
-            collected_for_booking = Decimal("0.00")
-            try:
-                order_item = booking.order_item
-                order_id = order_item.order_id
-            except OrderItem.DoesNotExist:
-                order_item = None
-                order_id = None
-
-            if order_id:
-                order = order_item.order
-                allocation = (order.metadata or {}).get("payment_allocation_v1", {})
-                payments = Payment.objects.filter(
-                    order=order,
-                    status=Payment.Status.PAID,
+            # Order payments already have a refund ledger and original-source split.
+            # A second direct wallet credit would bypass that ledger and any retained fee.
+            if OrderItem.objects.filter(booking=booking).exists():
+                return Response(
+                    {"detail": "Use the payment refund action for order bookings to preserve the original payment split."},
+                    status=status.HTTP_409_CONFLICT,
                 )
-                for paid_payment in payments:
-                    stage = paid_payment.stage
-                    if stage == Payment.Stage.LEGACY:
-                        collected_for_booking += min(booking_total, order_item.line_total)
-                    else:
-                        rows = allocation.get(stage, [])
-                        line = next(
-                            (entry for entry in rows if entry.get("order_item_id") == order_item.id),
-                            None,
-                        )
-                        if line:
-                            collected_for_booking += Decimal(str(line.get("amount", "0")))
-            else:
-                paid_booking_payment = Payment.objects.filter(
-                    booking=booking,
-                    status=Payment.Status.PAID,
-                ).first()
-                if paid_booking_payment:
-                    collected_for_booking = min(
-                        booking_total,
-                        paid_booking_payment.amount + paid_booking_payment.wallet_amount,
-                    )
+            paid_booking_payment = Payment.objects.select_for_update().filter(
+                booking=booking, customer=booking.customer, status=Payment.Status.PAID,
+            ).first()
+            if paid_booking_payment and paid_booking_payment.refunds.exists():
+                return Response(
+                    {"detail": "Refunds are already tracked on this payment. Continue from its refund record."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            collected_for_booking = Decimal("0.00")
+            if paid_booking_payment:
+                collected_for_booking = min(
+                    Decimal(str(booking.total_amount)),
+                    paid_booking_payment.amount + paid_booking_payment.wallet_amount,
+                )
 
             if collected_for_booking <= 0:
                 return Response(
@@ -386,9 +410,10 @@ class WalletCreditView(APIView):
                 {"detail": "user_id and a valid amount are required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if amount <= 0:
+        if (not amount.is_finite() or not 0 < amount <= Decimal("9999999999.99")
+                or amount.quantize(Decimal("0.01")) != amount):
             return Response(
-                {"detail": "Amount must be greater than zero."},
+                {"detail": "Enter a positive credit with up to two decimal places."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -402,16 +427,18 @@ class WalletCreditView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        wallet, _ = Wallet.objects.get_or_create(user=user)
-        transaction_obj = WalletTransaction.objects.create(
-            wallet=wallet,
-            type=WalletTransaction.Type.CREDIT,
-            amount=amount,
-            description=description,
-            status=WalletTransaction.Status.COMPLETED,
-            reference_id=reference_id,
-        )
-        wallet.balance += amount
-        wallet.save()
+        with transaction.atomic():
+            wallet, _ = Wallet.objects.get_or_create(user=user)
+            wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
+            transaction_obj = WalletTransaction.objects.create(
+                wallet=wallet,
+                type=WalletTransaction.Type.CREDIT,
+                amount=amount,
+                description=description,
+                status=WalletTransaction.Status.COMPLETED,
+                reference_id=reference_id,
+            )
+            wallet.balance += amount
+            wallet.save(update_fields=["balance", "updated_at"])
         serializer = WalletTransactionSerializer(transaction_obj)
         return Response(serializer.data, status=status.HTTP_201_CREATED)

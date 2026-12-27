@@ -103,6 +103,113 @@ class StagedOrderPaymentServiceTests(TestCase):
             for weekday in range(7)
         ])
 
+    @patch("apps.payments.views.client.order.create")
+    def test_reviewed_payment_rejects_stale_amount_before_reserving(self, create):
+        with self.assertRaisesMessage(ValueError, "amount changed"):
+            create_or_get_order_payment(self.order, self.customer, expected_amount="299.99")
+        create.assert_not_called()
+        self.assertFalse(self.order.payments.exists())
+
+    @patch("apps.payments.views.client.order.create", return_value={"id": "order_try"})
+    def test_gateway_attempt_keeps_line_evidence_and_does_not_count_as_paid(self, create):
+        from apps.payments.customer_money import order_money
+        from apps.payments.verify_view import _record_unsuccessful_attempt
+
+        payment, _, _ = create_or_get_order_payment(self.order, self.customer, expected_amount="300.00")
+        evidence = payment.raw_response["service_allocation_v1"]
+        for _ in range(2):
+            _record_unsuccessful_attempt("order_try", "pay_cancel", {"event": "payment.canceled"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.raw_response["service_allocation_v1"], evidence)
+        result, _ = order_money(self.order, detail=True)
+        self.assertEqual(result["money"]["paid"], "0.00")
+        self.assertEqual(result["money"]["due_now"], "300.00")
+        self.assertEqual(result["money"]["due_later"], "700.00")
+        record = result["payments"][0]
+        self.assertEqual(record["status"], "pending")
+        self.assertEqual(len(record["previous_attempts"]), 1)
+        self.assertEqual(record["previous_attempts"][0]["status"], "cancelled")
+        self.assertNotIn("raw_response", record)
+
+    def test_split_refund_counts_only_returned_components(self):
+        from apps.payments.customer_money import order_money
+        from apps.payments.models import PaymentRefund
+        from apps.payments.refunds import cancellation_estimate
+
+        payment = Payment.objects.create(
+            order=self.order, customer=self.customer, stage=Payment.Stage.ADVANCE,
+            amount=Decimal("220.00"), wallet_amount=Decimal("80.00"),
+            method=Payment.Method.RAZORPAY, status=Payment.Status.PAID,
+            raw_response={"service_allocation_v1": [{
+                "order_item_id": self.item.pk, "booking_id": self.booking.pk,
+                "total": "300.00", "wallet_amount": "80.00", "gateway_amount": "220.00",
+            }]},
+        )
+        estimate = cancellation_estimate(self.booking, [payment], late_fee_percent=30)
+        self.assertEqual(estimate, {
+            "amount": "210.00", "fee": "90.00", "wallet_amount": "56.00", "gateway_amount": "154.00",
+        })
+        self.booking.status = Booking.Status.CANCELLED
+        self.booking.save(update_fields=["status"])
+        refund = PaymentRefund.objects.create(
+            payment=payment, booking=self.booking, reason=PaymentRefund.Reason.CUSTOMER_CANCELLATION,
+            amount=Decimal("210.00"), wallet_amount=Decimal("56.00"), gateway_amount=Decimal("154.00"),
+            status=PaymentRefund.Status.PENDING,
+            wallet_component_status=PaymentRefund.ComponentStatus.CREDITED,
+            gateway_component_status=PaymentRefund.ComponentStatus.SUBMITTED,
+            admin_note="internal-only",
+        )
+        details, _ = order_money(self.order, detail=True)
+        summary, _ = order_money(self.order)
+        self.assertEqual(details["money"], summary["money"])
+        self.assertEqual(summary["money"]["net_paid"], "244.00")
+        self.assertEqual(summary["money"]["refund_pending"], "154.00")
+        self.assertEqual(summary["money"]["refunded"], "56.00")
+        self.assertEqual(summary["money"]["due_now"], "0.00")
+        self.assertFalse(summary["money"]["fully_paid"])
+        self.assertNotIn("internal-only", str(details))
+        refund.status = PaymentRefund.Status.FAILED
+        refund.gateway_component_status = PaymentRefund.ComponentStatus.FAILED
+        refund.save()
+        failed, _ = order_money(self.order)
+        self.assertEqual(failed["money"]["refund_review"], "154.00")
+        self.assertEqual(failed["money"]["refund_pending"], "0.00")
+        refund.status = PaymentRefund.Status.PROCESSED
+        refund.gateway_component_status = PaymentRefund.ComponentStatus.PROCESSED
+        refund.save()
+        complete, _ = order_money(self.order)
+        self.assertEqual(complete["money"]["net_paid"], "90.00")
+        self.assertEqual(complete["money"]["refunded"], "210.00")
+
+    def test_reversal_follows_previous_attempt_without_reducing_current_payment(self):
+        from apps.payments.customer_money import order_money
+        from apps.payments.verify_view import _update_automatic_reversal
+
+        payment = Payment.objects.create(
+            order=self.order, customer=self.customer, stage=Payment.Stage.ADVANCE,
+            amount=Decimal("300.00"), method=Payment.Method.RAZORPAY, status=Payment.Status.PAID,
+            raw_response={"previous_attempts_v1": [{
+                "status": "refunded", "transaction_id": "pay_previous", "online_amount": "298.00",
+                "reversal_reference": "rfnd_previous", "reversal_status": "pending",
+            }]},
+        )
+        event = {"notes": {"airway_payment_id": str(payment.pk)}, "payment_id": "pay_previous",
+                 "id": "rfnd_previous", "amount": 29800}
+        _update_automatic_reversal(event, "refund.processed")
+        _update_automatic_reversal(event, "refund.failed")
+        result, _ = order_money(self.order)
+        self.assertEqual(result["money"]["reversed"], "298.00")
+        self.assertEqual(result["money"]["reversal_pending"], "0.00")
+        self.assertEqual(result["money"]["net_paid"], "300.00")
+
+    def test_offer_rounding_does_not_over_allocate_across_small_lines(self):
+        from apps.bookings.campaigns import _allocate_discount
+
+        lines = [{"key": str(i), "remaining": Decimal("0.01")} for i in range(6)]
+        allocated = _allocate_discount(lines, Decimal("0.03"))
+        self.assertEqual(sum(allocated.values()), Decimal("0.03"))
+        self.assertTrue(all(Decimal("0") <= value <= Decimal("0.01") for value in allocated.values()))
+
     def test_cod_balance_offsets_cash_retained_and_leaves_only_remaining_payout_withdrawable(self):
         from apps.bookings.models import BookingAssignment
         from apps.finance.models import FinanceJournal
@@ -478,6 +585,15 @@ class StagedOrderPaymentServiceTests(TestCase):
         self.assertEqual(group_a_balance.status, Payment.Status.PAID)
         self.order.refresh_from_db()
         self.assertNotEqual(self.order.status, Order.Status.PAID)
+        from apps.payments.customer_money import order_money
+
+        summary, per_group = order_money(self.order)
+        self.assertFalse(summary["money"]["fully_paid"])
+        self.assertFalse(summary["balance_paid"])
+        self.assertEqual(summary["money"]["due_now"], "0.00")
+        self.assertEqual(summary["money"]["due_later"], "700.00")
+        self.assertTrue(per_group[group_a.pk]["balance_paid"])
+        self.assertFalse(per_group[group_b.pk]["ready_for_balance"])
 
         second_booking.status = Booking.Status.COMPLETED
         second_booking.completed_at = timezone.now()

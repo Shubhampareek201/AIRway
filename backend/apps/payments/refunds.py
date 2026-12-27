@@ -18,7 +18,16 @@ logger = logging.getLogger(__name__)
 CENT = Decimal("0.01")
 
 
-def _line_stage_amount(payment, booking, extra_work=None):
+def _check_legacy_wallet_credits(booking):
+    if WalletTransaction.objects.filter(
+        wallet__user_id=booking.customer_id, type=WalletTransaction.Type.REFUND,
+        reference_id=str(booking.pk), status=WalletTransaction.Status.COMPLETED,
+    ).exists():
+        raise ValueError("A direct wallet refund exists for this booking. Reconcile it before another refund.")
+
+
+
+def _line_stage_amount(payment, booking, extra_work=None, *, fetch_item=True):
     """Return the captured split for a service line or one extra-work proposal."""
     if payment.extra_work_id:
         if extra_work and payment.extra_work_id != extra_work.pk:
@@ -50,7 +59,7 @@ def _line_stage_amount(payment, booking, extra_work=None):
             (entry.get("order_item_id") for entry in matching_rows if entry.get("order_item_id")),
             None,
         )
-        item = OrderItem.objects.filter(pk=item_id).first() if item_id else None
+        item = OrderItem.objects.filter(pk=item_id).first() if item_id and fetch_item else None
         return (
             sum((Decimal(str(entry.get("total", "0"))) for entry in matching_rows), Decimal("0.00")),
             sum((Decimal(str(entry.get("wallet_amount", "0"))) for entry in matching_rows), Decimal("0.00")),
@@ -177,6 +186,7 @@ def issue_admin_partial_refund(
         else:
             locked_payment = Payment.objects.select_for_update().get(pk=payment.pk)
             locked_booking = Booking.objects.select_for_update().get(pk=booking.pk)
+            _check_legacy_wallet_credits(locked_booking)
             if locked_payment.status != Payment.Status.PAID:
                 raise ValueError("Only captured payments can be partially refunded.")
             if locked_payment.extra_work_id:
@@ -243,6 +253,51 @@ def issue_admin_partial_refund(
         return process_payment_refund(refund.pk)
     return refund
 
+def cancellation_split(wallet_remaining, gateway_remaining, *, late_fee_percent=0):
+    """Split only the unrefunded captured funds, rounded to paise."""
+    if wallet_remaining < 0 or gateway_remaining < 0:
+        raise ValueError("Existing refunds exceed the captured service allocation. Manual reconciliation is required.")
+    remaining = wallet_remaining + gateway_remaining
+    percent = Decimal(str(late_fee_percent))
+    if not 0 <= percent <= 100:
+        raise ValueError("Invalid cancellation fee percentage.")
+    ratio = (Decimal("100") - percent) / Decimal("100")
+    amount = (remaining * ratio).quantize(CENT, rounding=ROUND_HALF_UP)
+    wallet = (wallet_remaining * ratio).quantize(CENT, rounding=ROUND_HALF_UP)
+    gateway = min(gateway_remaining, max(Decimal("0.00"), amount - wallet))
+    return amount, amount - gateway, gateway
+
+
+def cancellation_estimate(booking, payments, *, late_fee_percent=0):
+    """Read the same captured allocations used at cancellation, without reserving funds."""
+    wallet = online = fee = Decimal("0.00")
+    for payment in payments:
+        if payment.status != Payment.Status.PAID or payment.customer_id != booking.customer_id:
+            continue
+        total, wallet_paid, gateway_paid, _ = _line_stage_amount(payment, booking, fetch_item=False)
+        if not total:
+            # Avoid promising a zero refund on a legacy payment without line evidence.
+            if payment.stage == Payment.Stage.LEGACY and not (payment.raw_response or {}).get("service_allocation_v1"):
+                return None
+            continue
+        previous = [r for r in payment.refunds.all() if r.booking_id == booking.pk]
+        wallet_left = wallet_paid - sum((r.wallet_amount for r in previous), Decimal("0.00"))
+        gateway_left = gateway_paid - sum((r.gateway_amount for r in previous), Decimal("0.00"))
+        if wallet_left < 0 or gateway_left < 0:
+            return None
+        amount, wallet_part, gateway_part = cancellation_split(
+            wallet_left, gateway_left,
+            late_fee_percent=late_fee_percent if payment.stage == Payment.Stage.ADVANCE else 0,
+        )
+        wallet += wallet_part
+        online += gateway_part
+        fee += wallet_left + gateway_left - amount
+    return {
+        "wallet_amount": str(wallet), "gateway_amount": str(online),
+        "amount": str(wallet + online), "fee": str(fee),
+    }
+
+
 
 def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCELLATION):
     """
@@ -260,7 +315,12 @@ def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCEL
             order_id=booking.order_item.order_id,
             status=Payment.Status.PENDING,
         )
-        for pending_payment in pending_attempts:
+        for pending_payment in pending_attempts.select_related("extra_work"):
+            if pending_payment.extra_work_id and pending_payment.extra_work.booking_id != booking.pk:
+                continue
+            if (pending_payment.appointment_group_id
+                    and pending_payment.appointment_group_id != booking.appointment_group_id):
+                continue
             release_wallet_reservation(
                 pending_payment,
                 reason="Wallet hold released because a service in this order was cancelled.",
@@ -285,43 +345,44 @@ def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCEL
     for payment in payments.distinct():
         with transaction.atomic():
             locked = Payment.objects.select_for_update().get(pk=payment.pk)
+            _check_legacy_wallet_credits(booking)
             line_total, wallet_captured, gateway_captured, item = _line_stage_amount(locked, booking)
             if line_total <= 0:
                 continue
-            _, refunded_wallet, refunded_gateway = _existing_refund_components(locked, booking)
-            wallet_part = wallet_captured - refunded_wallet
-            gateway_part = gateway_captured - refunded_gateway
-            if wallet_part < 0 or gateway_part < 0:
-                raise ValueError("Existing refunds exceed the captured service allocation. Manual reconciliation is required.")
-            captured_remaining = wallet_part + gateway_part
-            # The late fee applies only to the already-captured 30% advance.
-            # Balance, extra-work and platform-unfulfilled refunds remain untouched.
-            if (
-                is_late_customer_cancellation
-                and locked.stage == Payment.Stage.ADVANCE
-                and captured_remaining > 0
-            ):
-                refund_ratio = Decimal("100") - Decimal(str(late_fee_percent))
-                refund_ratio = refund_ratio / Decimal("100")
-                amount = (captured_remaining * refund_ratio).quantize(CENT, rounding=ROUND_HALF_UP)
-                wallet_part = (wallet_part * refund_ratio).quantize(CENT, rounding=ROUND_HALF_UP)
-                gateway_part = amount - wallet_part
-                if gateway_part < 0 or gateway_part > (gateway_captured - refunded_gateway):
-                    gateway_part = min(gateway_captured - refunded_gateway, max(Decimal("0.00"), gateway_part))
-                    wallet_part = amount - gateway_part
-            else:
-                amount = captured_remaining
             key = f"booking-cancel:{locked.pk}:{booking.pk}"
+            # A replay must not apply the fee a second time to the retained amount.
+            existing = PaymentRefund.objects.filter(idempotency_key=key).first()
+            if existing:
+                if existing.status == PaymentRefund.Status.PENDING:
+                    created_ids.append(existing.pk)
+                continue
+            fee_by_booking = dict((locked.raw_response or {}).get("cancellation_fees_v1", {}))
+            if str(booking.pk) in fee_by_booking:
+                # A full retention has no refund row to use as a replay guard.
+                continue
+            _, refunded_wallet, refunded_gateway = _existing_refund_components(locked, booking)
+            amount, wallet_part, gateway_part = cancellation_split(
+                wallet_captured - refunded_wallet,
+                gateway_captured - refunded_gateway,
+                late_fee_percent=late_fee_percent if (
+                    is_late_customer_cancellation and locked.stage == Payment.Stage.ADVANCE
+                ) else 0,
+            )
             refund_audit_note = (
                 f"Late cancellation policy applied: {late_fee_percent}% retained from the captured advance "
                 f"within {late_window_hours} hour(s) of the scheduled service."
                 if is_late_customer_cancellation and locked.stage == Payment.Stage.ADVANCE
                 else ""
             )
+            fee = wallet_captured + gateway_captured - refunded_wallet - refunded_gateway - amount
+            if fee > 0:
+                fee_by_booking[str(booking.pk)] = str(fee)
+                locked.raw_response = {
+                    **(locked.raw_response or {}),
+                    "cancellation_fees_v1": fee_by_booking,
+                }
+                locked.save(update_fields=["raw_response"])
             if amount <= 0:
-                existing = PaymentRefund.objects.filter(idempotency_key=key).first()
-                if existing and existing.status == PaymentRefund.Status.PENDING:
-                    created_ids.append(existing.pk)
                 continue
             refund, was_created = PaymentRefund.objects.get_or_create(
                 idempotency_key=key,
@@ -519,7 +580,7 @@ def process_payment_refund(refund_id):
                     wallet=wallet,
                     type=WalletTransaction.Type.REFUND,
                     amount=refund.wallet_amount,
-                    description=f"Refund for cancelled AIRway booking #{refund.booking_id}",
+                    description=f"AIRway refund #{refund.pk} for booking #{refund.booking_id}",
                     status=WalletTransaction.Status.COMPLETED,
                     reference_id=reference,
                 )
@@ -579,6 +640,11 @@ def process_payment_refund(refund_id):
         )
         with transaction.atomic():
             locked = PaymentRefund.objects.select_for_update().get(pk=refund_id)
+            # A signed webhook can finish while the gateway request is in flight.
+            if locked.gateway_component_status in (
+                PaymentRefund.ComponentStatus.PROCESSED, PaymentRefund.ComponentStatus.FAILED,
+            ):
+                return locked
             locked.gateway_refund_id = response.get("id", "")
             gateway_status = response.get("status", "").lower()
             if not locked.gateway_refund_id:
@@ -628,7 +694,9 @@ def process_payment_refund(refund_id):
             "Gateway outcome is unconfirmed. Manual reconciliation is required "
             "before retrying. " + str(exc)
         )[:500]
-        PaymentRefund.objects.filter(pk=refund_id).update(
+        PaymentRefund.objects.filter(
+            pk=refund_id, gateway_component_status=PaymentRefund.ComponentStatus.PENDING,
+        ).update(
             status=PaymentRefund.Status.PROCESSING,
             gateway_component_status=PaymentRefund.ComponentStatus.UNCERTAIN,
             failure_reason=failure_reason,
@@ -637,6 +705,8 @@ def process_payment_refund(refund_id):
         refund = PaymentRefund.objects.select_related(
             "payment", "booking", "payment__customer"
         ).get(pk=refund_id)
+        if refund.gateway_component_status != PaymentRefund.ComponentStatus.UNCERTAIN:
+            return refund
         _notify_refund_attention(
             refund,
             "Razorpay did not return a conclusive refund result. AIRway support must reconcile it before another refund attempt.",
@@ -654,8 +724,10 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
             refund_query.filter(gateway_refund_id=refund_id).first()
             if refund_id else None
         )
-        if refund is None and refund_pk:
+        if refund is None and refund_pk and str(refund_pk).isdecimal():
             refund = refund_query.filter(pk=refund_pk).first()
+        if refund and refund.gateway_refund_id and refund.gateway_refund_id != refund_id:
+            return None
         if refund is None:
             return None
         if gateway_amount is not None and int(gateway_amount) != int(refund.gateway_amount * 100):
