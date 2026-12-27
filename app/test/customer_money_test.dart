@@ -58,12 +58,43 @@ void main() {
     }), 'Due later ₹700.00');
   });
 
+  for (final stage in ['advance', 'extra_work', 'legacy']) {
+    testWidgets('$stage offers only the full online payment', (tester) async {
+      int? selected;
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) =>
+        TextButton(onPressed: () async {
+          selected = await reviewPayment(context, stage: stage, title: stage,
+              due: 30000, available: 100000, pending: null);
+        }, child: const Text('Review'))))));
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Use max'), findsNothing);
+      expect(find.text('From AIRway wallet'), findsNothing);
+      expect(find.text('Continue online · ₹300.00'), findsOneWidget);
+      await tester.tap(find.text('Continue online · ₹300.00'));
+      await tester.pumpAndSettle();
+      expect(selected, 0);
+    });
+  }
+
+  testWidgets('a pre-existing wallet advance is never resubmitted', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) =>
+      TextButton(onPressed: () => reviewPayment(context, stage: 'advance', title: 'Advance',
+          due: 30000, available: null, pending: {'amount': '300.00', 'wallet_amount': '100.00'}),
+          child: const Text('Review'))))));
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    expect(find.byType(TextField), findsNothing);
+  });
+
   testWidgets('payment review caps wallet use and displays the exact online remainder', (tester) async {
     int? selected;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) =>
       TextButton(onPressed: () async {
         selected = await reviewPayment(context,
-            title: 'Advance', due: 1000, available: 29, pending: null);
+            stage: 'balance', title: 'Balance', due: 1000, available: 29, pending: null);
       }, child: const Text('Review'))))));
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();

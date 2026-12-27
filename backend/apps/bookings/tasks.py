@@ -114,30 +114,29 @@ def timeout_pending_payments():
             if payment is None:
                 continue
             from apps.wallet.services import release_wallet_reservation
-            release_wallet_reservation(
+            released = release_wallet_reservation(
                 payment,
-                reason="AIRway order payment timed out; wallet funds released.",
+                reason="Wallet hold released after payment timed out.",
             )
             payment.status = Payment.Status.FAILED
             payment.failed_at = timezone.now()
             payment.save(update_fields=["status", "failed_at", "updated_at"])
             stage_label = {
-                "advance": "30% advance",
+                "advance": "advance",
                 "balance": "final balance",
                 "legacy": "full order payment",
                 "extra_work": "approved extra-work payment",
             }.get(payment.stage, "order payment")
             is_extra_work = bool(payment.extra_work_id)
+            hold_message = (
+                " Your wallet hold was released."
+                if released is not None and released.status == "released" else ""
+            )
             Notification.objects.create(
                 user=payment.customer,
                 type=Notification.Type.PAYMENT_TIMEOUT,
                 title="Extra-work Payment Timed Out" if is_extra_work else "Order Payment Timed Out",
-                body=(
-                    f"Your {stage_label} attempt timed out. The wallet amount has been released; "
-                    "your approved request is still available to retry."
-                    if is_extra_work else
-                    f"Your {stage_label} timed out. The wallet amount has been released; you can retry this payment stage."
-                ),
+                body=f"Your {stage_label} timed out.{hold_message} Check the order before trying again.",
                 channel=Notification.Channel.IN_APP,
                 data={
                     "order_id": payment.order_id,
@@ -147,7 +146,7 @@ def timeout_pending_payments():
                 },
             )
             count += 1
-            logger.info("Timed out parent-order payment %s; wallet hold released", payment.id)
+            logger.info("Timed out parent-order payment %s", payment.id)
 
     for payment_id in payment_ids:
         with transaction.atomic():

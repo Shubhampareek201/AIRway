@@ -13,6 +13,7 @@ import 'package:airway/features/booking/presentation/booking_schedule_screen.dar
 import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
 import 'package:airway/features/booking/presentation/cart_item_preferences_screen.dart';
 import 'package:airway/core/localization/airway_text.dart' as airway_localization;
+import 'package:airway/features/wallet/wallet_policy.dart';
 
 class CustomerCartScreen extends StatefulWidget {
   const CustomerCartScreen({super.key});
@@ -650,7 +651,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
             if (changed) 'Your price or offer changed at checkout. Review the updated amounts before paying.',
             if (result['advance_amount'] != null)
               'Advance ${rupees(result['advance_amount'])} · Later ${rupees(result['balance_amount'])}',
-            'No payment taken. Confirm the advance on the order screen to start worker matching.',
+            airway_localization.AirwayText.tr('No payment taken. Pay the advance online to start worker matching.', 'अभी कोई भुगतान नहीं लिया गया है। प्रोफ़ेशनल ढूँढना शुरू करने के लिए अग्रिम भुगतान ऑनलाइन करें।'),
           ].join('\n\n'),
             textAlign: TextAlign.center,
           ),
@@ -715,8 +716,11 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     final total = number(preview['total_amount']);
     final advance = number(preview['advance_amount']);
     final balance = number(preview['balance_amount']);
-    final percent = preview['advance_percentage']?.toString().replaceFirst(RegExp(r'\.0+$'), '');
-    final percentLabel = percent == null ? '' : ' · $percent%';
+    final percent = double.tryParse(preview['advance_percentage']?.toString() ?? '');
+    String percentLabel(double? value) => value == null ? '' :
+        ' · ${value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}%';
+    final advanceLabel = percentLabel(percent);
+    final balanceLabel = percentLabel(percent == null ? null : 100.0 - percent);
     final scheduledCount = _slotConfirmed.where((id) => items.any((item) => item['id'] == id)).length;
     return Column(children: [
       Expanded(
@@ -793,10 +797,17 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
                 const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(color: line)),
                 priceRow(airway_localization.AirwayText.tr('Order total', 'ऑर्डर कुल'), '₹' + total.toStringAsFixed(2)),
                 const SizedBox(height: 8),
-                priceRow(airway_localization.AirwayText.tr('Advance$percentLabel', 'अग्रिम$percentLabel'), rupees(preview['advance_amount'])),
-                priceRow(airway_localization.AirwayText.tr('Balance later', 'शेष राशि बाद में'), '₹' + balance.toStringAsFixed(2)),
-                const SizedBox(height: 5),
-                Text(airway_localization.AirwayText.tr('Offers are checked at checkout. Review your advance before paying. Each appointment has its own balance.', 'चेकआउट पर ऑफ़र जाँचे जाएँगे। भुगतान से पहले अग्रिम राशि देखें। हर अपॉइंटमेंट का शेष अलग है।'), style: const TextStyle(fontSize: 11, height: 1.4, color: sub)),
+                priceRow(airway_localization.AirwayText.tr('Online advance$advanceLabel', 'ऑनलाइन अग्रिम$advanceLabel'), rupees(preview['advance_amount'])),
+                priceRow(airway_localization.AirwayText.tr('Balance later$balanceLabel', 'शेष राशि बाद में$balanceLabel'), '₹' + balance.toStringAsFixed(2)),
+                const SizedBox(height: 8),
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Icon(Icons.account_balance_wallet_outlined, size: 16, color: violet),
+                  const SizedBox(width: 7),
+                  Expanded(child: Text(WalletPolicy.advance,
+                      style: const TextStyle(fontSize: 12, height: 1.35, color: violet, fontWeight: FontWeight.w600))),
+                ]),
+                const SizedBox(height: 6),
+                Text(airway_localization.AirwayText.tr('Offers are checked at checkout. Each appointment has its own balance.', 'चेकआउट पर ऑफ़र जाँचे जाएँगे। हर अपॉइंटमेंट की शेष राशि अलग है।'), style: const TextStyle(fontSize: 11, height: 1.4, color: sub)),
               ]),
             ),
           ],

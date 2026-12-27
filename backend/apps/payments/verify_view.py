@@ -357,6 +357,11 @@ def _process_verified_payment(
                 ):
                     raise ValueError("Wallet reservation is missing or not captured.")
             except ValueError as exc:
+                # A checkout opened before the balance-only policy may still receive
+                # a callback. Release its hold and reverse only the online capture.
+                if payment.stage != Payment.Stage.BALANCE:
+                    from apps.wallet.services import release_wallet_reservation
+                    release_wallet_reservation(payment, reason="Wallet is available only for the final balance.")
                 logger.error(
                     "Cannot settle wallet component for payment %s: %s",
                     payment.id, exc,
@@ -391,7 +396,7 @@ def _process_verified_payment(
                                 "amount": remaining_refund_paise,
                                 "notes": {
                                     "airway_payment_id": str(payment.id),
-                                    "reason": "Wallet reservation expired before payment capture",
+                                    "reason": "Wallet portion could not be applied at capture",
                                 },
                             },
                         )
@@ -419,7 +424,7 @@ def _process_verified_payment(
                     "razorpay_order_id": razorpay_order_id,
                     "razorpay_payment_id": razorpay_payment_id,
                     "automatic_refund": refund,
-                    "reason": "Wallet reservation expired and released funds were unavailable.",
+                    "reason": "Wallet portion could not be applied at capture.",
                     "refunded_at": timezone.now().isoformat(),
                     "source": source,
                 }
@@ -429,8 +434,8 @@ def _process_verified_payment(
                 Notification.objects.create(
                     user=payment.customer,
                     type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                    title="Payment Refunded",
-                    body="Your late payment was automatically refunded because the reserved wallet amount was no longer available. You can retry checkout.",
+                    title="Online payment reversal",
+                    body="The wallet portion could not be applied. Check your order for the online payment reversal.",
                     channel=Notification.Channel.IN_APP,
                     data={
                         "order_id": payment.order_id,
@@ -444,7 +449,7 @@ def _process_verified_payment(
                 )
                 return Response(
                     {
-                        "detail": "The late payment was refunded because the wallet reservation had expired.",
+                        "detail": "Payment reversed because the wallet portion could not be applied.",
                         "status": payment.status,
                         "payment_id": payment.id,
                         "airway_order_id": payment.order_id,

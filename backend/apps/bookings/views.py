@@ -1937,7 +1937,10 @@ class CustomerCheckoutView(APIView):
                 for group in order.appointment_groups.all()
             ],
             "dispatch": {"offers_sent": 0, "deferred_until_advance_payment": True},
-            "next_step": "Pay the advance to start worker matching. Review each appointment for its remaining payment.",
+            "next_step": (
+                f"Pay the {advance_percentage.normalize():f}% advance to start worker matching. "
+                "Pay the advance online. Wallet funds can be used only toward the final balance."
+            ),
 
         }, status=status.HTTP_201_CREATED)
 

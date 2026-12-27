@@ -5,6 +5,7 @@ import 'package:airway/features/wallet/data/wallet_api.dart';
 import 'package:airway/features/wallet/data/wallet_models.dart';
 import 'package:airway/features/payment/data/customer_money.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
+import 'package:airway/features/wallet/wallet_policy.dart';
 
 class WalletScreen extends StatefulWidget {
   const WalletScreen({super.key});
@@ -94,7 +95,12 @@ class _WalletScreenState extends State<WalletScreen> {
             ] else
               const Text('If you were already debited, wait for confirmation. Continue only if you did not pay.'),
             const SizedBox(height: 12),
-            const Text('Funds become available after payment verification.', style: TextStyle(fontSize: 12)),
+            Text(WalletPolicy.use, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 5),
+            Text(WalletPolicy.noCash, style: const TextStyle(fontSize: 12, height: 1.4)),
+            const SizedBox(height: 5),
+            Text(AirwayText.tr('Credits appear after payment verification.', 'भुगतान की पुष्टि के बाद पैसे जुड़ेंगे।'),
+                style: const TextStyle(fontSize: 12, color: AirwayColors.textSecondary)),
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: Text(AirwayText.tr('Cancel', 'रद्द करें'))),
@@ -180,15 +186,23 @@ class _WalletScreenState extends State<WalletScreen> {
                 children: [
                   _BalanceCard(balance: _wallet?.balance ?? 0, pending: _wallet?.pendingBalance ?? 0),
                   const SizedBox(height: 10),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Text(
-                      AirwayText.tr(
-                        'Promotional credits can be used only for future AIRway bookings. They cannot be withdrawn or transferred.',
-                        'प्रमोशनल क्रेडिट केवल भविष्य की AIRway बुकिंग में इस्तेमाल हो सकता है। इसे निकाला या ट्रांसफर नहीं किया जा सकता।',
-                      ),
-                      style: Theme.of(context).textTheme.bodySmall,
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AirwayColors.primarySoft,
+                      borderRadius: BorderRadius.circular(14),
                     ),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Icon(Icons.info_outline_rounded, color: AirwayColors.primary, size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(WalletPolicy.use, style: const TextStyle(
+                            color: AirwayColors.primary, fontWeight: FontWeight.w700, fontSize: 13, height: 1.35)),
+                        const SizedBox(height: 5),
+                        Text(WalletPolicy.noCash, style: const TextStyle(
+                            color: AirwayColors.textSecondary, fontSize: 12, height: 1.45)),
+                      ])),
+                    ]),
                   ),
                   const SizedBox(height: 16),
                   FilledButton.icon(
@@ -230,11 +244,13 @@ class _BalanceCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(24),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(AirwayText.tr('Available balance', 'उपलब्ध बैलेंस'), style: TextStyle(color: Colors.white70, fontSize: 13)),
+          Text(AirwayText.tr('Available for final balances', 'अंतिम भुगतान के लिए उपलब्ध'),
+              style: const TextStyle(color: Colors.white70, fontSize: 13)),
         const SizedBox(height: 6),
           Text('₹${balance.toStringAsFixed(2)}', style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w800)),
         const SizedBox(height: 12),
-          Text('On hold for payments · ₹${pending.toStringAsFixed(2)}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          if (pending > 0) Text(AirwayText.tr('On hold · ₹${pending.toStringAsFixed(2)}', 'होल्ड पर · ₹${pending.toStringAsFixed(2)}'),
+              style: const TextStyle(color: Colors.white70, fontSize: 12)),
       ]),
     );
   }

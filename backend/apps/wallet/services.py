@@ -3,28 +3,43 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.utils import timezone
 
+from apps.payments.models import Payment
+
 from .models import Wallet, WalletReservation, WalletTransaction
 
 
 CENT = Decimal("0.01")
 
 
-def reserve_wallet_amount(payment, amount):
-    """Hold wallet funds for a parent-order payment exactly once."""
-    raw_amount = Decimal(str(amount))
-    if not raw_amount.is_finite() or raw_amount < 0:
-        raise ValueError("Wallet amount must be a finite, non-negative amount.")
+def wallet_amount_for_stage(stage, amount):
+    """Only the final balance can consume wallet funds. Refund credits are independent."""
     try:
-        if raw_amount.quantize(CENT) != raw_amount:
-            raise ValueError("Wallet amount must have at most two decimal places.")
-    except InvalidOperation as exc:
+        raw = Decimal(str(amount))
+        if not raw.is_finite() or not 0 <= raw <= Decimal("99999999.99") or raw.quantize(CENT) != raw:
+            raise ValueError("Wallet amount must be non-negative with at most two decimal places.")
+    except (InvalidOperation, TypeError) as exc:
         raise ValueError("Provide a valid wallet amount.") from exc
-    amount = raw_amount.quantize(CENT)
+    if raw and stage != Payment.Stage.BALANCE:
+        raise ValueError("AIRway wallet can only be used for the final balance. Pay this stage online.")
+    return raw.quantize(CENT)
+
+
+def _validate_wallet_payment(payment, amount):
+    if not payment.order_id or payment.extra_work_id or payment.stage != Payment.Stage.BALANCE:
+        raise ValueError("Only a final order or appointment balance can use the wallet.")
+    if payment.wallet_amount != amount or amount <= 0:
+        raise ValueError("The wallet amount no longer matches the balance payment.")
+
+
+def reserve_wallet_amount(payment, amount):
+    """Hold wallet funds for a balance payment exactly once."""
+    amount = wallet_amount_for_stage(payment.stage, amount)
     if amount == 0:
         return None
 
     with transaction.atomic():
         locked_payment = payment.__class__.objects.select_for_update().get(pk=payment.pk)
+        _validate_wallet_payment(locked_payment, amount)
         existing = WalletReservation.objects.select_for_update().filter(
             payment=locked_payment,
             status=WalletReservation.Status.RESERVED,
@@ -69,10 +84,14 @@ def reserve_wallet_amount(payment, amount):
 def capture_wallet_reservation(payment, razorpay_payment_id=""):
     """Finalize a held wallet debit after the order payment succeeds."""
     with transaction.atomic():
+        payment = Payment.objects.select_for_update().get(pk=payment.pk)
+        _validate_wallet_payment(payment, payment.wallet_amount)
         reservation = WalletReservation.objects.select_for_update().filter(
             payment=payment,
             status=WalletReservation.Status.RESERVED,
         ).order_by("-created_at").first()
+        if reservation is not None and reservation.amount != payment.wallet_amount:
+            raise ValueError("The held amount does not match the balance payment.")
         if reservation is None:
             latest = WalletReservation.objects.select_for_update().filter(
                 payment=payment
@@ -80,6 +99,8 @@ def capture_wallet_reservation(payment, razorpay_payment_id=""):
             if latest is None or latest.status == WalletReservation.Status.CAPTURED:
                 return latest
             if latest.status == WalletReservation.Status.RELEASED:
+                if latest.amount != payment.wallet_amount:
+                    raise ValueError("The released amount does not match the balance payment.")
                 wallet = Wallet.objects.select_for_update().get(pk=latest.wallet_id)
                 if wallet.balance < latest.amount:
                     raise ValueError(

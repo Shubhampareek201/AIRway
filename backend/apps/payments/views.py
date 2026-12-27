@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.db import transaction, IntegrityError
 
 from apps.bookings.models import AppointmentGroup, Booking, BookingExtraWork, Order
+from apps.wallet.services import wallet_amount_for_stage
 from .models import Payment
 
 logger = logging.getLogger(__name__)
@@ -156,16 +157,11 @@ def create_or_get_order_payment(
     expected_amount=None,
 ):
     """Create or retrieve an idempotent order-stage or appointment-group balance payment."""
-    try:
-        requested = Decimal(str(wallet_amount))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError("Provide a valid wallet amount.")
-    if not requested.is_finite() or requested < 0 or requested > Decimal("99999999.99") or requested.quantize(Decimal("0.01")) != requested:
-        raise ValueError("Wallet amount must be non-negative and have at most two decimal places.")
     if order.customer_id != customer.id:
         raise ValueError("Order not found or access denied.")
     if stage not in (Payment.Stage.LEGACY, Payment.Stage.ADVANCE, Payment.Stage.BALANCE):
         raise ValueError("Unsupported order payment stage.")
+    requested = wallet_amount_for_stage(stage, wallet_amount)
     if appointment_group is not None and (
         stage != Payment.Stage.BALANCE or appointment_group.order_id != order.pk
     ):
@@ -444,6 +440,11 @@ def create_or_get_order_payment(
             ):
                 raise ValueError("Legacy full payment is no longer available for this order.")
 
+        if (payment and stage != Payment.Stage.BALANCE and payment.wallet_amount
+                and payment.razorpay_order_id and payment.status in (Payment.Status.PENDING, Payment.Status.FAILED)):
+            raise ValueError(
+                "An earlier wallet checkout needs reconciliation. Contact support with the order number before paying online."
+            )
         if (
             payment
             and payment.wallet_amount != requested
@@ -600,13 +601,8 @@ def create_or_get_order_payment(
 
 
 def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00", *, expected_amount=None):
-    """Create one idempotent gateway/wallet payment for an approved extra-work proposal."""
-    try:
-        requested = Decimal(str(wallet_amount)).quantize(Decimal("0.01"))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError("Provide a valid wallet amount.")
-    if not requested.is_finite() or requested < 0 or requested != Decimal(str(wallet_amount)):
-        raise ValueError("Wallet amount must be non-negative with at most two decimal places.")
+    """Create or retrieve an online-only payment for separately billed extra work."""
+    wallet_amount_for_stage(Payment.Stage.EXTRA_WORK, wallet_amount)
     if extra_work.booking.customer_id != customer.id:
         raise ValueError("Extra-work proposal not found or access denied.")
     if extra_work.status != BookingExtraWork.Status.APPROVED:
@@ -622,10 +618,10 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
         raise ValueError("This booking is not linked to a payable order. Contact AIRway support.")
     order = order_item.order
     if order.currency != "INR":
-        raise ValueError("AIRway wallet and extra-work payments currently support INR only.")
+        raise ValueError("Extra-work payments currently support INR only.")
     total = extra_work.total_amount
-    if requested > total:
-        raise ValueError("Wallet amount cannot exceed the extra-work total.")
+    if total <= 0:
+        raise ValueError("Extra-work payment amount must be greater than zero.")
 
     with transaction.atomic():
         locked = BookingExtraWork.objects.select_for_update(of=("self",)).select_related(
@@ -642,8 +638,8 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
             raise ValueError("The extra work changed or is no longer payable. Refresh the order.")
         _check_reviewed_amount(expected_amount, locked.total_amount)
         if payment and payment.status == Payment.Status.PENDING:
-            if payment.wallet_amount != requested:
-                raise ValueError("A payment attempt already exists with a different wallet amount.")
+            if payment.wallet_amount:
+                raise ValueError("A previous payment is pending. Check its status before paying online.")
             if payment.amount + payment.wallet_amount != locked.total_amount:
                 raise ValueError("The amount changed while another payment was pending. Refresh the order.")
             if payment.amount > 0 and payment.razorpay_order_id:
@@ -654,16 +650,16 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
                 extra_work=locked,
                 customer=customer,
                 stage=Payment.Stage.EXTRA_WORK,
-                amount=total - requested,
-                wallet_amount=requested,
-                method=Payment.Method.WALLET if requested == total else Payment.Method.RAZORPAY,
+                amount=total,
+                wallet_amount=Decimal("0.00"),
+                method=Payment.Method.RAZORPAY,
                 status=Payment.Status.PENDING,
             )
         else:
             history = _record_retry(payment)
-            payment.method = Payment.Method.WALLET if requested == total else Payment.Method.RAZORPAY
-            payment.amount = total - requested
-            payment.wallet_amount = requested
+            payment.method = Payment.Method.RAZORPAY
+            payment.amount = total
+            payment.wallet_amount = Decimal("0.00")
             payment.status = Payment.Status.PENDING
             payment.failed_at = None
             payment.razorpay_order_id = ""
@@ -678,34 +674,21 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
 
         locked.payment_status = "pending"
         locked.save(update_fields=["payment_status", "updated_at"])
-        if requested > 0:
-            from apps.wallet.services import reserve_wallet_amount
-            reserve_wallet_amount(payment, requested)
-
-        if payment.amount > 0:
-            gateway_order = client.order.create(data={
-                "amount": int(payment.amount * 100),
-                "currency": order.currency,
-                "receipt": f"airway_extra_{locked.pk}_{payment.pk}",
-                "notes": {
-                    "airway_order_id": str(order.pk),
-                    "extra_work_id": str(locked.pk),
-                    "payment_id": str(payment.pk),
-                    "payment_stage": Payment.Stage.EXTRA_WORK,
-                    "customer_id": str(customer.pk),
-                    "wallet_amount": str(requested),
-                },
-            })
-            payment.razorpay_order_id = gateway_order["id"]
-            payment.save(update_fields=["razorpay_order_id", "updated_at"])
-
-    if payment.amount == 0:
-        from .verify_view import _process_verified_payment
-        result = _process_verified_payment(payment, "", "", customer, "wallet")
-        if getattr(result, "status_code", 500) >= 400:
-            raise ValueError("Wallet payment could not be completed. Please retry.")
-        payment.refresh_from_db()
-        return payment, "", False
+        gateway_order = client.order.create(data={
+            "amount": int(payment.amount * 100),
+            "currency": order.currency,
+            "receipt": f"airway_extra_{locked.pk}_{payment.pk}",
+            "notes": {
+                "airway_order_id": str(order.pk),
+                "extra_work_id": str(locked.pk),
+                "payment_id": str(payment.pk),
+                "payment_stage": Payment.Stage.EXTRA_WORK,
+                "customer_id": str(customer.pk),
+                "wallet_amount": "0.00",
+            },
+        })
+        payment.razorpay_order_id = gateway_order["id"]
+        payment.save(update_fields=["razorpay_order_id", "updated_at"])
     return payment, payment.razorpay_order_id, False
 
 
@@ -877,6 +860,13 @@ class CreateOrderView(APIView):
                     {"detail": "Booking not found or access denied."},
                     status=status.HTTP_404_NOT_FOUND
                 )
+            # The single-booking route creates advances or legacy full payments only.
+            # Reject invalid wallet requests before creating any legacy order records.
+            try:
+                wallet_amount_for_stage(Payment.Stage.ADVANCE, request.data.get("wallet_amount", "0.00"))
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
             from apps.bookings.models import OrderItem
             order_item = OrderItem.objects.filter(booking=booking).select_related("order").first()
             if order_item:

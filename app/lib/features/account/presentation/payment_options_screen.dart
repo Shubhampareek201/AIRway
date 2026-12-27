@@ -95,7 +95,7 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.account_balance_wallet_outlined, color: green),
               title: const Text('AIRway wallet', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-              subtitle: const Text('Balance and transactions', style: detail),
+              subtitle: Text(AirwayText.tr('Final balances only · No cash withdrawals', 'सिर्फ़ अंतिम भुगतान के लिए · नकद निकासी नहीं'), style: detail),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => open(const WalletScreen()),
             ),

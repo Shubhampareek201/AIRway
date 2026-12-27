@@ -111,6 +111,15 @@ class WalletAPITest(TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_customer_wallet_has_no_cash_withdrawal_or_transfer_action(self):
+        wallet = Wallet.objects.get(user=self.user)
+        wallet.deposit(Decimal("250.00"))
+        for action in ("withdraw", "cash-out", "transfer"):
+            response = self.client.post(f"/api/v1/wallet/{action}/", {"amount": "100.00"}, format="json")
+            self.assertIn(response.status_code, (403, 404, 405))
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, Decimal("250.00"))
+
     def test_customer_cannot_mint_wallet_refund_credit(self):
         response = self.client.post(
             "/api/v1/wallet/refund/",
@@ -582,6 +591,104 @@ class ParentOrderWalletPaymentTest(TestCase):
             end_time="23:59",
         )
 
+    def _enable_balance(self):
+        item = self.order.items.get()
+        self.order.metadata = {"payment_allocation_v1": {
+            "percentage": "30", "advance_total": "300.00", "balance_total": "700.00",
+            "advance": [{"order_item_id": item.pk, "booking_id": self.booking.pk, "amount": "300.00"}],
+            "balance": [{"order_item_id": item.pk, "booking_id": self.booking.pk, "amount": "700.00"}],
+        }}
+        self.order.save(update_fields=["metadata"])
+        Payment.objects.create(
+            order=self.order, customer=self.customer, stage=Payment.Stage.ADVANCE,
+            amount=Decimal("300.00"), method=Payment.Method.RAZORPAY, status=Payment.Status.PAID,
+            razorpay_order_id="order_prior_advance", razorpay_payment_id="pay_prior_advance",
+            paid_at=timezone.now(),
+        )
+        self.booking.status = Booking.Status.COMPLETED
+        self.booking.completed_at = timezone.now()
+        self.booking.save(update_fields=["status", "completed_at"])
+
+    @patch("apps.payments.views.client.order.create")
+    def test_advance_wallet_requests_are_rejected_before_any_hold(self, create_order):
+        self.wallet.deposit(Decimal("1000.00"))
+        for params in (
+            {"order_id": self.order.pk, "wallet_amount": "0.01"},
+            {"order_id": self.order.pk, "wallet_amount": "300.00", "stage": "advance"},
+            {"booking_id": self.booking.pk, "wallet_amount": "25.00"},
+        ):
+            with self.subTest(params=params):
+                result = self.client.post("/api/v1/payments/create-order/", params, format="json")
+                self.assertEqual(result.status_code, 400)
+                self.assertIn("final balance", result.data["detail"])
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal("1000.00"))
+        self.assertEqual(self.wallet.pending_balance, Decimal("0.00"))
+        self.assertFalse(WalletReservation.objects.exists())
+        self.assertFalse(Payment.objects.filter(order=self.order).exists())
+        create_order.assert_not_called()
+
+    def test_legacy_full_payment_cannot_consume_wallet(self):
+        from apps.payments.views import create_or_get_order_payment
+
+        with self.assertRaisesMessage(ValueError, "final balance"):
+            create_or_get_order_payment(
+                self.order, self.customer, wallet_amount="10.00", stage=Payment.Stage.LEGACY,
+            )
+        self.assertFalse(WalletReservation.objects.exists())
+
+    @patch("razorpay.Client")
+    def test_old_advance_callback_releases_hold_and_reverses_only_gateway_amount(self, gateway):
+        from apps.payments.verify_view import _process_verified_payment
+        from apps.wallet.services import reserve_wallet_amount
+
+        self._enable_balance()
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.ADVANCE)
+        payment.status = Payment.Status.PENDING
+        payment.razorpay_payment_id = ""
+        payment.paid_at = None
+        payment.amount = Decimal("200.00")
+        payment.wallet_amount = Decimal("100.00")
+        payment.save()
+        with self.assertRaisesMessage(ValueError, "final balance"):
+            reserve_wallet_amount(payment, Decimal("100.00"))
+        self.wallet.balance = Decimal("400.00")
+        self.wallet.pending_balance = Decimal("100.00")
+        self.wallet.save()
+        reservation = WalletReservation.objects.create(
+            wallet=self.wallet, payment=payment, amount=Decimal("100.00"),
+            status=WalletReservation.Status.RESERVED,
+        )
+        gateway.return_value.payment.fetch.return_value = {"amount_refunded": 0}
+        gateway.return_value.payment.refund.return_value = {"id": "rfnd_old", "status": "processed"}
+        for _ in range(2):
+            result = _process_verified_payment(
+                payment, "pay_old", payment.razorpay_order_id, self.customer, "webhook",
+            )
+            self.assertEqual(result.status_code, 200)
+        self.wallet.refresh_from_db()
+        payment.refresh_from_db()
+        reservation.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.REFUNDED)
+        self.assertEqual(reservation.status, WalletReservation.Status.RELEASED)
+        self.assertEqual(self.wallet.balance, Decimal("500.00"))
+        self.assertEqual(self.wallet.pending_balance, Decimal("0.00"))
+        gateway.return_value.payment.refund.assert_called_once()
+        self.assertEqual(gateway.return_value.payment.refund.call_args.args[1]["amount"], 20000)
+
+    @patch("apps.payments.views.client.order.create")
+    def test_wallet_cannot_bypass_advance_by_requesting_balance_first(self, create_order):
+        self.wallet.deposit(Decimal("1000.00"))
+        result = self.client.post(
+            "/api/v1/payments/create-order/",
+            {"order_id": self.order.pk, "stage": "balance", "wallet_amount": "700.00"},
+            format="json",
+        )
+        self.assertEqual(result.status_code, 400)
+        self.assertFalse(WalletReservation.objects.exists())
+        self.assertFalse(self.order.payments.exists())
+        create_order.assert_not_called()
+
     @patch("apps.payments.views.client.order.create")
     def test_zero_wallet_amount_preserves_full_razorpay_checkout(self, create_order):
         create_order.return_value = {"id": "order_wallet_zero"}
@@ -603,16 +710,17 @@ class ParentOrderWalletPaymentTest(TestCase):
     @patch("apps.payments.views.client.order.create")
     def test_partial_wallet_payment_reserves_only_requested_amount(self, create_order):
         create_order.return_value = {"id": "order_partial_wallet"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("400.00"), description="Test top-up")
 
         response = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "100.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"},
             format="json",
         )
 
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["amount"], 20000)
+        self.assertEqual(response.data["amount"], 60000)
         self.assertEqual(response.data["wallet_amount"], "100.00")
         self.assertFalse(response.data["fully_paid_by_wallet"])
         create_order.assert_called_once()
@@ -625,26 +733,28 @@ class ParentOrderWalletPaymentTest(TestCase):
 
     @patch("apps.payments.views.client.order.create")
     def test_insufficient_wallet_balance_rejects_without_creating_payment(self, create_order):
+        self._enable_balance()
         self.wallet.deposit(Decimal("200.00"), description="Test top-up")
         response = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "250.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "250.00"},
             format="json",
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertFalse(Payment.objects.filter(order=self.order).exists())
+        self.assertFalse(Payment.objects.filter(order=self.order, stage=Payment.Stage.BALANCE).exists())
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal("200.00"))
         self.assertEqual(self.wallet.pending_balance, Decimal("0.00"))
         create_order.assert_not_called()
 
     @patch("apps.payments.views.client.order.create")
-    def test_full_wallet_payment_skips_razorpay_and_confirms_order(self, create_order):
+    def test_wallet_can_cover_entire_final_balance_once(self, create_order):
+        self._enable_balance()
         self.wallet.deposit(Decimal("1000.00"), description="Test top-up")
         response = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "300.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "700.00"},
             format="json",
         )
 
@@ -655,25 +765,25 @@ class ParentOrderWalletPaymentTest(TestCase):
         self.order.refresh_from_db()
         self.booking.refresh_from_db()
         self.wallet.refresh_from_db()
-        payment = Payment.objects.get(order=self.order)
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.BALANCE)
         reservation = WalletReservation.objects.get(payment=payment)
         self.assertEqual(payment.status, Payment.Status.PAID)
-        self.assertEqual(self.order.status, Order.Status.AWAITING_ASSIGNMENT)
-        self.assertEqual(self.booking.status, Booking.Status.PENDING)
+        self.assertEqual(self.order.status, Order.Status.PAID)
+        self.assertEqual(self.booking.status, Booking.Status.COMPLETED)
         self.assertEqual(reservation.status, WalletReservation.Status.CAPTURED)
-        self.assertEqual(self.wallet.balance, Decimal("700.00"))
+        self.assertEqual(self.wallet.balance, Decimal("300.00"))
         self.assertEqual(self.wallet.pending_balance, Decimal("0.00"))
 
 
         duplicate = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "300.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "700.00"},
             format="json",
         )
         self.assertEqual(duplicate.status_code, 200, duplicate.data)
         self.assertTrue(duplicate.data["already_paid"])
         self.wallet.refresh_from_db()
-        self.assertEqual(self.wallet.balance, Decimal("700.00"))
+        self.assertEqual(self.wallet.balance, Decimal("300.00"))
 
 
     @override_settings(RAZORPAY_WEBHOOK_SECRET="order-wallet-webhook-secret")
@@ -689,15 +799,16 @@ class ParentOrderWalletPaymentTest(TestCase):
         gateway = razorpay_client.return_value
         gateway.payment.fetch.return_value = {"amount_refunded": 0}
         gateway.payment.refund.return_value = {"id": "rfnd_wallet_late"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("500.00"), description="Test top-up")
         started = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "100.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"},
             format="json",
         )
         self.assertEqual(started.status_code, 200, started.data)
 
-        payment = Payment.objects.get(order=self.order)
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.BALANCE)
         Payment.objects.filter(pk=payment.pk).update(
             updated_at=timezone.now() - timezone.timedelta(minutes=20)
         )
@@ -711,7 +822,7 @@ class ParentOrderWalletPaymentTest(TestCase):
             "payload": {"payment": {"entity": {
                 "id": "pay_order_wallet_refund_late",
                 "order_id": "order_wallet_refund_late",
-                "amount": 20000,
+                "amount": 60000,
                 "currency": "INR",
                 "status": "captured",
             }}},
@@ -744,7 +855,7 @@ class ParentOrderWalletPaymentTest(TestCase):
         gateway.payment.refund.assert_called_once()
         self.assertEqual(
             gateway.payment.refund.call_args.args[1]["amount"],
-            20000,
+            60000,
         )
 
     @override_settings(RAZORPAY_WEBHOOK_SECRET="order-wallet-webhook-secret")
@@ -754,15 +865,16 @@ class ParentOrderWalletPaymentTest(TestCase):
         from django.test import Client
 
         create_order.return_value = {"id": "order_wallet_late_capture"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("400.00"), description="Test top-up")
         started = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "100.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"},
             format="json",
         )
         self.assertEqual(started.status_code, 200, started.data)
 
-        payment = Payment.objects.get(order=self.order)
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.BALANCE)
         old_time = timezone.now() - timezone.timedelta(minutes=20)
         Payment.objects.filter(pk=payment.pk).update(updated_at=old_time)
         from apps.bookings.tasks import timeout_pending_payments
@@ -773,7 +885,7 @@ class ParentOrderWalletPaymentTest(TestCase):
             "payload": {"payment": {"entity": {
                 "id": "pay_order_wallet_late",
                 "order_id": "order_wallet_late_capture",
-                "amount": 20000,
+                "amount": 60000,
                 "currency": "INR",
                 "status": "captured",
             }}},
@@ -807,10 +919,11 @@ class ParentOrderWalletPaymentTest(TestCase):
         from django.test import Client
 
         create_order.return_value = {"id": "order_wallet_failed_attempt"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("400.00"), description="Test top-up")
         response = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "100.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"},
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
@@ -820,7 +933,7 @@ class ParentOrderWalletPaymentTest(TestCase):
             "payload": {"payment": {"entity": {
                 "id": "pay_order_wallet_failed",
                 "order_id": "order_wallet_failed_attempt",
-                "amount": 20000,
+                "amount": 60000,
                 "currency": "INR",
                 "status": "failed",
             }}},
@@ -837,7 +950,7 @@ class ParentOrderWalletPaymentTest(TestCase):
         )
 
         self.assertEqual(webhook_response.status_code, 200)
-        payment = Payment.objects.get(order=self.order)
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.BALANCE)
         reservation = WalletReservation.objects.get(payment=payment)
         self.wallet.refresh_from_db()
         self.assertEqual(payment.status, Payment.Status.PENDING)
@@ -852,10 +965,11 @@ class ParentOrderWalletPaymentTest(TestCase):
         from django.test import Client
 
         create_order.return_value = {"id": "order_wallet_capture"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("400.00"), description="Test top-up")
         response = self.client.post(
             "/api/v1/payments/create-order/",
-            {"order_id": self.order.id, "wallet_amount": "100.00"},
+            {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"},
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
@@ -865,7 +979,7 @@ class ParentOrderWalletPaymentTest(TestCase):
             "payload": {"payment": {"entity": {
                 "id": "pay_order_wallet_capture",
                 "order_id": "order_wallet_capture",
-                "amount": 20000,
+                "amount": 60000,
                 "currency": "INR",
                 "status": "captured",
             }}},
@@ -882,7 +996,7 @@ class ParentOrderWalletPaymentTest(TestCase):
         )
 
         self.assertEqual(webhook_response.status_code, 200)
-        payment = Payment.objects.get(order=self.order)
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.BALANCE)
         reservation = WalletReservation.objects.get(payment=payment)
         self.wallet.refresh_from_db()
         self.assertEqual(payment.status, Payment.Status.PAID)
@@ -893,12 +1007,13 @@ class ParentOrderWalletPaymentTest(TestCase):
     @patch("apps.payments.views.client.order.create")
     def test_timeout_releases_reservation_and_retry_reserves_again(self, create_order):
         create_order.return_value = {"id": "order_wallet_timeout"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("400.00"), description="Test top-up")
-        payload = {"order_id": self.order.id, "wallet_amount": "100.00"}
+        payload = {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"}
         started = self.client.post("/api/v1/payments/create-order/", payload, format="json")
         self.assertEqual(started.status_code, 200, started.data)
 
-        payment = Payment.objects.get(order=self.order)
+        payment = Payment.objects.get(order=self.order, stage=Payment.Stage.BALANCE)
         old_time = timezone.now() - timezone.timedelta(minutes=20)
         Payment.objects.filter(pk=payment.pk).update(updated_at=old_time)
 
@@ -931,8 +1046,9 @@ class ParentOrderWalletPaymentTest(TestCase):
     @patch("apps.payments.views.client.order.create")
     def test_duplicate_checkout_does_not_reserve_wallet_twice(self, create_order):
         create_order.return_value = {"id": "order_wallet_duplicate"}
+        self._enable_balance()
         self.wallet.deposit(Decimal("400.00"), description="Test top-up")
-        payload = {"order_id": self.order.id, "wallet_amount": "100.00"}
+        payload = {"order_id": self.order.id, "stage": "balance", "wallet_amount": "100.00"}
 
         first = self.client.post("/api/v1/payments/create-order/", payload, format="json")
         second = self.client.post("/api/v1/payments/create-order/", payload, format="json")

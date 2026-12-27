@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/features/payment/data/customer_money.dart';
+import 'package:airway/features/wallet/wallet_policy.dart';
 
 const _green = AirwayColors.primary;
 const _muted = AirwayColors.textSecondary;
@@ -53,7 +54,7 @@ class OrderMoneyPanel extends StatelessWidget {
     final hint = cancelled
         ? 'No further payment is due for this order.'
         : order['ready_for_advance'] == true
-            ? 'Review the advance to start finding a professional. Each appointment has its own balance.'
+            ? WalletPolicy.advance
             : due && hasGroups
                 ? 'Review each amount under its appointment or approved extra work below.'
                 : paise(m['due_later']) > 0
@@ -121,19 +122,20 @@ class _History extends StatelessWidget {
 }
 
 Future<int?> reviewPayment(BuildContext context, {
-  required String title, required int due, required int? available,
+  required String stage, required String title, required int due, required int? available,
   required Map<String, dynamic>? pending,
 }) => showModalBottomSheet<int>(
   context: context, isScrollControlled: true, useSafeArea: true, showDragHandle: true,
-  builder: (_) => _Review(title: title, due: due, available: available, pending: pending),
+  builder: (_) => _Review(stage: stage, title: title, due: due, available: available, pending: pending),
 );
 
 class _Review extends StatefulWidget {
+  final String stage;
   final String title;
   final int due;
   final int? available;
   final Map<String, dynamic>? pending;
-  const _Review({required this.title, required this.due, required this.available, required this.pending});
+  const _Review({required this.stage, required this.title, required this.due, required this.available, required this.pending});
 
   @override
   State<_Review> createState() => _ReviewState();
@@ -151,12 +153,15 @@ class _ReviewState extends State<_Review> {
   @override
   Widget build(BuildContext context) {
     final pending = widget.pending;
-    final limit = math.min(widget.due, widget.available ?? 0);
+    final eligible = WalletPolicy.allows(widget.stage);
+    final limit = eligible ? math.min(widget.due, widget.available ?? 0) : 0;
     final input = controller.text.trim();
-    final wallet = pending != null ? parsePaise(pending['wallet_amount']) :
+    final previousSplit = !eligible && paise(pending?['wallet_amount']) > 0;
+    final wallet = !eligible ? 0 : pending != null ? parsePaise(pending['wallet_amount']) :
         input.isEmpty ? 0 : parsePaise(input);
     final changed = pending != null && paise(pending['amount']) != widget.due;
-    final valid = !changed && wallet != null && wallet <= widget.due && (pending != null || wallet <= limit);
+    final valid = !previousSplit && !changed && wallet != null && wallet <= widget.due &&
+        (pending != null || wallet <= limit);
     final applied = wallet ?? 0;
     final online = widget.due - applied;
     return SafeArea(top: false, child: SingleChildScrollView(
@@ -166,17 +171,25 @@ class _ReviewState extends State<_Review> {
         const SizedBox(height: 8),
         _Line('Payment total', '₹${decimalAmount(widget.due)}'),
         const Divider(height: 24),
+        if (!eligible)
+          Text(widget.stage == 'advance' ? WalletPolicy.advance : WalletPolicy.onlineOnly,
+              style: _detail.copyWith(color: _green, fontWeight: FontWeight.w600)),
         if (pending != null) ...[
-          Text(changed
-              ? 'The amount has changed while a payment is pending. Refresh or contact support before continuing.'
-              : 'Payment #${pending['id']} is awaiting confirmation. Continue only if you were not debited. The original split will be used.',
+          if (!eligible) const SizedBox(height: 8),
+          Text(previousSplit
+              ? 'An earlier wallet payment is pending. Check its status before paying again. Contact support if it stays pending.'
+              : changed
+                  ? 'The amount has changed while a payment is pending. Refresh or contact support before continuing.'
+                  : 'Payment #${pending['id']} is awaiting confirmation. Continue only if you were not debited.',
               style: _detail),
           if (paise(pending['wallet_held']) > 0) _Line('Wallet on hold', rupees(pending['wallet_held'])),
-        ] else if (widget.available == null)
+        ] else if (eligible && widget.available == null)
           const Text('Wallet unavailable. Continue online or reopen to check your balance.', style: _detail)
-        else ...[
+        else if (eligible) ...[
           _Line(AirwayText.tr('Available wallet balance', 'उपलब्ध वॉलेट बैलेंस'), '₹${decimalAmount(widget.available!)}'),
           if (limit > 0) ...[
+            Text(AirwayText.tr('Choose how much to use. Any unused funds stay in your wallet.',
+                'जितना इस्तेमाल करना है उतना चुनें। बचे हुए पैसे वॉलेट में रहेंगे।'), style: _detail),
             const SizedBox(height: 10),
             TextField(
               controller: controller, keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -195,7 +208,7 @@ class _ReviewState extends State<_Review> {
         ],
         const SizedBox(height: 12),
         if (valid) ...[
-          _Line('From AIRway wallet', '₹${decimalAmount(applied)}'),
+          if (eligible) _Line('From AIRway wallet', '₹${decimalAmount(applied)}'),
           _Line('Online payment', '₹${decimalAmount(online)}'),
         ],
         const SizedBox(height: 14),

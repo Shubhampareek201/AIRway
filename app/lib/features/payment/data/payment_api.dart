@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
+import 'package:airway/features/wallet/wallet_policy.dart';
 
 class PaymentApi {
   PaymentApi._();
@@ -80,7 +81,7 @@ class PaymentApi {
   }) async {
     final data = <String, dynamic>{
       'order_id': orderId,
-      'wallet_amount': walletAmount,
+      'wallet_amount': WalletPolicy.allows(stage) ? walletAmount : '0.00',
       if (expectedAmount != null) 'expected_amount': expectedAmount,
       'stage': stage,
     };
@@ -96,14 +97,13 @@ class PaymentApi {
 
   static Future<Map<String, dynamic>> createExtraWorkPayment(
     int extraWorkId, {
-    String walletAmount = '0.00',
     String? expectedAmount,
   }) {
     return _request(
       '/api/v1/payments/extra-work/$extraWorkId/create-order/',
       method: 'POST',
       data: {
-        'wallet_amount': walletAmount,
+        'wallet_amount': '0.00',
         if (expectedAmount != null) 'expected_amount': expectedAmount,
       },
     );

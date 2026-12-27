@@ -19,7 +19,7 @@ class HelpSupportScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final primaryLabel = workerMode ? 'Open jobs' : 'Open my bookings';
-    final secondaryLabel = workerMode ? 'View earnings' : 'Open payment options';
+    final secondaryLabel = workerMode ? 'View earnings' : 'Payments & refunds';
     final questions = workerMode
         ? const [
             (
@@ -46,7 +46,15 @@ class HelpSupportScreen extends StatelessWidget {
             ),
             (
               'Where can I check a payment?',
-              'Open the payment options or AIRway Wallet. Payment confirmation is based on the server payment record, not only the payment app screen.',
+              'Open Payments & refunds in your account to view verified payments, refunds and order statements.',
+            ),
+            (
+              'When can I use my wallet?',
+              'Pay the advance online. At the final balance step, choose the wallet amount and pay any remainder online. For a ₹1,000 order with a 30% advance, pay ₹300 online. You can use up to ₹700 from your wallet for the balance.',
+            ),
+            (
+              'Can I withdraw my wallet balance?',
+              'Wallet funds, including top-ups, rewards and wallet refunds, can only pay for final service balances. Cash withdrawals and transfers are unavailable. Eligible online refunds go back to the original payment method.',
             ),
             (
               'How do I change my service address?',

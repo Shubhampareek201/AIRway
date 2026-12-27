@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/features/account/data/account_api.dart';
+import 'package:airway/features/wallet/wallet_policy.dart';
 
 class AccountReferralsScreen extends StatefulWidget {
   const AccountReferralsScreen({super.key});
@@ -208,6 +209,10 @@ class _AccountReferralsScreenState extends State<AccountReferralsScreen> {
                         ),
                       ),
                       _StepLine(number: '3', text: t('After their first eligible booking is completed and verified, ₹200 and ₹100 promotional credits are added to your respective AIRway wallets. The original service charge must be over ₹500, before tax and offers.', 'पहली योग्य बुकिंग पूरी और सत्यापित होने पर आपके AIRway वॉलेट में ₹200 और उनके वॉलेट में ₹100 प्रमोशनल क्रेडिट जुड़ेंगे। टैक्स और ऑफर से पहले मूल सर्विस चार्ज ₹500 से अधिक होना चाहिए।')),
+                Padding(
+                  padding: const EdgeInsets.only(left: 38, top: 5),
+                  child: Text('${WalletPolicy.use} ${WalletPolicy.noCash}', style: Theme.of(context).textTheme.bodySmall),
+                ),
                       const SizedBox(height: 24),
                       Text(t('Have a referral code?', 'क्या आपके पास रेफ़रल कोड है?'), style: Theme.of(context).textTheme.titleMedium),
                       const SizedBox(height: 8),

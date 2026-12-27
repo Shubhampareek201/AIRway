@@ -206,6 +206,15 @@ class ExtraWorkAPITest(TestCase):
         proposal.save()
 
         self.client.force_authenticate(user=self.customer)
+        rejected = self.client.post(
+            f"/api/v1/payments/extra-work/{proposal.pk}/create-order/",
+            {"wallet_amount": "1.00"},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("final balance", rejected.data["detail"])
+        self.assertFalse(Payment.objects.filter(extra_work=proposal).exists())
+        create_gateway_order.assert_not_called()
         response = self.client.post(
             f"/api/v1/payments/extra-work/{proposal.pk}/create-order/",
             {"wallet_amount": "0.00"},

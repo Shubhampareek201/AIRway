@@ -13,6 +13,7 @@ import 'package:airway/features/booking/presentation/booking_schedule_screen.dar
 import 'package:airway/features/payment/data/payment_api.dart';
 import 'package:airway/features/payment/data/customer_money.dart';
 import 'package:airway/features/payment/presentation/order_money_panel.dart';
+import 'package:airway/features/wallet/wallet_policy.dart';
 import 'package:airway/features/ratings/data/rating_api.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
@@ -90,14 +91,17 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         p['stage'] == stage && p['status'] == 'pending' &&
         p['appointment_group_id'] == groupId && p['extra_work_id'] == extraId);
     int? available;
-    try {
-      final data = await BookingApi.request('/api/v1/wallet/balance/');
-      available = parsePaise(data['balance']);
-    } catch (_) {
-      // Wallet availability is optional for an online-only payment.
+    if (WalletPolicy.allows(stage) && attempts.isEmpty) {
+      try {
+        final data = await BookingApi.request('/api/v1/wallet/balance/');
+        available = parsePaise(data['balance']);
+      } catch (_) {
+        // The customer can still choose to pay the balance online.
+      }
     }
     if (!mounted) return null;
     final selected = await reviewPayment(context,
+      stage: stage,
       title: appointment != null ? 'Appointment #$appointment · Balance'
           : extraId != null ? 'Extra work #$extraId' : stageName(stage),
       due: due, available: available, pending: attempts.isEmpty ? null : attempts.first,
@@ -142,12 +146,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     final id = int.tryParse(proposal['id']?.toString() ?? '');
     final due = paise(proposal['total_amount']);
     if (id == null || due <= 0 || paying) return;
-    final wallet = await reviewStage('extra_work', due, extraId: id);
-    if (wallet == null || !mounted) return;
+    final confirmed = await reviewStage('extra_work', due, extraId: id);
+    if (confirmed == null || !mounted) return;
     _currentExtraWorkId = id;
     try {
-      final payment = await PaymentApi.createExtraWorkPayment(id,
-          walletAmount: decimalAmount(wallet), expectedAmount: decimalAmount(due));
+      final payment = await PaymentApi.createExtraWorkPayment(id, expectedAmount: decimalAmount(due));
       if (!mounted) return;
       if (payment['already_paid'] == true || payment['payment_status']?.toString() == 'paid') {
         setState(() { paying = false; _currentExtraWorkId = null; });
@@ -266,8 +269,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                   FilledButton(onPressed: () => showDialog<String>(
                     context: context,
                     builder: (dialogContext) => AlertDialog(
-                      title: const Text('Approve extra work'),
-                      content: Text('Choose how to pay ₹' + amount(proposal['total_amount']).toStringAsFixed(2) + '.'),
+                      scrollable: true,
+                      title: Text('Approve extra work · ${rupees(proposal['total_amount'])}'),
+                      content: Text(WalletPolicy.separate),
                       actions: [
                         TextButton(onPressed: () => Navigator.pop(dialogContext, 'separate'), child: const Text('Pay separately')),
                         FilledButton(onPressed: () => Navigator.pop(dialogContext, 'add_to_balance'), child: const Text('Add to final balance')),
