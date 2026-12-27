@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:airway/core/localization/airway_locale.dart';
 import 'package:airway/core/network/auth_api.dart';
@@ -201,12 +205,42 @@ class _StartupGateState extends State<StartupGate> {
     );
   }
 
+  // Only show the configured origin and known failure categories. A response
+  // body, request headers or a session-storage exception can contain user data.
+  String _debugStartupHint(Object? error) {
+    final api = Uri.tryParse(AuthApi.baseUrl);
+    if (api == null || api.host.isEmpty || !['http', 'https'].contains(api.scheme)) {
+      return 'Check AIRWAY_API_BASE_URL. A full HTTP or HTTPS URL is required.';
+    }
+    final message = error is AuthApiException ? error.message : error.toString();
+    final status = RegExp(
+      r'^(?:Exception: )?(?:Session validation failed|Session refresh failed|AIRway request failed) \((\d{3})\)',
+    ).firstMatch(message)?.group(1);
+    final String hint;
+    if (status == '400') {
+      hint = 'HTTP 400. Check the request and Django ALLOWED_HOSTS.';
+    } else if (status != null) {
+      hint = 'HTTP $status. Check the Django terminal for the failed request.';
+    } else if (error is SocketException || error is TimeoutException ||
+        message == 'Cannot connect to AIRway server.' ||
+        message == 'AIRway server did not respond in time.') {
+      hint = api.host == '127.0.0.1' || api.host == 'localhost'
+          ? 'Server unreachable. On Android USB, check Django and repeat adb reverse tcp:${api.port} tcp:${api.port}.'
+          : 'Server unreachable. Check the laptop IP. For Android USB use Run-LocalAndroid.ps1.';
+    } else if (error is FormatException || error is AuthApiException) {
+      hint = 'Unexpected API response. Check the backend and session configuration.';
+    } else {
+      hint = 'Startup failed (${error.runtimeType}). Check the app logs.';
+    }
+    return 'Debug API · ${api.origin}\n$hint';
+  }
+
   Widget _destination(AsyncSnapshot<_StartupRoute> snapshot) {
     if (snapshot.hasError) {
       return Scaffold(
         body: SafeArea(
           child: Center(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -214,6 +248,14 @@ class _StartupGateState extends State<StartupGate> {
                   const Icon(Icons.wifi_off_outlined, size: 40),
                   const SizedBox(height: 14),
                   const Text('Unable to connect to AIRway.'),
+                  if (kDebugMode) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _debugStartupHint(snapshot.error),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   FilledButton(
                     onPressed: () {
