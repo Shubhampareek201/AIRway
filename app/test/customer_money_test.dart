@@ -5,6 +5,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('cash awaiting review and expired holds are distinct from amounts due', () {
+    expect(paymentSummary({'money': {'cash_pending': '70.00', 'fully_paid': false}}),
+        'Review cash · ₹70.00');
+    expect(paymentSummary({'money': {'checkout_expired': true}}), 'Checkout expired');
+    expect(paymentSummary({'checkout_expiry_kind': 'payment_attempt', 'money': {'checkout_expired': true}}),
+        'Payment status pending');
+  });
+
+  test('payments search matches exact order numbers, services and promotions', () {
+    final order = <String, dynamic>{
+      'id': 123, 'items': [{'service_title': 'AC Repair'}], 'campaigns': [{'name': 'Welcome'}],
+    };
+    expect(matchesPaymentSearch(order, '#123'), isTrue);
+    expect(matchesPaymentSearch(order, '#12'), isFalse);
+    expect(matchesPaymentSearch(order, ' repair '), isTrue);
+    expect(matchesPaymentSearch(order, 'WELCOME'), isTrue);
+  });
+
   test('wallet amounts use exact paise', () {
     expect(parsePaise('0.29'), 29);
     expect(parsePaise('.05'), 5);

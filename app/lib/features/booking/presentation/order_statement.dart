@@ -46,9 +46,11 @@ String orderStatement(Map<String, dynamic> order) {
       'Net paid: $currency ${money['net_paid']}',
       'Due now: $currency ${money['due_now']}',
       'Due later: $currency ${money['due_later']}',
+      if (paise(money['cash_pending']) > 0) 'Cash awaiting customer confirmation · ${rupees(money['cash_pending'])}',
+      if (money['checkout_expired'] == true) paymentSummary(order),
       for (final g in moneyRows(order['appointment_groups']))
         if (paise(g['balance_due']) > 0)
-          '  Appointment #${g['group_number']} balance: ${rupees(g['balance_due'])} (${g['ready_for_balance'] == true ? 'due now' : 'later'})',
+          '  Appointment #${g['group_number']} balance: ${rupees(g['balance_due'])} (${g['cash_review_pending'] == true ? 'cash review' : g['ready_for_balance'] == true ? 'due now' : 'later'})',
     ],
     if (payments.isNotEmpty) ...['', 'Payment history', payments.join('\n\n')],
     if (refunds.isNotEmpty) ...[

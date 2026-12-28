@@ -245,6 +245,11 @@ class ExtraWorkAPITest(TestCase):
         create_gateway_order.return_value = {"id": "order_balance_with_extra"}
         self.booking.status = Booking.Status.COMPLETED
         self.booking.save(update_fields=["status"])
+        from apps.bookings.models import BookingCompletionOTP
+        BookingCompletionOTP.objects.create(
+            booking=self.booking, code_hash="unused", last_sent_at=timezone.now(),
+            expires_at=timezone.now() + timedelta(minutes=5), verified_at=timezone.now(),
+        )
         self.order.metadata = {
             "payment_allocation_v1": {
                 "percentage": "30",

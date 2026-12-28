@@ -306,6 +306,7 @@ class WorkerAssignmentDetail {
   final double amount;
   final double? workerPayout;
   final String? paymentLabel;
+  final Map<String, dynamic> cashCollection;
   final String? notes;
   final String? issuePhotoUrl;
   final String? workerNotes;
@@ -345,6 +346,7 @@ class WorkerAssignmentDetail {
     required this.amount,
     this.workerPayout,
     this.paymentLabel,
+    this.cashCollection = const {},
     this.notes,
     this.issuePhotoUrl,
     this.workerNotes,
@@ -387,6 +389,7 @@ class WorkerAssignmentDetail {
       amount: double.tryParse(map['amount'].toString()) ?? 0.0,
       workerPayout: double.tryParse(map['worker_payout']?.toString() ?? ''),
       paymentLabel: map['payment_label']?.toString(),
+      cashCollection: Map<String, dynamic>.from(map['cash_collection'] as Map? ?? const {}),
       notes: map['notes'],
       issuePhotoUrl: map['issue_photo_url']?.toString(),
       workerNotes: map['worker_notes'],

@@ -61,6 +61,10 @@ String refundSummary(Map<String, dynamic> m) => [
 String paymentSummary(Map<String, dynamic> order) {
   final m = moneySummary(order);
   if (m['cancelled'] == true || order['status'] == 'cancelled') return 'Cancelled';
+  if (m['checkout_expired'] == true) {
+    return order['checkout_expiry_kind'] == 'payment_attempt' ? 'Payment status pending' : 'Checkout expired';
+  }
+  if (paise(m['cash_pending']) > 0 && paise(m['due_now']) == 0) return 'Review cash · ${rupees(m['cash_pending'])}';
   if (paise(m['due_now']) > 0) return 'Due now ${rupees(m['due_now'])}';
   if (m['fully_paid'] == true) return hasRefund(m) ? 'No payment due' : 'Fully paid';
   if (paise(m['due_later']) > 0) return 'Due later ${rupees(m['due_later'])}';
@@ -161,4 +165,16 @@ String cancellationPreview(List<Map<String, dynamic>> rows) {
     'Cancellation fee  ₹${decimalAmount(sum('fee'))}',
     'Final amounts depend on payment and cancellation time.',
   ].join('\n');
+}
+
+bool matchesPaymentSearch(Map<String, dynamic> order, String search) {
+  final query = search.trim().toLowerCase();
+  if (query.isEmpty) return true;
+  final id = order['id']?.toString() ?? '';
+  if (query.startsWith('#')) return id == query.substring(1).trim();
+  return id.contains(query) ||
+      moneyRows(order['items']).any((item) => ['service_title', 'variant_title']
+          .any((key) => item[key]?.toString().toLowerCase().contains(query) == true)) ||
+      moneyRows(order['campaigns']).any((offer) =>
+          offer['name']?.toString().toLowerCase().contains(query) == true);
 }

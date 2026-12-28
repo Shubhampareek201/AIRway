@@ -1843,7 +1843,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       const SizedBox(height: 8),
       group([
         item(Icons.notifications_outlined, hi ? 'सूचना प्राथमिकताएँ' : 'Notification preferences', hi ? 'इस डिवाइस पर पुश नोटिफिकेशन नियंत्रित करें' : 'Control push notifications on this device', _openNotificationPreferences), sep,
-        item(Icons.card_giftcard_outlined, hi ? 'शेयर करें और कमाएँ' : 'Share & earn', hi ? 'पहली सेवा पूरी होने पर दोस्त को ₹100 और आपको ₹200' : 'Your friend gets ₹100 and you get ₹200 after their first completed service', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountReferralsScreen()))), sep,
+            item(Icons.card_giftcard_outlined, hi ? 'शेयर करें और कमाएँ' : 'Share & earn',
+                hi ? '₹500 से अधिक की पहली योग्य सेवा पर आपको ₹200 और दोस्त को ₹100 वॉलेट क्रेडिट'
+                    : 'Earn ₹200 in wallet credit when your friend completes their first eligible service over ₹500. They get ₹100.',
+                () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountReferralsScreen()))), sep,
         item(Icons.tune_rounded, hi ? 'ऐप प्राथमिकताएँ' : 'App preferences', hi ? 'भाषा सेटिंग' : 'Language settings', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountPreferencesScreen()))), sep,
         item(Icons.security_outlined, hi ? 'पासवर्ड और सुरक्षा' : 'Password & security', hi ? 'अपने खाते का पासवर्ड बदलें या सेट करें' : 'Change or set your account password', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountSecurityScreen()))), sep,
         item(Icons.description_outlined, hi ? 'नियम और गोपनीयता' : 'Terms & Privacy', hi ? 'AIRway के नियम और गोपनीयता जानकारी पढ़ें' : 'Read AIRway terms and privacy information', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LegalDocumentsScreen()))), sep,

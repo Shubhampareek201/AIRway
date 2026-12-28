@@ -872,11 +872,50 @@ class WorkerEarningLedgerTests(TestCase):
         client.force_authenticate(user=self.worker_user)
         response = client.post(
             f"/api/v1/workers/jobs/{self.booking.assignment.pk}/cash-received/",
-            {},
+            {"expected_amount": "70.00"},
             format="json",
         )
 
+        self.assertEqual(response.status_code, 202, response.data)
+        receipt = response.data["receipt"]
+        self.assertFalse(Payment.objects.filter(order=order, stage=Payment.Stage.BALANCE).exists())
+        again = client.post(
+            f"/api/v1/workers/jobs/{self.booking.assignment.pk}/cash-received/",
+            {"expected_amount": "70.00"}, format="json",
+        )
+        self.assertEqual(again.data["receipt"]["id"], receipt["id"])
+        from apps.payments.views import create_or_get_order_payment
+        from apps.payments.customer_money import order_money
+        order.refresh_from_db()
+        summary, _ = order_money(order, detail=True)
+        self.assertEqual(summary["money"]["cash_pending"], "70.00")
+        self.assertEqual(summary["money"]["due_now"], "0.00")
+        self.assertFalse(summary["money"]["fully_paid"])
+        with self.assertRaisesMessage(ValueError, "reported cash"):
+            create_or_get_order_payment(order, self.customer, stage=Payment.Stage.BALANCE)
+        path = f"/api/v1/payments/orders/{order.pk}/cash/{receipt['id']}/"
+        payload = {"decision": "confirmed", "expected_amount": "70.00"}
+        self.assertEqual(client.post(path, payload, format="json").status_code, 404)
+        client.force_authenticate(user=self.customer)
+        invalid = client.post(path, {**payload, "expected_amount": "50.00"}, format="json")
+        self.assertEqual(invalid.status_code, 400)
+        declined = client.post(path, {**payload, "decision": "declined"}, format="json")
+        self.assertEqual(declined.status_code, 200)
+        self.assertEqual(client.post(path, payload, format="json").status_code, 409)
+        self.assertFalse(Payment.objects.filter(order=order, stage=Payment.Stage.BALANCE).exists())
+        order.refresh_from_db()
+        self.assertTrue(order_money(order)[0]["ready_for_balance"])
+        client.force_authenticate(user=self.worker_user)
+        report = client.post(
+            f"/api/v1/workers/jobs/{self.booking.assignment.pk}/cash-received/",
+            {"expected_amount": "70.00"}, format="json",
+        )
+        path = f"/api/v1/payments/orders/{order.pk}/cash/{report.data['receipt']['id']}/"
+        client.force_authenticate(user=self.customer)
+        response = client.post(path, payload, format="json")
         self.assertEqual(response.status_code, 200, response.data)
+        replay = client.post(path, payload, format="json")
+        self.assertEqual(replay.data, response.data)
         cash_payment = Payment.objects.get(order=order, stage=Payment.Stage.BALANCE)
         self.assertEqual(cash_payment.method, Payment.Method.COD)
         self.assertEqual(cash_payment.status, Payment.Status.PAID)
@@ -885,7 +924,11 @@ class WorkerEarningLedgerTests(TestCase):
             cash_payment.raw_response["cash_collection"]["confirmed_by_worker_id"],
             self.worker.pk,
         )
-        self.assertEqual(response.data["payment_status"], Payment.Status.PAID)
+        self.assertEqual(response.data["status"], "confirmed")
+        self.assertEqual(cash_payment.razorpay_signature, "")
+        self.assertEqual(
+            cash_payment.raw_response["cash_collection"]["confirmed_by_customer_id"], self.customer.pk,
+        )
         cash_journal = FinanceJournal.objects.get(
             idempotency_key=f"payment:{cash_payment.pk}:capture"
         )

@@ -98,7 +98,8 @@ class _BookingListScreenState extends State<BookingListScreen> {
     }
     // A completed service order still needs attention while an advance,
     // balance or legacy payment is due; keep it out of History until settled.
-    if (order['ready_for_advance'] == true ||
+    if (paise(moneySummary(order)['cash_pending']) > 0 ||
+        order['ready_for_advance'] == true ||
         order['ready_for_balance'] == true ||
         order['ready_for_payment'] == true) {
       return 'upcoming';
@@ -420,7 +421,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
 
     final money = moneySummary(order);
     final paymentStatus = paymentSummary(order);
-    final paymentColor = paise(money['due_now']) > 0 ? const Color(0xFF986413)
+    final paymentColor = paise(money['due_now']) > 0 || paise(money['cash_pending']) > 0 ? const Color(0xFF986413)
         : money['fully_paid'] == true ? green : sub;
 
     final orderDate = _orderDate(order);

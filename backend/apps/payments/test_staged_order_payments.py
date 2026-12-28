@@ -301,6 +301,67 @@ class StagedOrderPaymentServiceTests(TestCase):
             settlement.pk,
         )
 
+    def _verify_completion(self, booking):
+        from apps.bookings.models import BookingCompletionOTP
+        BookingCompletionOTP.objects.create(
+            booking=booking, code_hash="unused", last_sent_at=timezone.now(),
+            expires_at=timezone.now() + timedelta(minutes=5), verified_at=timezone.now(),
+        )
+
+    @override_settings(UNPAID_CHECKOUT_TIMEOUT_MINUTES=15)
+    @patch("apps.payments.views.client.order.create")
+    def test_expired_unpaid_order_cannot_open_gateway_before_cleanup_runs(self, gateway):
+        from apps.payments.customer_money import order_money
+
+        self.order.created_at = timezone.now() - timedelta(minutes=16)
+        self.order.save(update_fields=["created_at"])
+        with self.assertRaisesMessage(ValueError, "checkout expired"):
+            create_or_get_order_payment(self.order, self.customer)
+        gateway.assert_not_called()
+        self.order.refresh_from_db()
+        summary, _ = order_money(self.order)
+        self.assertTrue(summary["checkout_expired"])
+        self.assertFalse(summary["ready_for_advance"])
+        self.assertEqual(summary["money"]["due_now"], "0.00")
+
+    @override_settings(PAYMENT_TIMEOUT_MINUTES=5)
+    @patch("apps.payments.views.client.order.create")
+    def test_expired_attempt_waits_for_reconciliation(self, gateway):
+        gateway.return_value = {"id": "order_timed_out"}
+        advance, _, _ = create_or_get_order_payment(self.order, self.customer)
+        Payment.objects.filter(pk=advance.pk).update(updated_at=timezone.now() - timedelta(minutes=6))
+        with self.assertRaisesMessage(ValueError, "attempt timed out"):
+            create_or_get_order_payment(self.order, self.customer)
+        advance.refresh_from_db()
+        self.assertEqual(advance.status, Payment.Status.PENDING)
+        self.assertEqual(gateway.call_count, 1)
+
+    def test_cancellation_terms_survive_config_changes_and_review_detects_a_new_fee(self):
+        from apps.bookings.cancellation import booking_terms, applicable_percent
+        from apps.payments.refunds import cancellation_review_matches
+
+        terms = {"late_window_hours": 2, "late_fee_percent": 20}
+        self.booking.pricing_snapshot["cancellation_policy_v1"] = terms
+        self.assertEqual(booking_terms(self.booking, fallback={"late_fee_percent": 99}), terms)
+        boundary = self.booking.scheduled_at - timedelta(hours=2)
+        self.assertEqual(applicable_percent(terms, self.booking.scheduled_at, at=boundary), 20)
+        self.assertEqual(applicable_percent(terms, self.booking.scheduled_at, at=boundary - timedelta(seconds=1)), 0)
+        Payment.objects.create(
+            order=self.order, customer=self.customer, stage=Payment.Stage.ADVANCE,
+            amount="300.00", method=Payment.Method.RAZORPAY, status=Payment.Status.PAID,
+            raw_response={"service_allocation_v1": [{
+                "booking_id": self.booking.pk, "order_item_id": self.item.pk, "total": "300.00",
+                "gateway_amount": "300.00", "wallet_amount": "0.00",
+            }]},
+        )
+        review = {str(self.booking.pk): {
+            "amount": "300.00", "wallet_amount": "0.00", "gateway_amount": "300.00", "fee": "0.00",
+        }}
+        self.assertTrue(cancellation_review_matches(
+            self.order, [self.booking], review, at=boundary - timedelta(seconds=1),
+        ))
+        self.assertFalse(cancellation_review_matches(self.order, [self.booking], review, at=boundary))
+
     @patch("apps.payments.views.client.order.create")
     def test_advance_is_30_percent_and_balance_is_locked_until_advance_and_completion(self, create_gateway_order):
         create_gateway_order.return_value = {"id": "order_advance_test"}
@@ -328,6 +389,9 @@ class StagedOrderPaymentServiceTests(TestCase):
         self.booking.status = Booking.Status.COMPLETED
         self.booking.completed_at = timezone.now()
         self.booking.save(update_fields=["status", "completed_at"])
+        with self.assertRaisesMessage(ValueError, "OTP verified"):
+            create_or_get_order_payment(self.order, self.customer, stage=Payment.Stage.BALANCE)
+        self._verify_completion(self.booking)
 
         create_gateway_order.return_value = {"id": "order_balance_test"}
         balance, balance_gateway_id, balance_existed = create_or_get_order_payment(
@@ -553,6 +617,7 @@ class StagedOrderPaymentServiceTests(TestCase):
         self.booking.status = Booking.Status.COMPLETED
         self.booking.completed_at = timezone.now()
         self.booking.save(update_fields=["status", "completed_at"])
+        self._verify_completion(self.booking)
 
         group_a_balance, group_a_order_id, _ = create_or_get_order_payment(
             self.order,
@@ -598,6 +663,7 @@ class StagedOrderPaymentServiceTests(TestCase):
         second_booking.status = Booking.Status.COMPLETED
         second_booking.completed_at = timezone.now()
         second_booking.save(update_fields=["status", "completed_at"])
+        self._verify_completion(second_booking)
         group_b_balance, group_b_order_id, _ = create_or_get_order_payment(
             self.order,
             self.customer,

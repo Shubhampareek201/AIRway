@@ -156,6 +156,10 @@ class WalletCreditViewAdminTest(TestCase):
         self.customer = User.objects.create_user(phone="9876543211", password="test123456")
         # Admin user (is_staff=True)
         self.admin = User.objects.create_user(phone="9876543212", password="test123456", is_staff=True)
+        from django.contrib.auth.models import Permission
+        self.admin.user_permissions.add(Permission.objects.get(
+            content_type__app_label="wallet", codename="add_wallettransaction",
+        ))
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
 
@@ -174,6 +178,26 @@ class WalletCreditViewAdminTest(TestCase):
         wallet = Wallet.objects.get(user=self.customer)
         wallet.refresh_from_db()
         self.assertEqual(wallet.balance, 500)
+
+    def test_manual_credit_is_idempotent_and_has_an_actor(self):
+        from django.contrib.admin.models import LogEntry
+        url = "/api/v1/wallet/credit/"
+        data = {"user_id": self.customer.pk, "amount": "75.00", "description": "Adjustment", "reference_id": "req-42"}
+        created = self.admin_client.post(url, data, format="json")
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(self.admin_client.post(url, data, format="json").status_code, 200)
+        conflict = self.admin_client.post(url, {**data, "amount": "80.00"}, format="json")
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(Wallet.objects.get(user=self.customer).balance, Decimal("75.00"))
+        self.assertEqual(LogEntry.objects.filter(user=self.admin, change_message__contains="req-42").count(), 1)
+
+    def test_staff_without_wallet_permission_cannot_credit(self):
+        staff = User.objects.create_user(phone="9876543299", password="test123456", is_staff=True)
+        self.admin_client.force_authenticate(user=staff)
+        response = self.admin_client.post("/api/v1/wallet/credit/", {
+            "user_id": self.customer.pk, "amount": "75", "description": "Adjustment", "reference_id": "req-43",
+        }, format="json")
+        self.assertEqual(response.status_code, 403)
 
     def test_admin_cannot_credit_nonexistent_user(self):
         """Admin should get 404 when crediting non-existent user."""
@@ -428,6 +452,10 @@ class WalletRefundAdminTest(TestCase):
         self.admin = User.objects.create_user(
             phone="9876543217", password="test123456", is_staff=True
         )
+        from django.contrib.auth.models import Permission
+        self.admin.user_permissions.add(Permission.objects.get(
+            content_type__app_label="wallet", codename="add_wallettransaction",
+        ))
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
         city = City.objects.create(name="Rawatbhata", state="Rajasthan")

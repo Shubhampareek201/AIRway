@@ -58,15 +58,15 @@ class LegalDocumentsScreen extends StatelessWidget {
           _LegalSection(
             title: t('Payments, cancellation and refunds', 'भुगतान, रद्दीकरण और रिफंड'),
             body: t(
-              'Payments are processed through the payment options presented at checkout. Your booking and payment status is determined by AIRway’s server records. Cancellation eligibility, applicable charges and refund handling depend on the booking and payment terms shown at the time of the transaction. Do not treat a payment-app success screen alone as confirmation of an AIRway booking.',
-              'भुगतान चेकआउट में उपलब्ध विकल्पों के माध्यम से संसाधित होते हैं। बुकिंग और भुगतान की स्थिति AIRway के सर्वर रिकॉर्ड से तय होती है। रद्दीकरण की पात्रता, शुल्क और रिफंड उस समय दिखाए गए बुकिंग और भुगतान नियमों पर निर्भर करते हैं। केवल भुगतान ऐप की सफलता स्क्रीन को AIRway बुकिंग की पुष्टि न मानें।',
+              'Pay the advance online. Each appointment’s balance becomes payable after its active services are OTP verified. For an inspection, review the approved repair estimate and balance before repair. Wallet credit is for eligible final balances only and cannot be withdrawn as cash. Confirm reported cash only if you paid that exact amount. Check the cancellation estimate before confirming. Refunds return to the original payment sources. Follow the status in your order.',
+              'अग्रिम ऑनलाइन दें। हर अपॉइंटमेंट की सक्रिय सेवाओं की OTP पुष्टि के बाद उसकी शेष राशि दें। निरीक्षण के बाद मरम्मत शुरू होने से पहले स्वीकृत अनुमान और बकाया देखें। वॉलेट क्रेडिट सिर्फ़ योग्य अंतिम भुगतान में इस्तेमाल होता है। इसे नकद नहीं निकाल सकते। नकद की पुष्टि तभी करें जब आपने उतनी ही राशि दी हो। रद्द करने से पहले अनुमानित रिफ़ंड देखें। रिफ़ंड मूल भुगतान माध्यम में लौटता है। स्थिति ऑर्डर में देखें।',
             ),
           ),
           _LegalSection(
             title: t('Referral rewards', 'रेफ़रल पुरस्कार'),
             body: t(
-              'A valid new customer referral is recorded when the referral code is applied before the customer makes their first booking. After that referred customer’s first service is successfully completed and verified, AIRway credits ₹200 to the referrer’s wallet and ₹100 to the referred customer’s wallet. Signup, installation, booking, cancellation or an incomplete service does not earn the reward. Each referred customer can be rewarded once.',
-              'नए ग्राहक का रेफ़रल तभी मान्य होगा जब पहली बुकिंग से पहले रेफ़रल कोड लागू किया जाए। उस ग्राहक की पहली सेवा सफलतापूर्वक पूरी और सत्यापित होने पर रेफ़र करने वाले के वॉलेट में ₹200 और नए ग्राहक के वॉलेट में ₹100 जमा होंगे। केवल ऐप इंस्टॉल, साइनअप, बुकिंग, रद्दीकरण या अधूरी सेवा पर पुरस्कार नहीं मिलेगा। प्रत्येक नए ग्राहक पर एक बार ही पुरस्कार मिलेगा।',
+              'Apply the referral code before the first booking. When the new customer completes their first eligible OTP-verified service, the referrer gets ₹200 and the new customer gets ₹100 in AIRway wallet credit. The original charge for one service must exceed ₹500 before offers and tax. Cancelled and refunded services do not qualify. This reward is issued once per new customer.',
+              'पहली बुकिंग से पहले रेफ़रल कोड लगाएँ। नए ग्राहक की पहली योग्य सेवा पूरी होने और OTP पुष्टि पर रेफ़र करने वाले को ₹200 और नए ग्राहक को ₹100 वॉलेट क्रेडिट मिलता है। ऑफ़र और टैक्स से पहले एक सेवा की मूल राशि ₹500 से अधिक होनी चाहिए। रद्द या रिफ़ंड हुई सेवाएँ मान्य नहीं हैं। हर नए ग्राहक के लिए पुरस्कार एक बार मिलता है।',
             ),
           ),
           _LegalSection(

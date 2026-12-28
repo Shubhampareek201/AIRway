@@ -1,6 +1,5 @@
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from datetime import timedelta
 
 import razorpay
 from django.conf import settings
@@ -9,7 +8,8 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
-from apps.bookings.models import Booking, BookingDispute, DispatchConfiguration, OrderItem
+from apps.bookings.cancellation import applicable_percent, booking_terms
+from apps.bookings.models import Booking, BookingDispute, OrderItem
 from apps.notifications.models import Notification
 from apps.wallet.models import Wallet, WalletTransaction
 from .models import Payment, PaymentRefund
@@ -331,15 +331,13 @@ def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCEL
     ) if hasattr(booking, "order_item") else Payment.objects.filter(
         booking=booking, status=Payment.Status.PAID
     )
-    policy = DispatchConfiguration.objects.filter(pk=1).first()
-    late_window_hours = policy.late_cancellation_window_hours if policy else 0
-    late_fee_percent = policy.late_cancellation_fee_percent if policy else 30
-    is_late_customer_cancellation = bool(
-        reason == PaymentRefund.Reason.CUSTOMER_CANCELLATION
-        and late_window_hours > 0
-        and booking.scheduled_at > timezone.now()
-        and booking.scheduled_at <= timezone.now() + timedelta(hours=late_window_hours)
-    )
+    terms = booking_terms(booking)
+    late_window_hours = terms["late_window_hours"]
+    # A delayed callback or replay must use the customer's cancellation instant.
+    late_fee_percent = applicable_percent(
+        terms, booking.scheduled_at, at=booking.cancelled_at or timezone.now(),
+    ) if reason == PaymentRefund.Reason.CUSTOMER_CANCELLATION else 0
+    is_late_customer_cancellation = late_fee_percent > 0
 
     created_ids = []
     for payment in payments.distinct():
@@ -999,3 +997,25 @@ def request_recurring_plan_refund(plan):
         booking=locked_plan.source_booking,
         reason=PaymentRefund.Reason.RECURRING_PLAN_CANCELLATION,
     ).order_by("created_at")
+
+
+def cancellation_review_matches(order, bookings, reviewed, *, at):
+    """Reject a stale cancellation screen before changing any service or payment."""
+    if not order:
+        return True
+    if reviewed is not None and not isinstance(reviewed, dict):
+        return False
+    if reviewed is not None and set(reviewed) != {str(b.pk) for b in bookings}:
+        return False
+    payments = list(order.payments.filter(status=Payment.Status.PAID).prefetch_related("refunds", "extra_work"))
+    for booking in bookings:
+        percent = applicable_percent(booking_terms(booking), booking.scheduled_at, at=at)
+        estimate = cancellation_estimate(booking, payments, late_fee_percent=percent)
+        if reviewed is None:
+            # Older clients may still cancel for free, but never accept a new charge silently.
+            if percent and (estimate is None or Decimal(estimate["fee"]) > 0):
+                return False
+            continue
+        if reviewed.get(str(booking.pk)) != estimate or (percent and estimate is None):
+            return False
+    return True

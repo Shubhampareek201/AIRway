@@ -72,6 +72,14 @@ class PaymentApi {
     return Map<String, dynamic>.from(result.body as Map);
   }
 
+  static Future<Map<String, dynamic>> reviewCash(
+    int orderId, String receiptId, String amount, {required bool confirmed}
+  ) => _request(
+    '/api/v1/payments/orders/$orderId/cash/$receiptId/',
+    method: 'POST',
+    data: {'decision': confirmed ? 'confirmed' : 'declined', 'expected_amount': amount},
+  );
+
   static Future<Map<String, dynamic>> createOrderForParent(
     int orderId, {
     String walletAmount = '0.00',

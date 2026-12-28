@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from django.db.models import Count, Q
 from django.utils import timezone
 
+from apps.bookings.cancellation import current_terms
 from apps.bookings.models import CampaignRedemption, CustomerCampaign
 from apps.catalog.finance import calculate_estimated_contribution
 from apps.payments.models import Payment
@@ -431,6 +432,7 @@ def build_customer_cart_campaign_preview(*, cart):
         CENT, rounding=ROUND_HALF_UP
     )
     return {
+        "cancellation_policy": current_terms(),
         "subtotal": str(subtotal.quantize(CENT, rounding=ROUND_HALF_UP)),
         "discount_amount": str(discount_amount),
         "tax_amount": str(tax_amount),

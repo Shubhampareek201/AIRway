@@ -288,17 +288,14 @@ def create_or_get_order_payment(
             status=Payment.Status.PAID,
         ).exists():
             raise ValueError("The advance payment must be completed first.")
-        unpaid_work = [
-            item for item in active_items
-            if item.booking.status != Booking.Status.COMPLETED
-            and not (item.booking.booking_mode == Booking.BookingMode.INSPECTION and item.booking.quotes.filter(status="accepted").exists())
-        ]
+        from .stage_rules import balance_eligible
+        unpaid_work = [item for item in active_items if not balance_eligible(item.booking)]
         if unpaid_work:
             if appointment_group is not None:
-                raise ValueError("Balance payment requires every active service in the appointment to be completed.")
+                raise ValueError("Balance payment requires every active service in the appointment to be completed and OTP verified.")
             if any(item.booking.booking_mode == Booking.BookingMode.INSPECTION for item in unpaid_work):
                 raise ValueError("Accept the inspection estimate before paying its repair balance, or complete every active service before final balance payment.")
-            raise ValueError("Balance payment is available only after every active service is completed.")
+            raise ValueError("Balance payment is available only after every active service is completed and OTP verified.")
         paid = Payment.objects.filter(
             order=order,
             stage=Payment.Stage.BALANCE,
@@ -330,7 +327,17 @@ def create_or_get_order_payment(
             return payment, payment.razorpay_order_id, True
         if locked_order.status == Order.Status.CANCELLED:
             raise ValueError("This order was cancelled. Refresh before continuing.")
+        if stage == Payment.Stage.ADVANCE:
+            from .stage_rules import checkout_window
+            window = checkout_window(locked_order, payment)
+            if window.get("checkout_expired"):
+                if window["checkout_expiry_kind"] == "payment_attempt":
+                    raise ValueError("This payment attempt timed out. Refresh to check its status before retrying.")
+                raise ValueError("This unpaid checkout expired. Please book a new slot.")
         if stage == Payment.Stage.BALANCE:
+            from .cash_receipts import pending_receipt
+            if pending_receipt(locked_order, appointment_group.pk if appointment_group else None):
+                raise ValueError("Review the reported cash payment before paying online.")
             other_balances = Payment.objects.filter(order=locked_order, stage=Payment.Stage.BALANCE).exclude(
                 status__in=(Payment.Status.FAILED, Payment.Status.REFUNDED)
             )
@@ -419,17 +426,13 @@ def create_or_get_order_payment(
                             "at the selected date and time. Choose another slot before paying."
                         )
             if stage == Payment.Stage.BALANCE:
-                unpaid_work = [
-                    item for item in locked_active_items
-                    if item.booking.status != Booking.Status.COMPLETED
-                    and not (item.booking.booking_mode == Booking.BookingMode.INSPECTION and item.booking.quotes.filter(status="accepted").exists())
-                ]
+                unpaid_work = [item for item in locked_active_items if not balance_eligible(item.booking)]
                 if not locked_active_items or unpaid_work:
                     if appointment_group is not None:
-                        raise ValueError("Balance payment requires every active service in the appointment to be completed.")
+                        raise ValueError("Balance payment requires every active service in the appointment to be completed and OTP verified.")
                     if any(item.booking.booking_mode == Booking.BookingMode.INSPECTION for item in unpaid_work):
                         raise ValueError("Accept the inspection estimate before paying its repair balance, or complete every active service before final balance payment.")
-                    raise ValueError("Balance payment is available only after every active service is completed.")
+                    raise ValueError("Balance payment is available only after every active service is completed and OTP verified.")
         elif stage == Payment.Stage.LEGACY:
             locked_items = list(locked_order.items.select_related("booking"))
             _check_reviewed_amount(expected_amount, locked_order.total_amount)

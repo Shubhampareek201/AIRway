@@ -113,6 +113,50 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     return selected;
   }
 
+  Future<void> reviewCash(Map<String, dynamic> receipt, bool confirmed) async {
+    if (paying) return;
+    final amount = rupees(receipt['amount']);
+    final t = AirwayText.tr;
+    setState(() => paying = true);
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(confirmed ? t('Confirm $amount cash?', '$amount नकद दिए?')
+              : t('Decline this report?', 'इस जानकारी को अस्वीकार करें?')),
+          content: Text(confirmed
+              ? t('Confirm only if you handed $amount to the professional. Your wallet and bank will not be charged.',
+                  'तभी पुष्टि करें जब आपने प्रोफ़ेशनल को $amount नकद दिए हों। वॉलेट या बैंक से पैसे नहीं कटेंगे।')
+              : t('The balance will stay open. If you paid a different amount, contact support before paying again.',
+                  'शेष राशि बकाया रहेगी। अगर आपने कोई और राशि दी है तो दोबारा भुगतान से पहले सहायता लें।')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Back', 'वापस'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                child: Text(confirmed ? t('I paid $amount', 'मैंने $amount दिए') : t('Decline report', 'अस्वीकार करें'))),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+      final result = await PaymentApi.reviewCash(widget.orderId, receipt['id'].toString(),
+          receipt['amount'].toString(), confirmed: confirmed);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        result['status'] == 'confirmed' ? t('Cash payment confirmed.', 'नकद भुगतान दर्ज हुआ।')
+            : t('Report declined. Balance still due.', 'जानकारी अस्वीकार की गई। भुगतान बाकी है।'),
+      )));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        t('Check the latest payment status before trying again.', 'दोबारा कोशिश से पहले भुगतान की स्थिति देखें।'),
+      )));
+    } finally {
+      if (mounted) {
+        await loadOrder(showLoader: false);
+        if (mounted) setState(() => paying = false);
+      }
+    }
+  }
+
 
   Future<void> respondToExtraWork(Map<String, dynamic> proposal, String decision, {String? paymentChoice}) async {
     final id = int.tryParse(proposal['id']?.toString() ?? '');
@@ -832,7 +876,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         ? Map<String, dynamic>.from(row['cancellation_policy'])
         : <String, dynamic>{};
     final lateFeeApplies = cancellationPolicy['late_fee_applies'] == true;
-    final lateFeePercent = cancellationPolicy['late_fee_percent']?.toString() ?? '30';
+    final lateFeePercent = cancellationPolicy['late_fee_percent']?.toString() ?? '0';
     final reasonController = TextEditingController();
     final cancellationMessage = 'Cancel $service?' +
         (lateFeeApplies ? ' A $lateFeePercent% fee applies to the eligible paid advance.' : '') +
@@ -879,6 +923,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     try {
       await BookingApi.cancelBooking(
         bookingId,
+        reviewedRefunds: {bookingId.toString(): cancellationPolicy['estimate']},
         reason: cancellationReason.isEmpty ? 'Cancelled by customer' : cancellationReason,
       );
       if (!mounted) return;
@@ -1002,8 +1047,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     }).toList();
     final lateFeeApplies = lateFeeRows.isNotEmpty;
     final lateFeePercent = lateFeeApplies
-        ? (lateFeeRows.first['cancellation_policy'] as Map)['late_fee_percent']?.toString() ?? '30'
-        : '30';
+        ? (lateFeeRows.first['cancellation_policy'] as Map)['late_fee_percent']?.toString() ?? '0'
+        : '0';
     final cancellationMessage = 'All services in this appointment will be cancelled. Other appointments stay unchanged.' +
         (lateFeeApplies ? ' A $lateFeePercent% fee applies to affected paid advances.' : '') +
         cancellationPreview(groupRows.where((r) => r['booking_status'] != 'cancelled').toList());
@@ -1028,7 +1073,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await BookingApi.cancelAppointmentGroup(groupId);
+      await BookingApi.cancelAppointmentGroup(groupId, reviewedRefunds: {
+        for (final row in groupRows)
+          if (row['booking_status'] != 'cancelled')
+            row['booking_id'].toString(): row['cancellation_policy']?['estimate'],
+      });
       await loadOrder(showLoader: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1362,7 +1411,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         ? ''
         : '$checkoutHour:$checkoutMinute $checkoutPeriod';
     final checkoutCountdownLabel = checkoutSeconds <= 0
-        ? 'Checkout hold has expired. Refresh the order to see the latest status.'
+        ? checkoutExpiryKind == 'payment_attempt'
+            ? 'Checking payment status. If money was debited, wait for confirmation before retrying.'
+            : 'This slot hold has ended. Refresh the order before choosing a new slot.'
         : checkoutSeconds >= 3600
             ? 'About ${checkoutSeconds ~/ 3600} hr ${(checkoutSeconds % 3600) ~/ 60} min remaining'
             : 'About ${(checkoutSeconds / 60).ceil()} min remaining';
@@ -1379,6 +1430,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       Expanded(child: ListView(
         padding: const EdgeInsets.all(18),
         children: [
+          for (final receipt in moneyRows(order?['cash_reviews']))
+            CashReviewCard(receipt: receipt, busy: paying,
+                onDecision: (confirmed) => reviewCash(receipt, confirmed)),
           OrderMoneyPanel(order!, onStatement: () => showOrderStatement(context, order!)),
           if (orderSubtotal > 0 || orderDiscount > 0 || orderTax > 0) ...[
             Container(
@@ -1419,7 +1473,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             ),
             const SizedBox(height: 14),
           ],
-          if (advanceReady && checkoutExpiry != null) ...[
+          if ((advanceReady || order?['checkout_expired'] == true) && checkoutExpiry != null) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
@@ -1457,7 +1511,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             ),
           ],
           const SizedBox(height: 14),
-          if (!cancelled) orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true, advancePercentage, acceptedInspectionQuote),
+          if (!cancelled && order?['checkout_expired'] != true)
+            orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true, advancePercentage, acceptedInspectionQuote),
           const SizedBox(height: 14),
           appointmentGroupsOverview(rows),
           if (order?['recurring_wash_plan'] is Map) ...[
@@ -1485,7 +1540,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
         decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: line))),
         child: SafeArea(top: false, child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (footerPaymentReady && !paid && !cancelled) ...[
+          if (footerPaymentReady && !paid && !cancelled && !(advanceReady && checkoutExpiry != null && checkoutSeconds <= 0)) ...[
             SizedBox(width: double.infinity, child: FilledButton(
               onPressed: paying ? null : startPayment,
               child: paying
@@ -1592,7 +1647,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                         style: const TextStyle(color: sub, fontSize: 12),
                       ),
                     ),
-                  if (paise(group['balance_due']) > 0 && group['ready_for_balance'] != true)
+                  if (group['cash_review_pending'] == true)
+                    Padding(padding: const EdgeInsets.only(left: 37, top: 6),
+                      child: Text(AirwayText.tr('Review the cash report above', 'ऊपर नकद भुगतान जाँचें'),
+                          style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700)))
+                  else if (paise(group['balance_due']) > 0 && group['ready_for_balance'] != true)
                     Padding(padding: const EdgeInsets.only(left: 37, top: 6),
                       child: Text('Due later · ${rupees(group['balance_due'])}',
                           style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700))),
@@ -1705,7 +1764,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       return status == 'assigned' || status == 'in_progress' || status == 'completed';
     });
     final completed = activeRows.isNotEmpty &&
-        activeRows.every((row) => row['booking_status']?.toString() == 'completed');
+        activeRows.every((row) => row['completion_verified'] == true);
     final steps = staged
         ? <(String, String, bool)>[
             ('Order placed', 'Your service request is received.', true),
@@ -2039,20 +2098,20 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
             ),
           const Divider(height: 16),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Text(AirwayText.tr('Repair estimate including tax', 'टैक्स सहित मरम्मत अनुमान'), style: TextStyle(fontWeight: FontWeight.w800, color: ink)),
+            Expanded(child: Text(AirwayText.tr('Repair estimate including tax', 'टैक्स सहित मरम्मत अनुमान'), style: const TextStyle(fontWeight: FontWeight.w800, color: ink))),
             Text('₹${amount(quote['total_amount']).toStringAsFixed(2)}',
                 style: const TextStyle(fontWeight: FontWeight.w900, color: accent, fontSize: 16)),
           ]),
           if (amount(quote['inspection_fee_credit']) > 0) ...[
             const Divider(height: 16),
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Expanded(child: Text(AirwayText.tr('Inspection visit already paid', 'निरीक्षण विज़िट का भुगतान हो चुका है'), style: const TextStyle(color: sub, fontSize: 12))),
+              Expanded(child: Text(AirwayText.tr('Inspection payment credited', 'निरीक्षण भुगतान का क्रेडिट'), style: const TextStyle(color: sub, fontSize: 12))),
               Text('− ₹${amount(quote['inspection_fee_credit']).toStringAsFixed(2)}', style: const TextStyle(color: Color(0xFF2E7D52), fontWeight: FontWeight.w800, fontSize: 12)),
             ]),
             const SizedBox(height: 5),
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text(AirwayText.tr('Remaining repair balance', 'मरम्मत का बाकी भुगतान'), style: const TextStyle(color: ink, fontWeight: FontWeight.w900, fontSize: 13)),
-              Text('₹${(amount(quote['total_amount']) - amount(quote['inspection_fee_credit'])).clamp(0, double.infinity).toStringAsFixed(2)}', style: const TextStyle(color: accent, fontWeight: FontWeight.w900, fontSize: 15)),
+              Expanded(child: Text(AirwayText.tr('Remaining repair balance', 'मरम्मत का बाकी भुगतान'), style: const TextStyle(color: ink, fontWeight: FontWeight.w900, fontSize: 13))),
+              Text('₹${decimalAmount((paise(quote['total_amount']) - paise(quote['inspection_fee_credit'])).clamp(0, paise(quote['total_amount'])).toInt())}', style: const TextStyle(color: accent, fontWeight: FontWeight.w900, fontSize: 15)),
             ]),
           ],
           if (quote['notes']?.toString().isNotEmpty == true) ...[
@@ -2066,7 +2125,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
                 : quoteStatus == 'accepted'
                     ? AirwayText.tr('You approved this estimate.', 'आपने यह अनुमान स्वीकार कर लिया है।')
                     : quoteStatus == 'rejected'
-                        ? AirwayText.tr('You requested a revised estimate.', 'आपने संशोधित अनुमान माँगा है।')
+                        ? row['booking_status'] == 'cancelled'
+                            ? AirwayText.tr('Repair declined.', 'मरम्मत अस्वीकार की गई।')
+                            : AirwayText.tr('You requested a revised estimate.', 'आपने संशोधित अनुमान माँगा है।')
                         : AirwayText.tr('Estimate status: ${quoteStatus.replaceAll('_', ' ')}', 'अनुमान की स्थिति: ${quoteStatus.replaceAll('_', ' ')}'),
             style: const TextStyle(color: sub, fontSize: 12),
           ),
@@ -2132,13 +2193,18 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
       await BookingApi.request(
         '/api/v1/bookings/$bookingId/quote/respond/',
         method: 'POST',
-        data: {'decision': decision},
+        data: {
+          'decision': decision, 'quote_id': row['quote']['id'],
+          if (decision == 'accept' && row['quote']['inspection_fee_credit'] != null)
+            'expected_credit': row['quote']['inspection_fee_credit'].toString(),
+        },
       );
       await loadOrder(showLoader: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(decision == 'accept'
             ? 'Estimate approved. Your order total has been updated.'
+            : decision == 'cancel' ? 'Repair closed. No repair balance due.'
             : 'Revision request sent to the professional.'),
       ));
     } catch (e) {

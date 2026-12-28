@@ -177,6 +177,49 @@ class InspectionQuoteLifecycleTests(TestCase):
         self.assertEqual(quote.worker_payout_amount, Decimal("250.00"))
         self.assertTrue(all("rate_id" in row for row in quote.line_items))
 
+    def test_inspection_credit_uses_paid_line_and_rejects_stale_review(self):
+        quote_id = self._submit_quote().data["id"]
+        advance = Payment.objects.get(order=self.order, stage=Payment.Stage.ADVANCE)
+        advance.amount = Decimal("35.40")
+        advance.raw_response = {"service_allocation_v1": [{
+            "booking_id": self.booking.pk, "order_item_id": self.order_item.pk,
+            "total": "35.40", "gateway_amount": "35.40", "wallet_amount": "0.00",
+        }]}
+        advance.save(update_fields=["amount", "raw_response"])
+        allocation = self.order.metadata["payment_allocation_v1"]
+        allocation["advance_total"] = "35.40"
+        allocation["advance"][0]["amount"] = "35.40"
+        allocation["balance_total"] = "82.60"
+        allocation["balance"][0]["amount"] = "82.60"
+        self.order.save(update_fields=["metadata"])
+        url = f"/api/v1/bookings/{self.booking.pk}/quote/respond/"
+        payload = {"decision": "accept", "quote_id": quote_id, "expected_credit": "35.40"}
+        for stale in ({"expected_credit": "118.00"}, {"quote_id": 0}):
+            result = self.customer_client.post(url, {**payload, **stale}, format="json")
+            self.assertEqual(result.status_code, 409)
+        result = self.customer_client.post(url, payload, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        detail = self.customer_client.get(f"/api/v1/bookings/orders/{self.order.pk}/").data
+        self.assertEqual(detail["items"][0]["quote"]["inspection_fee_credit"], "35.40")
+        self.assertNotIn("worker_payout", detail["items"][0]["quote"]["line_items"][0])
+        self.assertNotIn("worker_payout_total", result.data["pricing_snapshot"]["inspection_quote_items"][0])
+        self.assertEqual(Decimal(detail["balance_due"]), Decimal("554.60"))
+
+    def test_exact_inspection_credit_does_not_require_a_zero_rupee_payment(self):
+        quote = BookingQuote.objects.get(pk=self._submit_quote().data["id"])
+        quote.labour_amount, quote.material_amount = Decimal("100.00"), Decimal("0.00")
+        quote.other_amount, quote.tax_amount = Decimal("0.00"), Decimal("18.00")
+        quote.total_amount = Decimal("118.00")
+        quote.save()
+        accepted = self.customer_client.post(
+            f"/api/v1/bookings/{self.booking.pk}/quote/respond/",
+            {"decision": "accept", "quote_id": quote.pk}, format="json",
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        started = self.worker_client.post(f"/api/v1/workers/jobs/{self.assignment.pk}/start-repair/", {}, format="json")
+        self.assertEqual(started.status_code, 200, started.data)
+        self.assertFalse(Payment.objects.filter(order=self.order, stage=Payment.Stage.BALANCE).exists())
+
     def test_customer_acceptance_updates_booking_order_and_remaining_balance(self):
         submitted = self._submit_quote()
         self.assertEqual(submitted.status_code, 201, submitted.data)

@@ -15,6 +15,7 @@ from django.shortcuts import get_object_or_404
 from apps.bookings.models import Booking, BookingStatusHistory, Order
 from apps.notifications.models import Notification
 from .models import Payment, PaymentWebhookEvent
+from .stage_rules import balance_eligible
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,14 @@ def _process_verified_payment(
                 "status": payment.status,
                 "payment_id": payment.id,
             })
+
+        cash_balance = payment.stage == Payment.Stage.BALANCE and payment.method == Payment.Method.COD
+        if cash_balance:
+            receipt = (payment.raw_response or {}).get("cash_collection", {})
+            if (source != "customer_confirmed_cash" or not receipt.get("confirmed_by_worker_id")
+                    or receipt.get("confirmed_by_customer_id") != payment.customer_id
+                    or payment.wallet_amount or razorpay_order_id or razorpay_payment_id):
+                return Response({"detail": "Cash requires a matching customer receipt."}, status=409)
 
         if payment.order_id and payment.stage in (Payment.Stage.ADVANCE, Payment.Stage.BALANCE):
             staged_order = Order.objects.select_for_update().get(pk=payment.order_id)
@@ -206,8 +215,7 @@ def _process_verified_payment(
                 )
             unpaid_balance_items = [
                 item for item in active_balance_items.select_related("booking")
-                if item.booking.status != Booking.Status.COMPLETED
-                and not (item.booking.booking_mode == Booking.BookingMode.INSPECTION and item.booking.quotes.filter(status="accepted").exists())
+                if not balance_eligible(item.booking)
             ]
             if not active_balance_items.exists() or unpaid_balance_items:
                 logger.error("Balance payment %s captured before all bookings were verified complete", payment.pk)
@@ -460,7 +468,7 @@ def _process_verified_payment(
         _record_gateway_fee_snapshot(payment, gateway_fee_paise, gateway_tax_paise)
         payment.status = Payment.Status.PAID
         payment.razorpay_payment_id = razorpay_payment_id
-        payment.razorpay_signature = "verified"
+        payment.razorpay_signature = "" if cash_balance else "verified"
         payment.paid_at = timezone.now()
         payment.raw_response = {
             **(payment.raw_response or {}),
@@ -554,8 +562,7 @@ def _process_verified_payment(
                 )
                 unpaid_order_items = [
                     row for row in active_order_items
-                    if row.booking.status != Booking.Status.COMPLETED
-                    and not (row.booking.booking_mode == Booking.BookingMode.INSPECTION and row.booking.quotes.filter(status="accepted").exists())
+                    if not balance_eligible(row.booking)
                 ]
                 if not active_order_items or unpaid_order_items:
                     logger.error("Balance payment %s captured before its active services completed", payment.pk)

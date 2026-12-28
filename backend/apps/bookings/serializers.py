@@ -580,7 +580,30 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         return booking
 
 
+def customer_quote_lines(lines):
+    """Expose the customer estimate without the professional's internal payout."""
+    return [
+        {key: value for key, value in row.items() if not key.startswith("worker_payout")}
+        if isinstance(row, dict) else row
+        for row in (lines or [])
+    ]
+
+
+def customer_pricing_snapshot(snapshot):
+    data = dict(snapshot or {})
+    if "inspection_quote_items" in data:
+        data["inspection_quote_items"] = customer_quote_lines(data["inspection_quote_items"])
+    return data
+
+
+class CustomerPricingField(serializers.Field):
+    def to_representation(self, value):
+        return customer_pricing_snapshot(value)
+
+
+
 class BookingListSerializer(serializers.ModelSerializer):
+    pricing_snapshot = CustomerPricingField(read_only=True)
     order_id = serializers.IntegerField(source="order_item.order_id", read_only=True)
     customer_answers = serializers.SerializerMethodField()
     service_title = serializers.CharField(source="service.title", read_only=True)
@@ -615,6 +638,7 @@ class BookingListSerializer(serializers.ModelSerializer):
 
 
 class BookingDetailSerializer(serializers.ModelSerializer):
+    pricing_snapshot = CustomerPricingField(read_only=True)
     customer_answers = serializers.SerializerMethodField()
     order_id = serializers.IntegerField(source="order_item.order_id", read_only=True)
     service_title = serializers.CharField(source="service.title", read_only=True)
@@ -646,6 +670,7 @@ class BookingDetailSerializer(serializers.ModelSerializer):
             "addons", "form_responses", "customer_answers", "status_history", "assignment", "can_cancel",
             "refunds", "quote", "recurring_visit", "created_at", "updated_at"
         ]
+        read_only_fields = fields
 
     def get_customer_answers(self, obj):
         answers = dict(obj.customer_answers or {})
@@ -676,6 +701,8 @@ class BookingDetailSerializer(serializers.ModelSerializer):
         quote = obj.quotes.order_by("-version").first()
         if quote is None:
             return None
+        from apps.payments.stage_rules import inspection_advance
+        _, inspection_credit = inspection_advance(getattr(obj, "order_item", None))
         return {
             "id": quote.id,
             "version": quote.version,
@@ -685,13 +712,13 @@ class BookingDetailSerializer(serializers.ModelSerializer):
                 and quote.expires_at and quote.expires_at <= timezone.now()
                 else quote.status
             ),
-            "line_items": quote.line_items,
+            "line_items": customer_quote_lines(quote.line_items),
             "labour_amount": str(quote.labour_amount),
             "material_amount": str(quote.material_amount),
             "other_amount": str(quote.other_amount),
             "tax_amount": str(quote.tax_amount),
             "total_amount": str(quote.total_amount),
-            "inspection_fee_credit": str((obj.pricing_snapshot or {}).get("inspection_visit_paid_amount", (obj.pricing_snapshot or {}).get("total", "0"))) if (obj.pricing_snapshot or {}).get("inspection_fee_credit_model") == "visit_fee_credit_v1" else "0.00",
+            "inspection_fee_credit": str(inspection_credit),
             "notes": quote.notes,
             "customer_response_note": quote.customer_response_note,
             "expires_at": quote.expires_at,

@@ -735,10 +735,23 @@ def _worker_payment_label(booking):
                 stage=Payment.Stage.ADVANCE,
                 status=Payment.Status.PAID,
             ).exists()
-            return (
-                "30% advance received. Remaining balance is due after OTP-verified completion."
-                if advance_paid else "Customer advance payment is pending."
-            )
+            from apps.payments.cash_receipts import pending_receipt
+            from django.db.models import Q
+
+            balance = Payment.objects.filter(
+                Q(appointment_group_id=booking.appointment_group_id) | Q(appointment_group__isnull=True),
+                order=order, stage=Payment.Stage.BALANCE, status=Payment.Status.PAID,
+            ).first()
+            if balance:
+                return ("Cash confirmed by customer. No further collection."
+                        if balance.method == Payment.Method.COD else "Balance paid. No further collection.")
+            if pending_receipt(order, booking.appointment_group_id):
+                return "Cash reported. Waiting for customer confirmation."
+            if not advance_paid:
+                return "Customer advance payment is pending."
+            if booking.booking_mode == Booking.BookingMode.INSPECTION:
+                return "Advance received. Check the approved estimate before repair."
+            return "Advance received. Balance follows appointment completion OTPs."
         legacy_paid = Payment.objects.filter(
             order=order,
             stage=Payment.Stage.LEGACY,
@@ -1025,8 +1038,8 @@ class WorkerJobStartRepairView(APIView):
         order_item = OrderItem.objects.filter(booking=booking).select_related("order").first()
         if order_item is None:
             return Response({"detail": "This repair is not linked to a staged payment order."}, status=status.HTTP_409_CONFLICT)
-        from apps.payments.models import Payment
-        paid = Payment.objects.filter(order=order_item.order, appointment_group_id=booking.appointment_group_id, stage=Payment.Stage.BALANCE, status=Payment.Status.PAID).exists()
+        from apps.payments.stage_rules import repair_is_paid
+        paid = repair_is_paid(order_item)
         if not paid:
             return Response({"detail": "Wait until the customer's remaining repair payment is confirmed."}, status=status.HTTP_409_CONFLICT)
         if quote.repair_started_at is None:
@@ -1063,6 +1076,7 @@ class WorkerJobDetailView(APIView):
             if getattr(booking, "rework_source", None) is not None
             else _worker_payment_label(booking)
         )
+        from apps.payments.cash_receipts import worker_cash_state
         rework_proposal = getattr(booking, "rework_source", None)
         rework_case_data = None
         if rework_proposal is not None:
@@ -1121,9 +1135,9 @@ class WorkerJobDetailView(APIView):
         ]
         quote_data = None
         if latest_quote:
-            from apps.payments.models import Payment
+            from apps.payments.stage_rules import repair_is_paid
             quote_order_item = OrderItem.objects.filter(booking=booking).select_related("order").first()
-            quote_payment_paid = bool(quote_order_item and Payment.objects.filter(order=quote_order_item.order, appointment_group_id=booking.appointment_group_id, stage=Payment.Stage.BALANCE, status=Payment.Status.PAID).exists())
+            quote_payment_paid = repair_is_paid(quote_order_item)
             quote_data = {
                 "id": latest_quote.id,
                 "version": latest_quote.version,
@@ -1212,6 +1226,7 @@ class WorkerJobDetailView(APIView):
             "amount": float(worker_payout or 0),
             "worker_payout": str(worker_payout) if worker_payout is not None else None,
             "payment_label": payment_label,
+            "cash_collection": worker_cash_state(booking, profile.pk) if not rework_proposal else {},
             "rework_case": rework_case_data,
             "recurring_visit": recurring_visit_data,
             "variant_title": booking.variant.title if booking.variant_id else None,
@@ -1961,7 +1976,7 @@ class WorkerJobCompleteView(APIView):
 
 
 class WorkerCashReceivedView(APIView):
-    """Record cash balance only after every service in the appointment is OTP-verified complete."""
+    """Ask the customer to review cash after OTP completion. No payment is made here."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request, job_id):
@@ -1976,142 +1991,12 @@ class WorkerCashReceivedView(APIView):
         if assignment.worker_id != profile.pk:
             return Response({"detail": "Only the assigned worker can confirm cash collection."}, status=status.HTTP_403_FORBIDDEN)
 
-        from apps.bookings.models import BookingCompletionOTP, BookingExtraWork
-        from apps.payments.models import Payment
-        from apps.payments.verify_view import _process_verified_payment
+        from apps.payments.cash_receipts import report_cash
 
-        order_item = OrderItem.objects.filter(booking=booking).select_related("order").first()
-        if order_item is None:
-            return Response({"detail": "Cash balance collection is available only for AIRway orders."}, status=status.HTTP_409_CONFLICT)
-
-        with transaction.atomic():
-            order = Order.objects.select_for_update().get(pk=order_item.order_id)
-            group = booking.appointment_group
-            items_query = order.items.select_related("booking")
-            if group is not None:
-                items_query = items_query.filter(booking__appointment_group=group)
-            active_items = list(items_query.exclude(booking__status=Booking.Status.CANCELLED))
-            if not active_items or any(row.booking.status != Booking.Status.COMPLETED for row in active_items):
-                return Response({"detail": "Every active service in this appointment must be completed first."}, status=status.HTTP_409_CONFLICT)
-
-            booking_ids = [row.booking_id for row in active_items]
-            if group is not None:
-                assigned_worker_ids = set(
-                    BookingAssignment.objects.filter(
-                        booking_id__in=booking_ids,
-                    ).values_list("worker_id", flat=True)
-                )
-                if assigned_worker_ids != {profile.pk}:
-                    return Response(
-                        {"detail": "Cash collection is unavailable when an appointment has multiple workers. Please use online balance payment."},
-                        status=status.HTTP_409_CONFLICT,
-                    )
-
-            verified_ids = set(
-                BookingCompletionOTP.objects.filter(
-                    booking_id__in=booking_ids,
-                    verified_at__isnull=False,
-                ).values_list("booking_id", flat=True)
-            )
-            if verified_ids != set(booking_ids):
-                return Response({"detail": "Customer completion OTP verification is required for every service before cash can be recorded."}, status=status.HTTP_409_CONFLICT)
-
-            if not Payment.objects.filter(
-                order=order,
-                stage=Payment.Stage.ADVANCE,
-                appointment_group__isnull=True,
-                status=Payment.Status.PAID,
-            ).exists():
-                return Response({"detail": "The order advance must be paid before collecting its balance."}, status=status.HTTP_409_CONFLICT)
-
-            payment = Payment.objects.select_for_update().filter(
-                order=order,
-                stage=Payment.Stage.BALANCE,
-                appointment_group=group,
-            ).first()
-            if payment and payment.status == Payment.Status.PAID:
-                if payment.method != Payment.Method.COD:
-                    return Response({"detail": "This appointment balance was already paid online."}, status=status.HTTP_409_CONFLICT)
-                return Response({
-                    "detail": "Cash balance was already recorded.",
-                    "payment_id": payment.pk,
-                    "amount": str(payment.amount + payment.wallet_amount),
-                    "payment_status": payment.status,
-                }, status=status.HTTP_200_OK)
-            if payment and (payment.method != Payment.Method.COD or payment.razorpay_order_id):
-                return Response({"detail": "An online balance payment is already in progress. Complete or cancel it before recording cash."}, status=status.HTTP_409_CONFLICT)
-
-            allocation = (order.metadata or {}).get("payment_allocation_v1", {})
-            balance_rows = allocation.get("balance", [])
-            active_item_ids = {row.pk for row in active_items}
-            amount_due = sum(
-                (
-                    Decimal(str(row.get("amount", "0")))
-                    for row in balance_rows
-                    if row.get("order_item_id") in active_item_ids
-                ),
-                Decimal("0.00"),
-            )
-            extra_work_due = BookingExtraWork.objects.filter(
-                booking__order_item__order=order,
-                status=BookingExtraWork.Status.APPROVED,
-                payment_choice=BookingExtraWork.PaymentChoice.ADD_TO_BALANCE,
-                payment_status="pending",
-            )
-            if group is not None:
-                extra_work_due = extra_work_due.filter(appointment_group=group)
-            else:
-                extra_work_due = extra_work_due.filter(appointment_group__isnull=True)
-            amount_due += sum(extra_work_due.values_list("total_amount", flat=True), Decimal("0.00"))
-            if amount_due <= 0:
-                return Response({"detail": "No outstanding cash balance was found for this appointment."}, status=status.HTTP_409_CONFLICT)
-
-            if payment is None:
-                payment = Payment.objects.create(
-                    order=order,
-                    appointment_group=group,
-                    customer=order.customer,
-                    stage=Payment.Stage.BALANCE,
-                    amount=amount_due,
-                    method=Payment.Method.COD,
-                    status=Payment.Status.PENDING,
-                    raw_response={
-                        "cash_collection": {
-                            "confirmed_by_worker_id": profile.pk,
-                            "confirmed_at": timezone.now().isoformat(),
-                            "completion_otp_booking_ids": booking_ids,
-                        }
-                    },
-                )
-            else:
-                payment.amount = amount_due
-                payment.status = Payment.Status.PENDING
-                payment.failed_at = None
-                payment.raw_response = {
-                    **(payment.raw_response or {}),
-                    "cash_collection": {
-                        "confirmed_by_worker_id": profile.pk,
-                        "confirmed_at": timezone.now().isoformat(),
-                        "completion_otp_booking_ids": booking_ids,
-                    },
-                }
-                payment.save(update_fields=["amount", "status", "failed_at", "raw_response", "updated_at"])
-
-            result = _process_verified_payment(
-                payment, "", "", order.customer, "worker_cash_collection"
-            )
-            if result.status_code >= 400:
-                return result
-            payment.refresh_from_db()
-            return Response({
-                "detail": "Cash balance received and recorded.",
-                "payment_id": payment.pk,
-                "payment_stage": payment.stage,
-                "payment_method": payment.method,
-                "payment_status": payment.status,
-                "amount": str(payment.amount + payment.wallet_amount),
-                "paid_at": payment.paid_at.isoformat() if payment.paid_at else None,
-            }, status=status.HTTP_200_OK)
+        try:
+            return report_cash(assignment, request.data.get("expected_amount"))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
 
 class WorkerEarningsView(APIView):

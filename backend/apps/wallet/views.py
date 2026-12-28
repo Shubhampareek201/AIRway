@@ -25,10 +25,27 @@ def get_or_create_wallet(user):
 
 
 class IsAdminUser(permissions.BasePermission):
-    """Allow access only to admin users (is_staff=True)."""
+    """Require an active staff account with explicit wallet posting access."""
 
     def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated and request.user.is_staff)
+        user = request.user
+        return bool(user and user.is_authenticated and user.is_active and user.is_staff
+                    and user.has_perm("wallet.add_wallettransaction"))
+
+
+def _audit_wallet_post(actor, entry, before, after):
+    from django.contrib.admin.models import ADDITION, LogEntry
+    from django.contrib.contenttypes.models import ContentType
+
+    LogEntry.objects.create(
+        user=actor, content_type=ContentType.objects.get_for_model(entry),
+        object_id=str(entry.pk), object_repr=f"Wallet transaction {entry.pk}",
+        action_flag=ADDITION,
+        change_message=(
+            f"Wallet {entry.wallet_id} · {entry.type} {entry.amount} · balance {before} → {after} · "
+            f"reference {entry.reference_id} · {entry.description}"
+        ),
+    )
 
 
 def complete_top_up_transaction(
@@ -310,6 +327,8 @@ class WalletRefundView(APIView):
         booking_id = request.data.get("booking_id")
         amount = parse_amount(request.data.get("amount"))
         reason = request.data.get("reason", "Refund for cancelled booking")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 255:
+            return Response({"detail": "Provide a refund reason within 255 characters."}, status=400)
 
         if not booking_id or amount is None:
             return Response(
@@ -380,6 +399,8 @@ class WalletRefundView(APIView):
 
             wallet, _ = Wallet.objects.get_or_create(user=booking.customer)
             wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
+            if wallet.balance + amount > Decimal("9999999999.99"):
+                return Response({"detail": "This refund would exceed the wallet limit."}, status=409)
             transaction_obj = WalletTransaction.objects.create(
                 wallet=wallet,
                 type=WalletTransaction.Type.REFUND,
@@ -390,6 +411,7 @@ class WalletRefundView(APIView):
             )
             wallet.balance += amount
             wallet.save(update_fields=["balance", "updated_at"])
+            _audit_wallet_post(request.user, transaction_obj, wallet.balance - amount, wallet.balance)
 
         serializer = WalletTransactionSerializer(transaction_obj)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -402,8 +424,15 @@ class WalletCreditView(APIView):
     def post(self, request):
         user_id = request.data.get("user_id")
         amount = parse_amount(request.data.get("amount"))
-        description = request.data.get("description", "Wallet credit")
-        reference_id = request.data.get("reference_id", "")
+        description = request.data.get("description")
+        ref = request.data.get("reference_id")
+        if not isinstance(ref, str) or not ref.strip() or len(ref.strip()) > 93:
+            return Response({"detail": "Provide a unique credit reference within 93 characters."}, status=400)
+        if not isinstance(description, str) or not description.strip() or len(description.strip()) > 255:
+            return Response({"detail": "Provide a credit reason within 255 characters."}, status=400)
+        description = description.strip()
+        # Isolate manual credits from top-up order references.
+        reference_id = f"manual:{ref.strip()}"
 
         if not user_id or amount is None:
             return Response(
@@ -421,7 +450,7 @@ class WalletCreditView(APIView):
         User = get_user_model()
         try:
             user = User.objects.get(pk=user_id)
-        except User.DoesNotExist:
+        except (User.DoesNotExist, ValueError, TypeError):
             return Response(
                 {"detail": "User not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -430,6 +459,17 @@ class WalletCreditView(APIView):
         with transaction.atomic():
             wallet, _ = Wallet.objects.get_or_create(user=user)
             wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
+            existing = wallet.transactions.filter(
+                reference_id__in=[reference_id, ref.strip()], type=WalletTransaction.Type.CREDIT,
+            ).first()
+            if existing:
+                if (existing.status == WalletTransaction.Status.COMPLETED
+                        and not existing.razorpay_payment_id and existing.amount == amount
+                        and existing.description == description):
+                    return Response(WalletTransactionSerializer(existing).data, status=200)
+                return Response({"detail": "This reference is already used for a different credit."}, status=409)
+            if wallet.balance + amount > Decimal("9999999999.99"):
+                return Response({"detail": "This credit would exceed the wallet limit."}, status=409)
             transaction_obj = WalletTransaction.objects.create(
                 wallet=wallet,
                 type=WalletTransaction.Type.CREDIT,
@@ -440,5 +480,6 @@ class WalletCreditView(APIView):
             )
             wallet.balance += amount
             wallet.save(update_fields=["balance", "updated_at"])
+            _audit_wallet_post(request.user, transaction_obj, wallet.balance - amount, wallet.balance)
         serializer = WalletTransactionSerializer(transaction_obj)
         return Response(serializer.data, status=status.HTTP_201_CREATED)

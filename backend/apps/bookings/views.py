@@ -18,6 +18,7 @@ import uuid
 
 from .models import Booking, BookingStatusHistory, BookingAssignment, CustomerCart, CartItem, Order, OrderItem, AppointmentGroup, BookingAddOn, BookingExtraWork, WorkerOffer, BookingQuote, BookingWorkEvidence, RecurringWashPlan, RecurringWashVisit
 from .serializers import (
+    customer_pricing_snapshot, customer_quote_lines,
     BookingCreateSerializer,
     BookingListSerializer,
     BookingDetailSerializer,
@@ -271,6 +272,8 @@ class CustomerRecurringWashVisitRescheduleView(APIView):
 
 
 class BookingViewSet(viewsets.ModelViewSet):
+    # Scheduling, cancellation, payment and completion have dedicated transitions.
+    http_method_names = ["get", "post", "head", "options"]
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
@@ -341,11 +344,19 @@ class BookingViewSet(viewsets.ModelViewSet):
         serializer = BookingCancelSerializer(data=request.data, context={"booking": booking})
         serializer.is_valid(raise_exception=True)
 
+        from apps.payments.refunds import cancellation_review_matches
+        cancelled_at = timezone.now()
+        if booking.scheduled_at <= cancelled_at or not cancellation_review_matches(
+            order, [booking], request.data.get("reviewed_refunds"), at=cancelled_at,
+        ):
+            return Response({"detail": "Cancellation terms changed. Refresh and review the refund again."},
+                            status=status.HTTP_409_CONFLICT)
+
         reason = serializer.validated_data.get("reason", "")
         old_status = booking.status
 
         booking.status = Booking.Status.CANCELLED
-        booking.cancelled_at = timezone.now()
+        booking.cancelled_at = cancelled_at
         booking.cancellation_reason = reason
         booking.cancelled_by = request.user
         booking.save()
@@ -693,6 +704,9 @@ class BookingViewSet(viewsets.ModelViewSet):
         ).order_by("-version").first()
         if quote is None:
             return Response({"detail": "There is no quote waiting for your response."}, status=status.HTTP_404_NOT_FOUND)
+        if "quote_id" in request.data and str(request.data["quote_id"]) != str(quote.pk):
+            return Response({"detail": "A newer estimate is available. Review it before responding."},
+                            status=status.HTTP_409_CONFLICT)
         if quote.expires_at and quote.expires_at <= timezone.now():
             quote.status = BookingQuote.Status.REJECTED
             quote.customer_response_note = "Quote expired before customer response."
@@ -758,9 +772,16 @@ class BookingViewSet(viewsets.ModelViewSet):
         visit_fee = Decimal(str(snapshot.get("visit_fee", "0") or "0"))
         visit_tax = Decimal(str(snapshot.get("tax", "0") or "0"))
         fee_credit_model = snapshot.get("inspection_fee_credit_model") == "visit_fee_credit_v1"
-        inspection_visit_paid_amount = Decimal(str(
-            snapshot.get("inspection_visit_paid_amount", snapshot.get("total", visit_fee + visit_tax))
-        )) if fee_credit_model else Decimal("0.00")
+        from apps.payments.stage_rules import inspection_advance
+        advance_payment, inspection_visit_paid_amount = inspection_advance(order_item)
+        if fee_credit_model and order_item:
+            if not advance_payment or advance_payment.refunds.filter(booking=booking).exists():
+                return Response({"detail": "The inspection payment needs review before approval."}, status=409)
+            if quote_total < inspection_visit_paid_amount:
+                return Response({"detail": "The estimate is below the amount paid. Contact support to review the difference."}, status=409)
+            if ("expected_credit" in request.data
+                    and request.data["expected_credit"] != str(inspection_visit_paid_amount)):
+                return Response({"detail": "The inspection credit changed. Review the new amount."}, status=409)
         updated_subtotal = quote_subtotal if fee_credit_model else visit_fee + quote_subtotal
         updated_tax = quote.tax_amount if fee_credit_model else visit_tax + quote.tax_amount
         updated_total = updated_subtotal + updated_tax
@@ -805,8 +826,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             if isinstance(allocation, dict):
                 balance_rows = list(allocation.get("balance", []))
                 balance_row = next((row for row in balance_rows if row.get("order_item_id") == order_item.id), None)
-                advance_rows = allocation.get("advance", [])
-                advance_paid_for_item = Decimal(str(next((row.get("amount", "0") for row in advance_rows if row.get("order_item_id") == order_item.id), "0")))
+                advance_paid_for_item = inspection_visit_paid_amount if fee_credit_model else Decimal("0.00")
                 revised_balance = max(Decimal("0.00"), quote_total - advance_paid_for_item) if fee_credit_model else (Decimal(str(balance_row.get("amount", "0"))) + quote_total if balance_row else quote_total)
                 if balance_row is None:
                     balance_rows.append({"order_item_id": order_item.id, "booking_id": booking.id, "amount": str(revised_balance)})
@@ -814,7 +834,6 @@ class BookingViewSet(viewsets.ModelViewSet):
                     balance_row["amount"] = str(revised_balance)
                 allocation["balance"] = balance_rows
                 allocation["balance_total"] = str(sum((Decimal(str(row.get("amount", "0"))) for row in balance_rows), Decimal("0.00")))
-                allocation["percentage"] = str((Decimal(str(allocation.get("advance_total", "0"))) * Decimal("100") / order.total_amount).quantize(Decimal("0.01")) if order.total_amount > 0 else Decimal("0.00"))
                 advance_total = Decimal(str(allocation.get("advance_total", "0")))
                 allocation["percentage"] = str(
                     (advance_total * Decimal("100") / order.total_amount).quantize(Decimal("0.01"))
@@ -845,15 +864,15 @@ class BookingViewSet(viewsets.ModelViewSet):
             user=quote.worker.user,
             type=Notification.Type.SYSTEM_ANNOUNCEMENT,
             title="Customer approved the estimate",
-            body=f"The customer approved quote v{quote.version} for booking #{booking.id}. The customer must pay the remaining balance before repair begins.",
+            body=f"The customer approved quote v{quote.version} for booking #{booking.id}. Check payment status before starting the repair.",
             channel=Notification.Channel.IN_APP,
             data={"booking_id": booking.id, "quote_id": quote.id, "purpose": "booking_quote_accepted"},
         )
         return Response({
-            "detail": "Estimate approved. Pay the remaining balance before repair begins.",
+            "detail": "Estimate approved. Review the updated balance before repair begins.",
             "quote_status": quote.status,
-            "pricing_snapshot": snapshot,
-            "order_total": str(order_item.order.total_amount) if order_item else str(updated_total),
+            "pricing_snapshot": customer_pricing_snapshot(snapshot),
+            "order_total": str(order.total_amount) if order_item else str(updated_total),
         })
 
     @action(detail=True, methods=["post"], url_path="confirm")
@@ -1210,8 +1229,8 @@ class BookingViewSet(viewsets.ModelViewSet):
                 )
             accepted = booking.quotes.filter(status=BookingQuote.Status.ACCEPTED).order_by("-version").first()
             order_item = OrderItem.objects.filter(booking=booking).select_related("order").first()
-            from apps.payments.models import Payment
-            balance_paid = bool(order_item and Payment.objects.filter(order=order_item.order, appointment_group_id=booking.appointment_group_id, stage=Payment.Stage.BALANCE, status=Payment.Status.PAID).exists())
+            from apps.payments.stage_rules import repair_is_paid
+            balance_paid = repair_is_paid(order_item)
             if not balance_paid or accepted.repair_started_at is None:
                 return Response({"detail": "The customer must pay the remaining repair amount and the worker must start repair before completion."}, status=status.HTTP_409_CONFLICT)
 
@@ -1371,20 +1390,21 @@ class BookingViewSet(viewsets.ModelViewSet):
             order = getattr(locked_booking, "order_item", None)
             balance_ready = False
             if order:
-                order_items = list(order.order.items.select_related("booking"))
-                balance_ready = all(
-                    row.booking.status == Booking.Status.COMPLETED
-                    or row.booking.status == Booking.Status.CANCELLED
-                    for row in order_items
-                )
+                from apps.payments.customer_money import order_money
+                group = locked_booking.appointment_group
+                _, balances = order_money(order.order)
+                current = balances.get(locked_booking.appointment_group_id, {})
+                balance_ready = current.get("ready_for_balance", False)
                 if balance_ready:
+                    label = f"Appointment No. {group.group_number}" if group else "Your service"
                     Notification.objects.create(
                         user=locked_booking.customer,
                         type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                        title="All services completed",
-                        body=f"All active services in AIRway order #{order.order_id} are verified. Your remaining balance is now due.",
+                        title="Balance ready for payment",
+                        body=f"{label} · AIRway order No. {order.order_id}. Review the ₹{current['balance_due']} balance.",
                         channel=Notification.Channel.IN_APP,
-                        data={"order_id": order.order_id, "payment_stage": "balance"},
+                        data={"order_id": order.order_id, "payment_stage": "balance",
+                              "appointment_group_id": locked_booking.appointment_group_id},
                     )
 
             Notification.objects.create(
@@ -1418,6 +1438,11 @@ class BookingViewSet(viewsets.ModelViewSet):
                 stage=Payment.Stage.LEGACY,
                 status=Payment.Status.PAID,
             )
+        if order_item and not settled.exists():
+            from apps.payments.stage_rules import fully_covered_inspection
+            covered = fully_covered_inspection(order_item)
+            if covered:
+                settled = [covered]
         for settled_payment in settled:
             sync_worker_earning(locked_booking.pk, settled_payment.pk)
 
@@ -1583,6 +1608,8 @@ class CustomerCheckoutView(APIView):
         tax_total = Decimal("0")
         grand_total = Decimal("0")
         dispatch_results = []
+        from apps.bookings.cancellation import current_terms
+        cancellation_terms = current_terms()
 
         for item, serializer in prepared:
             booking = serializer.save()
@@ -1653,6 +1680,7 @@ class CustomerCheckoutView(APIView):
             line_total = line_subtotal + line_tax
 
             base_snapshot.update({
+                "cancellation_policy_v1": cancellation_terms,
                 "cart_item_id": item.id,
                 "quantity": quantity,
                 "unit_subtotal": str(unit_subtotal),
@@ -2047,20 +2075,21 @@ class CustomerOrderDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, order_id):
-        from apps.payments.models import Payment
-
+        from apps.payments.stage_rules import completion_verified, inspection_advance
         from apps.payments.customer_money import order_money
         from apps.payments.refunds import cancellation_estimate
         from apps.ratings.models import BookingRating
+        from apps.bookings.cancellation import applicable_percent, booking_terms, config_terms
         from apps.bookings.models import DispatchConfiguration
 
         cancellation_policy = DispatchConfiguration.objects.filter(pk=1).first()
+        default_terms = config_terms(cancellation_policy)
         order = get_object_or_404(
             Order.objects.prefetch_related(
                 "items__booking__assignment__worker__user",
                 "items__booking__service", "items__booking__appointment_group",
                 "items__booking__extra_work_requests",
-                "items__booking__quotes",
+                "items__booking__quotes", "items__booking__completion_otp",
                 "appointment_groups__bookings",
                 "payments__refunds", "payments__wallet_reservations", "payments__extra_work",
             ),
@@ -2164,24 +2193,21 @@ class CustomerOrderDetailView(APIView):
                         and latest_quote.expires_at and latest_quote.expires_at <= timezone.now()
                         else latest_quote.status
                     ),
-                    "line_items": latest_quote.line_items,
+                    "line_items": customer_quote_lines(latest_quote.line_items),
                     "labour_amount": str(latest_quote.labour_amount),
                     "material_amount": str(latest_quote.material_amount),
                     "other_amount": str(latest_quote.other_amount),
                     "tax_amount": str(latest_quote.tax_amount),
                     "total_amount": str(latest_quote.total_amount),
-                    "inspection_fee_credit": str((booking.pricing_snapshot or {}).get("inspection_visit_paid_amount", (booking.pricing_snapshot or {}).get("total", "0"))) if (booking.pricing_snapshot or {}).get("inspection_fee_credit_model") == "visit_fee_credit_v1" else "0.00",
+                    "inspection_fee_credit": str(inspection_advance(row)[1]),
                     "notes": latest_quote.notes,
                     "customer_response_note": latest_quote.customer_response_note,
                     "expires_at": latest_quote.expires_at.isoformat() if latest_quote.expires_at else None,
                     "responded_at": latest_quote.responded_at.isoformat() if latest_quote.responded_at else None,
                 }
             now = timezone.now()
-            late_applies = bool(
-                booking.can_cancel and cancellation_policy
-                and cancellation_policy.late_cancellation_window_hours > 0
-                and now < booking.scheduled_at <= now + timedelta(hours=cancellation_policy.late_cancellation_window_hours)
-            )
+            terms = booking_terms(booking, fallback=default_terms)
+            fee_percent = applicable_percent(terms, booking.scheduled_at, at=now) if booking.can_cancel else 0
             items.append({
                 "order_item_id": row.id,
                 "booking_id": booking.id,
@@ -2201,14 +2227,12 @@ class CustomerOrderDetailView(APIView):
                 "booking_mode": booking.booking_mode,
                 "can_cancel": booking.can_cancel,
                 "cancellation_policy": {
-                    "late_window_hours": cancellation_policy.late_cancellation_window_hours if cancellation_policy else 0,
-                    "late_fee_percent": cancellation_policy.late_cancellation_fee_percent if cancellation_policy else 30,
-                    "late_fee_applies": late_applies,
+                    **terms,
+                    "late_fee_applies": fee_percent > 0,
                     "estimate": cancellation_estimate(
                         booking, order.payments.all(),
-                        late_fee_percent=cancellation_policy.late_cancellation_fee_percent if late_applies else 0,
+                        late_fee_percent=fee_percent,
                     ) if booking.can_cancel and not recurring_order else None,
-                    "fee_basis": "captured_advance_only",
                 },
                 "can_report_no_show": bool(
                     booking.status == Booking.Status.ASSIGNED
@@ -2302,7 +2326,7 @@ class CustomerOrderDetailView(APIView):
                 "line_total": str(row.line_total),
                 "advance_amount": advance_rows.get(row.id, {}).get("amount"),
                 "balance_amount": balance_rows.get(row.id, {}).get("amount"),
-                "completion_verified": booking.status == Booking.Status.COMPLETED,
+                "completion_verified": completion_verified(booking),
                 "customer_has_rated": booking.id in rated_booking_ids,
                 "completion_otp": (
                     {
@@ -2317,33 +2341,6 @@ class CustomerOrderDetailView(APIView):
                 ],
             })
 
-        pending_advance_payment = order.payments.filter(
-            stage=Payment.Stage.ADVANCE,
-            appointment_group__isnull=True,
-            status=Payment.Status.PENDING,
-        ).order_by("-updated_at").first()
-        checkout_expires_at = None
-        checkout_expiry_kind = None
-        if (
-            payment_data["ready_for_advance"]
-            and order.status in (
-                Order.Status.AWAITING_ASSIGNMENT,
-                Order.Status.PARTIALLY_CANCELLED,
-            )
-        ):
-            from django.conf import settings
-            if pending_advance_payment:
-                checkout_expires_at = (
-                    pending_advance_payment.updated_at
-                    + timedelta(minutes=getattr(settings, "PAYMENT_TIMEOUT_MINUTES", 5))
-                )
-                checkout_expiry_kind = "payment_attempt"
-            else:
-                checkout_expires_at = (
-                    order.created_at
-                    + timedelta(minutes=getattr(settings, "UNPAID_CHECKOUT_TIMEOUT_MINUTES", 15))
-                )
-                checkout_expiry_kind = "checkout_hold"
         recurring_plan = RecurringWashPlan.objects.filter(order=order).first()
 
         appointment_groups = []
@@ -2380,8 +2377,6 @@ class CustomerOrderDetailView(APIView):
             "created_at": order.created_at,
             "address_id": order.address_id,
             "status": order.status,
-            "checkout_expires_at": checkout_expires_at.isoformat() if checkout_expires_at else None,
-            "checkout_expiry_kind": checkout_expiry_kind,
             "scheduling": (order.metadata or {}).get(
                 "scheduling_v1",
                 {"mode": "separate", "shared_appointment_at": None},
@@ -2522,6 +2517,12 @@ class CustomerAppointmentGroupCancelView(APIView):
             )
 
         now = timezone.now()
+        from apps.payments.refunds import cancellation_review_matches
+        if any(b.scheduled_at <= now for b in bookings) or not cancellation_review_matches(
+            order, bookings, request.data.get("reviewed_refunds"), at=now,
+        ):
+            return Response({"detail": "Cancellation terms changed. Refresh and review the refund again."},
+                            status=status.HTTP_409_CONFLICT)
         for booking in bookings:
             old_status = booking.status
             assignment = getattr(booking, "assignment", None)
@@ -2615,7 +2616,7 @@ class CustomerOrderListView(APIView):
         from apps.payments.customer_money import order_money
 
         orders = Order.objects.filter(customer=request.user).prefetch_related(
-            "items__booking__service", "items__booking__variant", "items__booking__quotes",
+            "items__booking__service", "items__booking__variant", "items__booking__quotes", "items__booking__completion_otp",
             "items__booking__extra_work_requests", "appointment_groups",
             "payments__refunds", "payments__wallet_reservations",
             "campaign_redemptions__campaign",

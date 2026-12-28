@@ -710,6 +710,9 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
   Widget cartBody() {
     final subtotal = number(cart?['subtotal']);
     final preview = Map<String, dynamic>.from(cart?['campaign_preview'] as Map? ?? const {});
+    final terms = preview['cancellation_policy'];
+    final hours = terms is Map ? int.tryParse(terms['late_window_hours'].toString()) ?? 0 : 0;
+    final fee = terms is Map ? int.tryParse(terms['late_fee_percent'].toString()) ?? 0 : 0;
     final previewSubtotal = number(preview['subtotal']);
     final discount = number(preview['discount_amount']);
     final tax = number(preview['tax_amount']);
@@ -808,6 +811,17 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
                 ]),
                 const SizedBox(height: 6),
                 Text(airway_localization.AirwayText.tr('Offers are checked at checkout. Each appointment has its own balance.', 'चेकआउट पर ऑफ़र जाँचे जाएँगे। हर अपॉइंटमेंट की शेष राशि अलग है।'), style: const TextStyle(fontSize: 11, height: 1.4, color: sub)),
+                if (hours > 0 && fee > 0) ...[
+                  const SizedBox(height: 8),
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Icon(Icons.schedule_outlined, size: 16, color: sub),
+                    const SizedBox(width: 7),
+                    Expanded(child: Text(airway_localization.AirwayText.tr(
+                      'Cancel within $hours h of the start and $fee% of that service’s paid advance is kept.',
+                      'सेवा शुरू होने से पहले अंतिम $hours घंटे में रद्द करने पर उस सेवा के अग्रिम से $fee% कटेगा।',
+                    ), style: const TextStyle(fontSize: 12, height: 1.4, color: ink))),
+                  ]),
+                ],
               ]),
             ),
           ],

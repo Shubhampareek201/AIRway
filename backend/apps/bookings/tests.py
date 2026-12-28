@@ -788,6 +788,18 @@ class BookingCancelTest(BookingAPITestMixin, TestCase):
         self.address = self._create_address(self.user)
         self.future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
 
+    def test_booking_records_change_only_through_dedicated_actions(self):
+        booking = Booking.objects.create(
+            customer=self.user, address=self.address, service=self.service,
+            scheduled_at=self.future_time, status=Booking.Status.PENDING,
+        )
+        url = f"/api/v1/bookings/{booking.pk}/"
+        self.assertEqual(self.client.patch(url, {}, format="json").status_code, 405)
+        self.assertEqual(self.client.put(url, {}, format="json").status_code, 405)
+        self.assertEqual(self.client.delete(url).status_code, 405)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.Status.PENDING)
+
     def test_cancel_pending_booking(self):
         """Should cancel a pending booking."""
         create_resp = self.client.post("/api/v1/bookings/", {
@@ -4933,6 +4945,10 @@ class PartialCancellationBalanceSettlementTest(BookingAPITestMixin, TestCase):
             service=self.service,
             scheduled_at=timezone.now() + timedelta(days=1),
             status=Booking.Status.COMPLETED,
+        )
+        BookingCompletionOTP.objects.create(
+            booking=completed_booking, code_hash="unused", last_sent_at=timezone.now(),
+            expires_at=timezone.now() + timedelta(minutes=5), verified_at=timezone.now(),
         )
         cancelled_booking = Booking.objects.create(
             customer=self.customer,

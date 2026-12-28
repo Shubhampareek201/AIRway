@@ -38,6 +38,52 @@ class RefundRecord extends StatelessWidget {
   );
 }
 
+class CashReviewCard extends StatelessWidget {
+  final Map<String, dynamic> receipt;
+  final bool busy;
+  final ValueChanged<bool> onDecision;
+  const CashReviewCard({super.key, required this.receipt, required this.busy, required this.onDecision});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final amount = rupees(receipt['amount']);
+    final group = receipt['group_number'];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AirwayColors.cream, borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AirwayColors.borderStrong),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Icon(Icons.payments_outlined, color: _green, size: 20),
+          const SizedBox(width: 8),
+          Expanded(child: Text(t('Did you pay $amount in cash?', 'क्या आपने $amount नकद दिए?'),
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16))),
+        ]),
+        const SizedBox(height: 6),
+        Text([
+          if (group != null) t('Appointment $group', 'अपॉइंटमेंट $group'),
+          moneyDate(receipt['reported_at']),
+        ].join(' · '), style: _detail),
+        const SizedBox(height: 6),
+        Text(t('Your professional reported this amount. Confirm only if it matches what you handed over.',
+            'प्रोफ़ेशनल ने यह राशि दर्ज की है। आपने इतने ही नकद दिए हों तभी पुष्टि करें।'),
+            style: _detail.copyWith(color: AirwayColors.ink)),
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          FilledButton(onPressed: busy ? null : () => onDecision(true),
+              child: Text(t('Yes, I paid', 'हाँ, मैंने दिए'))),
+          OutlinedButton(onPressed: busy ? null : () => onDecision(false),
+              child: Text(t('No or incorrect', 'नहीं या राशि गलत है'))),
+        ]),
+      ]),
+    );
+  }
+}
+
 class OrderMoneyPanel extends StatelessWidget {
   final Map<String, dynamic> order;
   final VoidCallback onStatement;
@@ -65,7 +111,13 @@ class OrderMoneyPanel extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
       decoration: BoxDecoration(color: AirwayColors.primarySoft, borderRadius: BorderRadius.circular(18)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text(paymentSummary(order), style: const TextStyle(fontSize: 20, color: _green, fontWeight: FontWeight.w800)),
+        Row(children: [
+          Icon(cancelled ? Icons.event_busy_outlined : m['fully_paid'] == true
+              ? Icons.check_circle_outline : Icons.receipt_long_outlined, size: 21, color: _green),
+          const SizedBox(width: 8),
+          Expanded(child: Text(paymentSummary(order),
+              style: const TextStyle(fontSize: 17, color: _green, fontWeight: FontWeight.w800))),
+        ]),
         if (hint.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(hint, style: _detail)),
         const SizedBox(height: 8),
         if (m.isNotEmpty) ...[
@@ -73,6 +125,8 @@ class OrderMoneyPanel extends StatelessWidget {
           if (paise(m['wallet_amount']) > 0) _Line('From wallet', rupees(m['wallet_amount'])),
           if (paise(m['online_amount']) > 0) _Line('Paid online', rupees(m['online_amount'])),
           if (paise(m['cash_amount']) > 0) _Line('Cash', rupees(m['cash_amount'])),
+          if (paise(m['cash_pending']) > 0)
+            _Line(AirwayText.tr('Cash awaiting your review', 'नकद की पुष्टि बाकी है'), rupees(m['cash_pending'])),
           if (paise(m['wallet_held']) > 0) _Line('Wallet on hold', rupees(m['wallet_held'])),
           if (paise(m['due_later']) > 0 && due) _Line('Due later', rupees(m['due_later'])),
           if (paise(m['separate_extra_due']) > 0)

@@ -226,11 +226,11 @@ class WorkerApi {
     return Map<String, dynamic>.from(result as Map);
   }
 
-  static Future<Map<String, dynamic>> recordCashReceived(int assignmentId) async {
+  static Future<Map<String, dynamic>> recordCashReceived(int assignmentId, String amount) async {
     final result = await _request(
       '/api/v1/workers/jobs/$assignmentId/cash-received/',
       method: 'POST',
-      data: const {},
+      data: {'expected_amount': amount},
     );
     return Map<String, dynamic>.from(result as Map);
   }

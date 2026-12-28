@@ -114,12 +114,14 @@ class CustomerCartAdmin(ModelAdmin):
 class AppointmentGroupInline(TabularInline):
     model = AppointmentGroup
     extra = 0
+    can_delete = False
     readonly_fields = ("group_number", "scheduled_at", "customer_message", "created_at")
 
 
 class OrderItemInline(TabularInline):
     model = OrderItem
     extra = 0
+    can_delete = False
     readonly_fields = (
         "booking", "scheduled_service_time", "quantity", "service_snapshot", "pricing_snapshot",
         "line_subtotal", "tax_amount", "line_total", "created_at",
@@ -171,14 +173,36 @@ class CampaignRedemptionAdmin(ModelAdmin):
 
 @admin.register(Order)
 class OrderAdmin(ModelAdmin):
-    list_display = ("id", "customer", "status", "total_amount", "created_at")
+    list_display = ("id", "customer", "status", "total_amount", "cash_review", "created_at")
     list_filter = ("status", "created_at")
     search_fields = ("customer__phone", "customer__name", "id")
     readonly_fields = (
         "created_at", "updated_at", "subtotal", "tax_amount",
-        "discount_amount", "total_amount", "metadata",
+        "discount_amount", "total_amount", "status", "customer", "address", "currency", "cash_review", "metadata",
     )
     inlines = [AppointmentGroupInline, OrderItemInline]
+
+    @admin.display(description="Cash review")
+    def cash_review(self, obj):
+        reports = (obj.metadata or {}).get("cash_receipts_v1", []) if obj else []
+        if not reports:
+            return "—"
+        return " · ".join(
+            f"{r['status'].title()} ₹{r['amount']}" +
+            (f" (appointment {r['group_number']})" if r.get("group_number") else "")
+            for r in reversed(reports)
+        )
+
+    # Payment status, parties and allocations are controlled by checkout and settlement.
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
 
 
 @admin.action(description="Mark AIRway unable to fulfil and issue full service refund")
@@ -328,7 +352,8 @@ class BookingAdmin(ModelAdmin):
     search_fields = ("customer__phone", "customer__name", "service__title")
     readonly_fields = (
         "created_at", "updated_at", "status", "completed_at",
-        "pricing_snapshot", "actual_finance_details",
+        "pricing_snapshot", "worker_payout_snapshot", "actual_finance_details",
+        "cancelled_at", "cancelled_by", "cancellation_reason", "appointment_group",
         "customer_name_only", "customer_contact_access", "customer_address_access",
     )
     inlines = [BookingAddOnInline, BookingFormResponseInline, BookingAssignmentInline, BookingStatusHistoryInline, BookingVariableCostInline]

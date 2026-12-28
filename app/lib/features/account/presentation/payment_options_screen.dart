@@ -21,6 +21,14 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
   bool loading = true;
   bool failed = false;
   int filter = 0;
+  final search = TextEditingController();
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
 
   @override
   void initState() {
@@ -43,23 +51,49 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
     if (mounted) await refresh();
   }
 
-  bool matches(Map<String, dynamic> order) {
+  bool matches(Map<String, dynamic> order, int tab) {
     final m = moneySummary(order);
-    return switch (filter) {
+    return switch (tab) {
       1 => paise(m['due_now']) > 0,
       2 => hasRefund(m),
       3 => moneyRows(order['campaigns']).isNotEmpty,
+      4 => paise(m['cash_pending']) > 0,
       _ => true,
     };
   }
+
+  Widget total(String label, int amount, int tab) => Material(
+    color: Colors.transparent,
+    child: InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () {
+        FocusScope.of(context).unfocus();
+        setState(() { search.clear(); filter = tab; });
+      },
+      child: Padding(padding: const EdgeInsets.all(10), child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: detail.copyWith(color: AirwayColors.ink)),
+          const SizedBox(height: 4),
+          FittedBox(fit: BoxFit.scaleDown, child: Text('₹${decimalAmount(amount)}',
+            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: green))),
+        ],
+      )),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final labels = [
       AirwayText.tr('All', 'सभी'), AirwayText.tr('Due now', 'अभी देय'),
       AirwayText.tr('Refunds', 'रिफ़ंड'), AirwayText.tr('Offers', 'ऑफ़र'),
+      AirwayText.tr('Cash review', 'नकद पुष्टि'),
     ];
-    final shown = orders.where(matches).toList();
+    final query = search.text.trim().toLowerCase();
+    final found = orders.where((o) => matchesPaymentSearch(o, query)).toList();
+    final shown = found.where((o) => matches(o, filter)).toList();
+    final counts = List.generate(labels.length, (i) => found.where((o) => matches(o, i)).length);
+    final cashCount = orders.where((o) => matches(o, 4)).length;
     final due = orders.fold<int>(0, (n, order) => n + paise(moneySummary(order)['due_now']));
     final pending = orders.fold<int>(0, (n, order) {
       final m = moneySummary(order);
@@ -80,15 +114,23 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
         itemBuilder: (context, index) {
           if (index == 0) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (!loading && !failed && orders.isNotEmpty) Container(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(color: AirwayColors.primarySoft, borderRadius: BorderRadius.circular(16)),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(AirwayText.tr('Due now', 'अभी देय'), style: detail),
-                Text('₹${decimalAmount(due)}', style: const TextStyle(fontSize: 24, color: green, fontWeight: FontWeight.w800)),
-                if (pending > 0) Text('Refunds & reversals pending  ₹${decimalAmount(pending)}', style: detail),
-                if (review > 0) Text('Refund review needed on $review order(s)', style: detail),
-                const SizedBox(height: 6),
-                const Text('Open an order to pay, track a refund or share its statement.', style: detail),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: total(AirwayText.tr('Total due now', 'अभी कुल देय'), due, 1)),
+                  Container(width: 1, height: 38, color: AirwayColors.sage.withOpacity(.32)),
+                  Expanded(child: total(AirwayText.tr('Refunds pending', 'रिफ़ंड बाकी'), pending, 2)),
+                ]),
+                if (review > 0)
+                  Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 6), child: Text(
+                    AirwayText.tr('Refunds under review · $review orders', 'रिफ़ंड की जाँच · $review ऑर्डर'),
+                    style: detail.copyWith(color: AirwayColors.ink))),
+                if (cashCount > 0) TextButton.icon(
+                  icon: const Icon(Icons.payments_outlined, size: 17),
+                  onPressed: () => setState(() { search.clear(); filter = 4; }),
+                  label: Text(AirwayText.tr('Review cash payments ($cashCount)', 'नकद भुगतान जाँचें ($cashCount)')),
+                ),
               ]),
             ),
             ListTile(
@@ -99,12 +141,29 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => open(const WalletScreen()),
             ),
+            if (!failed && !loading && orders.isNotEmpty)
+              Padding(padding: const EdgeInsets.only(bottom: 8), child: TextField(
+                controller: search, onChanged: (_) => setState(() {}),
+                textInputAction: TextInputAction.search,
+                style: const TextStyle(fontSize: 14),
+                decoration: InputDecoration(
+                  isDense: true, filled: true, fillColor: AirwayColors.surfaceVariant,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 21),
+                  hintText: AirwayText.tr('Order number, service or offer', 'ऑर्डर नंबर, सेवा या ऑफ़र'),
+                  hintStyle: detail.copyWith(fontSize: 13),
+                  border: OutlineInputBorder(borderSide: BorderSide.none, borderRadius: BorderRadius.circular(14)),
+                  suffixIcon: search.text.isEmpty ? null : IconButton(
+                    tooltip: AirwayText.tr('Clear search', 'खोज हटाएँ'),
+                    onPressed: () => setState(() => search.clear()), icon: const Icon(Icons.close, size: 18)),
+                ),
+              )),
             if (!failed && !loading) SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(children: [
                 for (var i = 0; i < labels.length; i++) Padding(
                   padding: const EdgeInsets.only(right: 7, bottom: 6),
-                  child: ChoiceChip(label: Text(labels[i]), selected: filter == i, showCheckmark: false,
+                  child: ChoiceChip(label: Text('${labels[i]} · ${counts[i]}', style: const TextStyle(fontSize: 12)),
+                    selected: filter == i, showCheckmark: false,
                     selectedColor: AirwayColors.primarySoft, onSelected: (_) => setState(() => filter = i)),
                 ),
               ]),
@@ -113,7 +172,9 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
           if (loading) return const Center(child: CircularProgressIndicator());
           if (failed) return Center(child: TextButton(onPressed: refresh, child: const Text('Could not load payments. Retry')));
           if (shown.isEmpty) return Padding(padding: const EdgeInsets.symmetric(vertical: 24),
-            child: Text(['Your orders will appear here.', 'Nothing due now.', 'No refunds yet.', 'Orders with reserved or applied offers will appear here.'][filter],
+            child: Text(query.isNotEmpty
+                ? AirwayText.tr('No matching orders in this filter.', 'इस फ़िल्टर में कोई ऑर्डर नहीं मिला।')
+                : ['Your orders will appear here.', 'Nothing due now.', 'No refunds yet.', 'Offers will appear here.', 'No cash payments to review.'][filter],
                 textAlign: TextAlign.center, style: detail));
           return orderTile(shown[index - 1]);
         },
@@ -139,7 +200,17 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
           Text(services, maxLines: 2, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
-          Text(paymentSummary(order), style: const TextStyle(color: green, fontWeight: FontWeight.w700, fontSize: 14)),
+          Row(children: [
+            Icon(paise(m['cash_pending']) > 0 ? Icons.payments_outlined
+                : m['fully_paid'] == true ? Icons.check_circle_outline : Icons.receipt_long_outlined,
+                color: green, size: 17),
+            const SizedBox(width: 6),
+            Expanded(child: Text(paymentSummary(order),
+                style: const TextStyle(color: green, fontWeight: FontWeight.w700, fontSize: 14))),
+          ]),
+          if (paise(m['cash_pending']) > 0 && paise(m['due_now']) > 0)
+            Text(AirwayText.tr('Review cash · ${rupees(m['cash_pending'])}', 'नकद जाँचें · ${rupees(m['cash_pending'])}'),
+                style: detail.copyWith(color: green)),
           if (m.isNotEmpty) Text('Net paid ${rupees(m['net_paid'])} · Order total ${rupees(order['total_amount'])}', style: detail),
           if (hasRefund(m)) Text(refundSummary(m), style: detail),
           if (paise(m['wallet_held']) > 0) Text('Wallet on hold ${rupees(m['wallet_held'])}', style: detail),

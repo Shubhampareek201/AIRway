@@ -1020,13 +1020,15 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Future<void> _recordCashReceived(WorkerAssignmentDetail job) async {
+    final amount = job.cashCollection['amount']?.toString();
+    if (amount == null || job.cashCollection['status'] != 'available' || _isActionInProgress) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(AirwayText.tr('Confirm cash received', 'नकद भुगतान की पुष्टि करें')),
+        title: Text(AirwayText.tr('Report ₹$amount in cash?', '₹$amount नकद मिले?')),
         content: Text(AirwayText.tr(
-          'Confirm only if the customer has handed you the remaining balance in cash. The customer completion OTP has already been verified.',
-          'केवल तभी पुष्टि करें जब ग्राहक ने बाकी राशि नकद दे दी हो। ग्राहक का पूरा करने वाला OTP पहले ही वेरिफ़ाई हो चुका है।',
+          'Continue only if you received ₹$amount for this appointment. The customer must confirm the amount in their order before it counts as paid.',
+          'इस अपॉइंटमेंट के ₹$amount नकद मिल चुके हों तभी आगे बढ़ें। ग्राहक अपने ऑर्डर में राशि की पुष्टि करेगा, तभी भुगतान दर्ज होगा।',
         )),
         actions: [
           TextButton(
@@ -1035,7 +1037,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(AirwayText.tr('Cash received', 'नकद मिल गया')),
+            child: Text(AirwayText.tr('Ask customer to confirm', 'ग्राहक से पुष्टि माँगें')),
           ),
         ],
       ),
@@ -1044,12 +1046,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
     setState(() => _isActionInProgress = true);
     try {
-      final result = await WorkerApi.recordCashReceived(job.assignmentId);
+      final result = await WorkerApi.recordCashReceived(job.assignmentId, amount);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result['detail']?.toString() ??
-              AirwayText.tr('Cash balance recorded.', 'नकद बकाया दर्ज हो गया।')),
+          content: Text(result['payment_status'] == 'awaiting_customer'
+              ? AirwayText.tr('Waiting for customer confirmation.', 'ग्राहक की पुष्टि बाकी है।')
+              : AirwayText.tr('Refresh the job to check payment.', 'भुगतान देखने के लिए जॉब रीफ़्रेश करें।')),
         ),
       );
       await _loadAssignedJob();
@@ -1607,10 +1610,15 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   Widget _buildPaymentInfo(WorkerAssignmentDetail job) {
     final status = job.status;
     final isCompleted = status == BookingStatus.completed;
-    final paymentLabel = job.paymentLabel ??
-        (isCompleted ? 'Service completion verified.' : 'Payment status unavailable.');
-    final statusLabel = isCompleted ? AirwayText.tr('Completion verified', 'काम की पुष्टि हुई')
+    final cash = job.cashCollection;
+    final awaitingCash = cash['status'] == 'awaiting_customer';
+    final canReportCash = cash['status'] == 'available' && cash['amount'] != null;
+    final statusLabel = awaitingCash
+        ? AirwayText.tr('Customer confirmation pending', 'ग्राहक की पुष्टि बाकी है')
+        : isCompleted ? AirwayText.tr('Work completed', 'काम पूरा हुआ')
         : AirwayText.tr('Advance / payment', 'अग्रिम / भुगतान');
+    final paymentLabel = job.paymentLabel ??
+        (isCompleted ? 'Service completed.' : 'Payment status unavailable.');
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -1627,21 +1635,26 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 WorkerTag(statusLabel, color: isCompleted ? WorkerLook.green : WorkerLook.muted),
               ]),
             ),
-            if (isCompleted) ...[
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _isActionInProgress ? null : () => _recordCashReceived(job),
-                icon: const Icon(Icons.payments_outlined),
-                label: Text(AirwayText.tr('Cash received', 'नकद मिल गया')),
-              ),
-              Text(
-                AirwayText.tr(
-                  'Use only after receiving the balance in cash. Online-paid or multi-worker appointments cannot be settled here.',
-                  'केवल बाकी राशि नकद मिलने के बाद उपयोग करें। ऑनलाइन भुगतान या कई वर्कर वाले अपॉइंटमेंट यहाँ से सेटल नहीं होंगे।',
-                ),
-                style: const TextStyle(fontSize: 11, color: WorkerLook.muted),
-              ),
-            ],
+              if (isCompleted && (canReportCash || awaitingCash)) ...[
+                const Divider(height: 18),
+                Text(AirwayText.tr('Appointment balance · ₹${cash['amount']}', 'अपॉइंटमेंट की शेष राशि · ₹${cash['amount']}'),
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text(awaitingCash
+                    ? AirwayText.tr('Ask the customer to open the order. Do not collect again.',
+                        'ग्राहक से ऑर्डर खोलने को कहें। दोबारा भुगतान न लें।')
+                    : AirwayText.tr('Only report cash you have received. The customer confirms it in their app.',
+                        'नकद मिलने पर ही दर्ज करें। ग्राहक अपने ऐप में इसकी पुष्टि करेगा।'),
+                    style: const TextStyle(fontSize: 12, height: 1.4, color: WorkerLook.muted)),
+                if (canReportCash) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _isActionInProgress ? null : () => _recordCashReceived(job),
+                    icon: const Icon(Icons.payments_outlined),
+                    label: Text(AirwayText.tr('Report cash received', 'नकद मिला है')),
+                  ),
+                ],
+              ],
           ],
         ),
       ),

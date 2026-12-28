@@ -2,9 +2,11 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from apps.bookings.models import Booking, BookingExtraWork, BookingQuote, Order
+from apps.bookings.models import Booking, BookingExtraWork, Order
 from apps.wallet.models import WalletReservation
 
+from .cash_receipts import pending_receipt, public_receipt
+from .stage_rules import balance_eligible, checkout_window, completion_verified
 from .models import Payment, PaymentRefund
 
 ZERO = Decimal("0.00")
@@ -158,15 +160,6 @@ def _transactions(order):
     return payments, records, refunds, summary
 
 
-def _can_collect_balance(booking):
-    if booking.status == Booking.Status.COMPLETED:
-        return True
-    return (
-        booking.booking_mode == Booking.BookingMode.INSPECTION
-        and any(quote.status == BookingQuote.Status.ACCEPTED for quote in booking.quotes.all())
-    )
-
-
 def order_money(order, *, detail=False):
     """Use the same active lines and appointment boundaries on every customer screen."""
     allocation = (order.metadata or {}).get("payment_allocation_v1") or {}
@@ -192,6 +185,13 @@ def order_money(order, *, detail=False):
     advance_ready = staged and advance_due > ZERO and order.status in (
         Order.Status.AWAITING_ASSIGNMENT, Order.Status.AWAITING_PAYMENT, Order.Status.PARTIALLY_CANCELLED,
     )
+    window = {}
+    if advance_ready:
+        attempt = next((p for p in payments if p.stage == Payment.Stage.ADVANCE
+                        and p.appointment_group_id is None and p.status == Payment.Status.PENDING), None)
+        window = checkout_window(order, attempt)
+        if window.get("checkout_expired"):
+            advance_ready = False
     groups = {group.pk: [] for group in order.appointment_groups.all()}
     if not groups:
         groups[None] = []
@@ -213,16 +213,24 @@ def order_money(order, *, detail=False):
 
     balance_due = ready_balance = ZERO
     group_money = {}
+    cash_reviews = []
+    cash_pending = ZERO
     for group_id, members in groups.items():
         paid = order_balance_paid or (Payment.Stage.BALANCE, group_id) in settled
         due = ZERO
         if open_order and staged and members and not paid:
             due = sum((balance.get(item.pk, ZERO) for item in members), ZERO) + extras[group_id]
-        ready = advance_paid and due > ZERO and all(_can_collect_balance(i.booking) for i in members)
+        receipt = pending_receipt(order, group_id)
+        if receipt:
+            cash_reviews.append(public_receipt(receipt))
+            cash_pending += due
+        ready = (advance_paid and due > ZERO and not receipt
+                 and all(balance_eligible(i.booking) for i in members))
         balance_due += due
         if ready:
             ready_balance += due
         group_money[group_id] = {
+            "cash_review_pending": bool(receipt),
             "balance_due": money(due), "balance_paid": paid and bool(members), "ready_for_balance": ready,
         }
 
@@ -234,7 +242,9 @@ def order_money(order, *, detail=False):
     paid_in_full = open_order and not outstanding and (legacy_paid or (advance_paid and staged))
     summary.update({
         "due_now": money(due_now),
-        "due_later": money(outstanding - due_now),
+        "due_later": money(outstanding - due_now - cash_pending - (advance_due if window.get("checkout_expired") else ZERO)),
+        "cash_pending": money(cash_pending),
+        "checkout_expired": window.get("checkout_expired", False),
         "outstanding": money(outstanding),
         "separate_extra_due": money(separate),
         "approved_extra_total": money(extra_total),
@@ -243,6 +253,7 @@ def order_money(order, *, detail=False):
         "balance_payable_now": money(ready_balance),
     })
     result = {
+        **window,
         "money": summary,
         "is_staged_payment": staged,
         "advance_percentage": float(allocation.get("percentage", 30)),
@@ -260,10 +271,11 @@ def order_money(order, *, detail=False):
         "ready_for_legacy_payment": legacy_ready,
         "ready_for_payment": ready_balance > ZERO or legacy_ready or separate > ZERO,
         "all_services_verified": bool(active) and all(
-            item.booking.status == Booking.Status.COMPLETED for item in active
+            completion_verified(item.booking) for item in active
         ),
     }
     if detail:
+        result["cash_reviews"] = cash_reviews
         result["payments"] = records
         result["refunds"] = refunds
     return result, group_money

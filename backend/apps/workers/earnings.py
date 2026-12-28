@@ -623,6 +623,10 @@ def _get_paid_base_payment(booking):
         ).order_by("-paid_at", "-pk").first()
         if balance:
             return balance, order_item
+        from apps.payments.stage_rules import fully_covered_inspection
+        covered = fully_covered_inspection(order_item)
+        if covered:
+            return covered, order_item
         legacy = Payment.objects.filter(
             order=order_item.order,
             stage=Payment.Stage.LEGACY,
