@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
@@ -22,6 +23,9 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
       .whereType<int>()
       .toSet();
   final Map<int, Set<String>> _capabilities = {};
+  final Map<int, Set<String>> _saved = {};
+  bool get _dirty => !setEquals(_selected, _saved.keys.toSet()) ||
+      _selected.any((id) => !setEquals(_saved[id], _capabilities[id] ?? const <String>{}));
   bool _loading = true;
   bool _saving = false;
   String? _error;
@@ -34,6 +38,7 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
       if (id == null) continue;
       final tasks = row['capabilities'] as List? ?? const [];
       _capabilities[id] = tasks.map((value) => value.toString()).toSet();
+      _saved[id] = Set.of(_capabilities[id]!);
     }
     _load();
   }
@@ -51,35 +56,29 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
 
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || !_dirty) return;
+    FocusScope.of(context).unfocus();
     setState(() => _saving = true);
     try {
-      final current = widget.profile.serviceItems
-          .map((row) => int.tryParse(row['service']?.toString() ?? ''))
-          .whereType<int>().toSet();
-      final add = _selected.difference(current);
-      final remove = current.difference(_selected);
-      // Add/update first so a failed selection never removes existing work.
-      final existingRows = {
-        for (final row in widget.profile.serviceItems)
-          int.tryParse(row['service']?.toString() ?? ''): row,
-      };
+      // Keep confirmed changes if a later request fails. Retry only outstanding work.
+      final remove = _saved.keys.toSet().difference(_selected);
       for (final serviceId in _selected) {
         final matches = _catalogue.where((item) => item.id == serviceId).toList();
         final service = matches.isEmpty ? null : matches.first;
         if (service == null) continue;
         final tasks = (_capabilities[serviceId] ?? <String>{}).toList()..sort();
-        final previous = existingRows[serviceId];
-        final previousTasks = (previous?['capabilities'] as List? ?? const [])
-            .map((value) => value.toString()).toList()..sort();
-        if (add.contains(serviceId) || previousTasks.join('|') != tasks.join('|')) {
+        if (!setEquals(_saved[serviceId], tasks.toSet())) {
           await WorkerApi.addService(serviceId: serviceId, capabilities: tasks);
+          _saved[serviceId] = tasks.toSet();
         }
       }
-      for (final serviceId in remove) { await WorkerApi.removeService(serviceId); }
+      for (final serviceId in remove) {
+        await WorkerApi.removeService(serviceId);
+        _saved.remove(serviceId);
+      }
       if (!mounted) return;
-      Navigator.pop(context, true);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Your service list has been updated.', 'आपकी सेवा सूची अपडेट हो गई है।'))));
+      Navigator.pop(context, true);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Some service changes could not be saved: $e', 'कुछ सेवा बदलाव सेव नहीं हो सके: $e'))));
     } finally {
@@ -93,11 +92,11 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
       final id = int.tryParse(row['service']?.toString() ?? '');
       return id != null && _selected.contains(id) && !_catalogue.any((service) => service.id == id);
     }).toList();
-    return WorkerPage(
+    return WorkerEditGuard(dirty: _dirty, saving: _saving, child: WorkerPage(
       appBar: AppBar(title: Text(AirwayText.tr('My services', 'मेरी सेवाएँ'))),
       bottomNavigationBar: _loading || _error != null ? null : WorkerActionBar(
         child: FilledButton(
-          onPressed: _saving ? null : _save,
+          onPressed: _saving || !_dirty ? null : _save,
           child: Text(_saving ? AirwayText.tr('Saving…', 'सहेज रहे हैं…')
               : AirwayText.tr('Save service changes', 'सेवा बदलाव सहेजें')),
         ),
@@ -105,24 +104,17 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(_error!, textAlign: TextAlign.center),
-                    const SizedBox(height: 12),
-                    FilledButton(onPressed: _load, child: Text(AirwayText.tr('Try again', 'फिर कोशिश करें'))),
-                  ]),
-                ))
-        : AbsorbPointer(
-            absorbing: _saving,
-            child: ListView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-              children: [
-                WorkerIntro(Icons.home_repair_service_outlined,
-                  AirwayText.tr('Services selected · ${_selected.length}', 'चुनी गई सेवाएँ · ${_selected.length}'),
-                  AirwayText.tr('Choose your services and review the skills you can offer.',
-                    'सेवाएँ चुनें और अपने कौशल की समीक्षा करें।')),
+              ? WorkerRetry(title: _error!, onRetry: _load)
+              : AbsorbPointer(
+                  absorbing: _saving,
+                  child: ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                    children: [
+                      WorkerIntro(Icons.home_repair_service_outlined,
+                        AirwayText.tr('Services selected · ${_selected.length}', 'चुनी गई सेवाएँ · ${_selected.length}'),
+                        AirwayText.tr('Choose your services and review the skills you can offer.',
+                          'सेवाएँ चुनें और अपने कौशल की समीक्षा करें।')),
                       WorkerServicePicker(
                         services: _catalogue,
                         selectedIds: _selected,
@@ -147,7 +139,7 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
                         ...inactiveRows.map((row) {
                           final id = int.tryParse(row['service']?.toString() ?? '');
                           return Card(child: ListTile(
-                    leading: const Icon(Icons.info_outline, color: WorkerLook.amber),
+                            leading: const Icon(Icons.info_outline, color: WorkerLook.amber),
                             title: Text(row['service_title']?.toString() ?? 'Inactive service'),
                             subtitle: Text(AirwayText.tr('This service is no longer active. Remove it from your profile if you no longer provide it.', 'यह सेवा अब सक्रिय नहीं है। यदि आप इसे नहीं देते, तो अपनी प्रोफ़ाइल से हटाएँ।')),
                             trailing: IconButton(
@@ -159,8 +151,8 @@ class _WorkerServiceManagementScreenState extends State<WorkerServiceManagementS
                         }),
                       ],
                     ],
-            ),
-          ),
-    );
+                  ),
+                ),
+    ));
   }
 }

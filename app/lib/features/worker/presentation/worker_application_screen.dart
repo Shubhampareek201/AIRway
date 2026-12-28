@@ -126,7 +126,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         _landmarkController.text = workerProfile['landmark']?.toString() ?? '';
         _upiController.text = workerProfile['upi_id']?.toString() ?? '';
         _bioController.text = _existingBio ?? '';
-            final savedSchedule = workerProfile['schedule'];
+        final savedSchedule = workerProfile['schedule'];
         if (savedSchedule is Map) {
           for (final entry in savedSchedule.entries) {
             final day = int.tryParse(entry.key.toString());
@@ -504,7 +504,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(AirwayText.tr('Application submitted! Your profile is under review. Please allow 24-48 hours for admin verification.', 'आवेदन भेज दिया गया है! आपकी प्रोफ़ाइल समीक्षा में है। एडमिन वेरिफ़िकेशन के लिए 24-48 घंटे दें।')),
-          backgroundColor: Colors.green,
+          backgroundColor: WorkerLook.green,
         ),
       );
       Navigator.of(context).pop(true);
@@ -527,6 +527,8 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   }
 
   void _goBack() {
+    if (_loading) return;
+    FocusScope.of(context).unfocus();
     switch (_currentStep) {
       case WorkerApplicationStep.photo:
         Navigator.of(context).pop();
@@ -550,25 +552,26 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   }
 
   void _nextStep() {
+    FocusScope.of(context).unfocus();
     _fieldErrors.clear();
     switch (_currentStep) {
       case WorkerApplicationStep.photo:
         final errors = <String, String>{};
         if (_profilePhoto == null && !_hasExistingPhoto) {
-          errors['photo'] = 'Profile photo is required. Take a clear photo to continue.';
+          errors['photo'] = AirwayText.tr('Take a clear profile photo to continue.', 'आगे बढ़ने के लिए साफ़ प्रोफ़ाइल फ़ोटो लें।');
         }
         if (_nameController.text.trim().isEmpty) {
-          errors['name'] = 'Enter your full legal name.';
+          errors['name'] = AirwayText.tr('Enter your full legal name.', 'अपना पूरा नाम दर्ज करें।');
         }
         final email = _emailController.text.trim();
         if (email.isEmpty || !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
-          errors['email'] = 'Enter a valid email address.';
+          errors['email'] = AirwayText.tr('Enter a valid email address.', 'सही ईमेल पता दर्ज करें।');
         }
         if (_selectedGender == null) {
-          errors['gender'] = 'Select your gender.';
+          errors['gender'] = AirwayText.tr('Select your gender.', 'अपना लिंग चुनें।');
         }
         if (_addressController.text.trim().isEmpty) {
-          errors['address'] = 'Enter your residential address or use GPS.';
+          errors['address'] = AirwayText.tr('Enter your residential address or use GPS.', 'अपना पता दर्ज करें या GPS का उपयोग करें।');
         }
         if (errors.isNotEmpty) {
           _showStepErrors(errors);
@@ -578,14 +581,14 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         break;
       case WorkerApplicationStep.services:
         if (_selectedServiceIds.isEmpty) {
-          _showStepErrors({'services': 'Select at least one service you can provide.'});
+          _showStepErrors({'services': AirwayText.tr('Select at least one service you can provide.', 'कम से कम एक सेवा चुनें जो आप दे सकते हैं।')});
           return;
         }
         setState(() => _currentStep = WorkerApplicationStep.zones);
         break;
       case WorkerApplicationStep.zones:
         if (_selectedZoneIds.isEmpty) {
-          _showStepErrors({'zones': 'Select at least one area where you are willing to work.'});
+          _showStepErrors({'zones': AirwayText.tr('Select at least one area where you are willing to work.', 'कम से कम एक कार्य क्षेत्र चुनें।')});
           return;
         }
         setState(() => _currentStep = WorkerApplicationStep.schedule);
@@ -604,8 +607,8 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         if (_weeklySchedule.isEmpty || invalidDays) {
           _showStepErrors({
             'schedule': _weeklySchedule.isEmpty
-                ? 'Select at least one working day.'
-                : 'For every selected day, the end time must be later than the start time.',
+                ? AirwayText.tr('Select at least one working day.', 'काम के लिए कम से कम एक दिन चुनें।')
+                : AirwayText.tr('For every selected day, the end time must be later than the start time.', 'हर दिन समाप्ति का समय शुरू होने के बाद का होना चाहिए।'),
           });
           return;
         }
@@ -613,7 +616,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         break;
       case WorkerApplicationStep.idDocument:
         if (_idDocument == null && !_idDocumentUploaded) {
-          _showStepErrors({'id_document': 'Upload a clear government ID document to continue.'});
+          _showStepErrors({'id_document': AirwayText.tr('Upload a clear government ID document to continue.', 'आगे बढ़ने के लिए सरकारी पहचान पत्र की साफ़ फ़ोटो अपलोड करें।')});
           return;
         }
         setState(() => _currentStep = WorkerApplicationStep.review);
@@ -626,40 +629,33 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   @override
   Widget build(BuildContext context) {
     final failedToLoad = _error != null && _services.isEmpty && _zones.isEmpty;
-    return WorkerPage(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: AirwayText.tr('Go back', 'वापस जाएँ'),
-          icon: const Icon(Icons.arrow_back),
-          onPressed: _loading ? null : _goBack,
+    final first = _currentStep == WorkerApplicationStep.photo;
+    return PopScope(
+      canPop: !_loading && first,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && !_loading && !first) _goBack();
+      },
+      child: WorkerPage(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: AirwayText.tr('Go back', 'वापस जाएँ'),
+            icon: const Icon(Icons.arrow_back),
+            onPressed: _loading ? null : _goBack,
+          ),
+          title: Text(AirwayText.tr('Become a Worker', 'वर्कर बनें')),
         ),
-        title: Text(AirwayText.tr('Become a Worker', 'वर्कर बनें')),
+        bottomNavigationBar: _loading || failedToLoad
+            ? null : WorkerActionBar(child: _buildNavigationButtons()),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : failedToLoad
+                ? _buildErrorState()
+                : _buildStepContent(),
       ),
-      bottomNavigationBar: _loading || failedToLoad
-          ? null : WorkerActionBar(child: _buildNavigationButtons()),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : failedToLoad
-              ? _buildErrorState()
-              : _buildStepContent(),
     );
   }
 
-  Widget _buildErrorState() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline, size: 48, color: AirwayColors.error),
-              const SizedBox(height: 16),
-              Text(_error!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 14)),
-              const SizedBox(height: 16),
-              OutlinedButton(onPressed: _loadServicesAndZones, child: Text(AirwayText.tr('Retry loading services and areas', 'सेवाएँ और क्षेत्र फिर से लोड करें'))),
-            ],
-          ),
-        ),
-      );
+  Widget _buildErrorState() => WorkerRetry(title: _error!, onRetry: _loadServicesAndZones);
 
   Widget _buildStepContent() {
     return ListView(
@@ -698,13 +694,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
           WorkerTag(t('Step ${index + 1} of $count', 'चरण ${index + 1} / $count')),
         ]),
         const SizedBox(height: 10),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(5),
-          child: LinearProgressIndicator(
-            minHeight: 5, value: (index + 1) / count,
-            color: WorkerLook.green, backgroundColor: WorkerLook.line,
-          ),
-        ),
+        WorkerProgress((index + 1) / count, label: titles[index]),
       ]),
     );
   }
@@ -751,7 +741,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
               child: isTakingNewPhoto
                   ? ClipOval(child: Image.file(_profilePhoto!, width: 48, height: 48, fit: BoxFit.cover))
                   : hasExistingPhoto
-                      ? Icon(Icons.check_circle, size: 32, color: Colors.green[700])
+                      ? Icon(Icons.check_circle, size: 32, color: WorkerLook.green)
                       : const Icon(Icons.person, size: 32, color: AirwayColors.primary),
             ),
             title: Text(AirwayText.tr('Profile Photo *', 'प्रोफ़ाइल फ़ोटो *'), style: TextStyle(fontWeight: FontWeight.w700)),
@@ -836,7 +826,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
           label: Text(AirwayText.tr('Use my current location', 'मेरी वर्तमान लोकेशन इस्तेमाल करें')),
         )),
         if (_latitude != null && _longitude != null)
-          Padding(padding: const EdgeInsets.only(top: 4), child: Text(AirwayText.tr('GPS location attached. Service area selected automatically.', 'GPS लोकेशन जुड़ गई। सेवा क्षेत्र अपने आप चुना गया।'), style: TextStyle(color: Colors.green, fontSize: 12))),
+          Padding(padding: const EdgeInsets.only(top: 4), child: Text(AirwayText.tr('GPS location attached. Service area selected automatically.', 'GPS लोकेशन जुड़ गई। सेवा क्षेत्र अपने आप चुना गया।'), style: TextStyle(color: WorkerLook.green, fontSize: 12))),
         const SizedBox(height: 10),
         TextField(controller: _landmarkController, decoration: InputDecoration(labelText: AirwayText.tr('Nearby landmark', 'नज़दीकी लैंडमार्क'), border: OutlineInputBorder())),
         const SizedBox(height: 10),
@@ -1032,10 +1022,10 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
                 },
                 icon: const Icon(Icons.upload_file),
                 label: Text(isReplacingDoc
-                    ? 'Change Document'
+                    ? AirwayText.tr('Change document', 'दस्तावेज़ बदलें')
                     : hasExistingIdDoc
-                        ? 'View/ID Document Uploaded'
-                        : 'Upload ID Document'),
+                        ? AirwayText.tr('Review uploaded ID', 'अपलोड किया पहचान पत्र देखें')
+                        : AirwayText.tr('Upload ID document', 'पहचान पत्र अपलोड करें')),
               ),
             ),
           ],
@@ -1045,10 +1035,10 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
           Card(
               elevation: 0, color: WorkerLook.soft,
             child: ListTile(
-              leading: const Icon(Icons.check_circle, color: Colors.green),
-              title: Text(AirwayText.tr('Document Submitted', 'दस्तावेज़ जमा हो गया'), style: TextStyle(color: Colors.green)),
+              leading: const Icon(Icons.check_circle, color: WorkerLook.green),
+              title: Text(AirwayText.tr('Document Submitted', 'दस्तावेज़ जमा हो गया'), style: TextStyle(color: WorkerLook.green)),
               subtitle: Text(AirwayText.tr('Type: ${_selectedIdType.toUpperCase()}', 'प्रकार: ${_selectedIdType.toUpperCase()}')),
-              trailing: const Icon(Icons.pending_actions, color: Colors.orange),
+              trailing: const Icon(Icons.pending_actions, color: WorkerLook.amber),
             ),
           ),
         ],
@@ -1109,27 +1099,32 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Text(t('Tap a row to edit your details before submitting.',
+            'जमा करने से पहले जानकारी बदलने के लिए उस पर टैप करें।'), style: WorkerLook.small),
+        const SizedBox(height: 10),
         Card(child: Column(children: [
-          _buildReviewItem(t('Profile photo', 'प्रोफ़ाइल फ़ोटो'), hasPhoto, _nameController.text.trim()),
-          _buildReviewItem(t('Residential address', 'निवास का पता'),
+          _buildReviewItem(WorkerApplicationStep.photo, t('Profile photo', 'प्रोफ़ाइल फ़ोटो'), hasPhoto, _nameController.text.trim()),
+          _buildReviewItem(WorkerApplicationStep.photo, t('Email', 'ईमेल'),
+              _emailController.text.trim().isNotEmpty, _emailController.text.trim()),
+          _buildReviewItem(WorkerApplicationStep.photo, t('Residential address', 'निवास का पता'),
               _addressController.text.trim().isNotEmpty, _addressController.text.trim()),
-          _buildReviewItem(t('Services', 'सेवाएँ'), _selectedServiceIds.isNotEmpty,
+          _buildReviewItem(WorkerApplicationStep.services, t('Services', 'सेवाएँ'), _selectedServiceIds.isNotEmpty,
               _services.where((s) => _selectedServiceIds.contains(s.id)).map((s) => s.title).join(', ')),
-          _buildReviewItem(t('Service areas', 'सेवा क्षेत्र'), _selectedZoneIds.isNotEmpty,
+          _buildReviewItem(WorkerApplicationStep.zones, t('Service areas', 'सेवा क्षेत्र'), _selectedZoneIds.isNotEmpty,
               _zones.where((z) => _selectedZoneIds.contains(int.tryParse(z['id'].toString())))
                   .map((z) => z['name']).join(', ')),
-          _buildReviewItem(t('Weekly hours', 'साप्ताहिक समय'), _weeklySchedule.isNotEmpty,
+          _buildReviewItem(WorkerApplicationStep.schedule, t('Weekly hours', 'साप्ताहिक समय'), _weeklySchedule.isNotEmpty,
               (_weeklySchedule.keys.toList()..sort()).map((day) {
                 final slot = _weeklySchedule[day]!;
                 return '${WorkerWeek.weekday(day)} · ${_timeText(slot['start']!)} – ${_timeText(slot['end']!)}';
               }).join('\n')),
-          _buildReviewItem(t('ID document', 'पहचान पत्र'), hasIdDoc, hasIdDoc ? _selectedIdType.toUpperCase() : null),
+          _buildReviewItem(WorkerApplicationStep.idDocument, t('ID document', 'पहचान पत्र'), hasIdDoc, hasIdDoc ? _selectedIdType.toUpperCase() : null),
           for (final field in {
             t('Qualification', 'योग्यता'): _qualificationController,
             t('Equipment', 'उपकरण'): _equipmentController,
             t('About your work', 'आपका काम'): _bioController,
           }.entries)
-            _buildReviewItem(field.key, field.value.text.trim().isNotEmpty,
+            _buildReviewItem(WorkerApplicationStep.photo, field.key, field.value.text.trim().isNotEmpty,
                 field.value.text.trim().isEmpty ? t('Optional', 'वैकल्पिक') : field.value.text.trim()),
         ])),
         const SizedBox(height: 12),
@@ -1157,8 +1152,17 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     );
   }
 
-  Widget _buildReviewItem(String label, bool hasItem, [String? detail]) {
+  Widget _buildReviewItem(WorkerApplicationStep step, String label, bool hasItem, String? detail) {
     return ListTile(
+      onTap: _loading ? null : () {
+        FocusScope.of(context).unfocus();
+        setState(() {
+          _error = null;
+          _fieldErrors.clear();
+          _currentStep = step;
+        });
+      },
+      trailing: const Icon(Icons.edit_outlined, size: 18),
       leading: Icon(
         hasItem ? Icons.check_circle : Icons.radio_button_unchecked,
         color: hasItem ? WorkerLook.green : WorkerLook.muted,
@@ -1173,16 +1177,15 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     final isLastStep = _currentStep == WorkerApplicationStep.review;
 
     final t = AirwayText.tr;
-    return Row(children: [
-      if (!isFirstStep) ...[
-        OutlinedButton(onPressed: _goBack, child: Text(t('Back', 'वापस'))),
-        const SizedBox(width: 10),
-      ],
-      Expanded(child: FilledButton.icon(
-        onPressed: isLastStep ? _submitApplication : _nextStep,
+    return WorkerActions(
+      secondary: isFirstStep ? null : OutlinedButton(
+        onPressed: _loading ? null : _goBack, child: Text(t('Back', 'वापस')),
+      ),
+      primary: FilledButton.icon(
+        onPressed: _loading ? null : isLastStep ? _submitApplication : _nextStep,
         icon: Icon(isLastStep ? Icons.check_rounded : Icons.arrow_forward_rounded, size: 19),
         label: Text(isLastStep ? t('Submit application', 'आवेदन भेजें') : t('Next', 'आगे')),
-      )),
-    ]);
+      ),
+    );
   }
 }

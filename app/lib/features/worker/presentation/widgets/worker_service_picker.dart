@@ -23,6 +23,7 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
   int? _skillServiceId;
   String _audience = 'all';
   String _query = '';
+  bool _selectedOnly = false;
   final Set<String> _expanded = {};
 
   final _search = TextEditingController();
@@ -39,6 +40,7 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
       _root = root;
       _step = 1;
       _query = '';
+      _selectedOnly = false;
       _audience = 'all';
       _expanded.clear();
     });
@@ -52,6 +54,7 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
   List<Service> get _visible {
     final q = _query.trim().toLowerCase();
     return _rootServices.where((s) {
+      if (_selectedOnly && !widget.selectedIds.contains(s.id)) return false;
       final audienceOk = !_isBeauty || _audience == 'all' || s.audience.toLowerCase() == _audience;
       return audienceOk && (q.isEmpty || s.title.toLowerCase().contains(q) || s.categoryName.toLowerCase().contains(q));
     }).toList();
@@ -103,16 +106,16 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
         : selected.firstWhere((s) => s.id == _skillServiceId, orElse: () => selected.first);
     final titles = [t('Category', 'श्रेणी'), t('Services', 'सेवाएँ'), t('Skills', 'कौशल')];
     final groups = _groups;
-    final filtered = _query.trim().isNotEmpty || _audience != 'all';
+    final filtered = _selectedOnly || _query.trim().isNotEmpty || _audience != 'all';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Wrap(spacing: 6, children: [
-        for (var i = 0; i < titles.length; i++)
-          ChoiceChip(
-            label: Text(titles[i]), selected: _step == i, showCheckmark: false,
-            onSelected: (i == 1 && _root == null) || (i == 2 && current == null)
-                ? null : (_) => setState(() => _step = i),
-          ),
-      ]),
+      WorkerFilters(
+        labels: titles, selected: _step,
+        enabled: (i) => i == 0 || (i == 1 && _root != null) || (i == 2 && current != null),
+        onChange: (i) {
+          FocusScope.of(context).unfocus();
+          setState(() => _step = i);
+        },
+      ),
       const SizedBox(height: 10),
       if (widget.errorText != null)
         Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(widget.errorText!,
@@ -147,6 +150,12 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
             ),
           ),
         ),
+        const SizedBox(height: 6),
+        Align(alignment: Alignment.centerLeft, child: FilterChip(
+          selected: _selectedOnly,
+          label: Text(t('Selected only (${_count(_rootServices)})', 'केवल चुनी गई (${_count(_rootServices)})')),
+          onSelected: (value) => setState(() => _selectedOnly = value),
+        )),
         if (_isBeauty) ...[
           const SizedBox(height: 8),
           Wrap(spacing: 5, children: [
@@ -160,14 +169,18 @@ class _WorkerServicePickerState extends State<WorkerServicePicker> {
               ),
           ]),
         ],
-        if (groups.isEmpty)
-          Padding(padding: const EdgeInsets.symmetric(vertical: 18), child: WorkerIntro(
-            Icons.search_off_rounded, t('No matching services', 'कोई सेवा नहीं मिली'),
-            t('Try another name or filter.', 'दूसरा नाम या फ़िल्टर आज़माएँ।'),
-          ))
-        else ...[
-          _allTile(filtered ? t('Select all results', 'सभी नतीजे चुनें')
-              : t('Select this category', 'पूरी श्रेणी चुनें'), _visible),
+        if (groups.isEmpty) ...[
+          const SizedBox(height: 16),
+          WorkerIntro(Icons.search_off_rounded, t('No matching services', 'कोई सेवा नहीं मिली'),
+              t('Try another name or filter.', 'दूसरा नाम या फ़िल्टर आज़माएँ।')),
+          if (filtered) TextButton(
+            onPressed: () => _chooseCategory(_root!),
+            child: Text(t('Clear filters', 'फ़िल्टर हटाएँ')),
+          ),
+        ] else ...[
+          if (!_selectedOnly)
+            _allTile(filtered ? t('Select all results', 'सभी नतीजे चुनें')
+                : t('Select this category', 'पूरी श्रेणी चुनें'), _visible),
           for (final group in groups.entries) _group(group.key, group.value),
         ],
         const SizedBox(height: 8),

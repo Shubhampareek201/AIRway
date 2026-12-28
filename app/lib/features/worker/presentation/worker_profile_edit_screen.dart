@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:airway/core/network/auth_api.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
@@ -28,6 +29,10 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
   late final TextEditingController _upi;
   File? _photo;
   bool _saving = false;
+  late List<String> _initial;
+  List<String> get _values => [_name, _experience, _bio, _qualification, _equipment, _address, _landmark, _upi]
+      .map((field) => field.text.trim()).toList();
+  bool get _dirty => _photo != null || !listEquals(_values, _initial);
 
   @override
   void initState() {
@@ -41,6 +46,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
     _address = TextEditingController(text: p.residentialAddress ?? '');
     _landmark = TextEditingController(text: p.landmark ?? '');
     _upi = TextEditingController(text: p.upiId ?? '');
+    _initial = _values;
   }
 
   @override
@@ -52,38 +58,65 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
   }
 
   Future<void> _choosePhoto() async {
-    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1200);
-    if (picked != null && mounted) setState(() => _photo = File(picked.path));
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1200);
+      if (picked != null && mounted) setState(() => _photo = File(picked.path));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(AirwayText.tr('Could not open the gallery. Try again.', 'गैलरी नहीं खुली। फिर कोशिश करें।')),
+      ));
+    }
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate() || _saving) return;
+    if (_saving || !_dirty) return;
+    final errors = _formKey.currentState!.validateGranularly();
+    if (errors.isNotEmpty) {
+      final first = errors.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && first.mounted) {
+          Scrollable.ensureVisible(first.context, alignment: .2, duration: WorkerLook.motion(context));
+        }
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final t = AirwayText.tr;
+    var detailsSaved = false;
     setState(() => _saving = true);
     try {
-      await WorkerApi.updateMyProfile({
-        'name': _name.text.trim(),
-        'experience_years': int.parse(_experience.text.trim()),
-        'bio': _bio.text.trim(),
-        'qualification': _qualification.text.trim(),
-        'equipment_details': _equipment.text.trim(),
-        'residential_address': _address.text.trim(),
-        'landmark': _landmark.text.trim(),
-        'upi_id': _upi.text.trim(),
-      });
+      if (!listEquals(_initial, _values)) {
+        final submitted = _values;
+        await WorkerApi.updateMyProfile({
+          'name': _name.text.trim(),
+          'experience_years': int.parse(_experience.text.trim()),
+          'bio': _bio.text.trim(),
+          'qualification': _qualification.text.trim(),
+          'equipment_details': _equipment.text.trim(),
+          'residential_address': _address.text.trim(),
+          'landmark': _landmark.text.trim(),
+          'upi_id': _upi.text.trim(),
+        });
+        if (!mounted) return;
+        _initial = submitted;
+        detailsSaved = true;
+      }
       if (_photo != null) {
         await WorkerAppApi.uploadIdDocument(docType: 'photo', file: _photo!);
       }
       if (!mounted) return;
-      Navigator.pop(context, true);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(_photo == null
-            ? 'Profile updated successfully.'
-            : 'Profile updated. Your new photo is waiting for admin verification; the current approved photo remains active.'),
-        duration: const Duration(seconds: 5),
+            ? t('Profile updated.', 'प्रोफ़ाइल अपडेट हो गई।')
+            : t('Photo sent for review. Your approved photo stays visible until approval.',
+                'फ़ोटो जाँच के लिए भेजी गई। मंज़ूरी तक मौजूदा फ़ोटो दिखेगी।')),
       ));
+      Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Could not save profile: $e', 'प्रोफ़ाइल सेव नहीं हो सकी: $e'))));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(detailsSaved
+            ? t('Details saved. Retry the photo upload.', 'जानकारी सेव हुई। फ़ोटो दोबारा अपलोड करें।')
+            : t('Could not save profile: $e', 'प्रोफ़ाइल सेव नहीं हो सकी: $e'))));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -95,6 +128,10 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
       padding: const EdgeInsets.only(bottom: 14),
       child: TextFormField(
         controller: controller,
+        enabled: !_saving,
+        onChanged: (_) => setState(() {}),
+        textInputAction: lines > 1 ? TextInputAction.newline
+            : controller == _upi ? TextInputAction.done : TextInputAction.next,
         maxLines: lines,
         keyboardType: keyboardType,
         validator: validator,
@@ -110,19 +147,19 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
     final previous = widget.profile.photoUrl?.trim() ?? '';
     final ImageProvider? avatar = image != null ? FileImage(image)
         : previous.isEmpty ? null : NetworkImage(Uri.parse(AuthApi.baseUrl).resolve(previous).toString());
-    return WorkerPage(
+    return WorkerEditGuard(dirty: _dirty, saving: _saving, child: WorkerPage(
       appBar: AppBar(title: Text(t('Edit profile', 'प्रोफ़ाइल संपादित करें'))),
       bottomNavigationBar: WorkerActionBar(child: FilledButton.icon(
-        onPressed: _saving ? null : _save,
+        onPressed: _saving || !_dirty ? null : _save,
         icon: const Icon(Icons.check_rounded),
         label: Text(_saving ? t('Saving…', 'सहेज रहे हैं…') : t('Save changes', 'बदलाव सहेजें')),
       )),
       body: Form(
         key: _formKey,
-        child: ListView(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          children: [
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Card(child: ListTile(
               onTap: _saving ? null : _choosePhoto,
               contentPadding: const EdgeInsets.all(14),
@@ -136,6 +173,12 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
                   : t('Your new photo needs admin approval.', 'नई फ़ोटो को एडमिन की मंज़ूरी चाहिए।')),
               trailing: const Icon(Icons.photo_camera_outlined),
             )),
+            if (image != null)
+              Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                onPressed: _saving ? null : () => setState(() => _photo = null),
+                icon: const Icon(Icons.undo_rounded),
+                label: Text(t('Undo photo change', 'नई फ़ोटो हटाएँ')),
+              )),
             const SizedBox(height: 10),
             WorkerIntro(Icons.badge_outlined, t('Work profile', 'वर्क प्रोफ़ाइल'),
                 t('Your name, experience and equipment.', 'नाम, अनुभव और उपकरण।')),
@@ -157,9 +200,9 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
             WorkerIntro(Icons.account_balance_outlined, t('Payout account', 'भुगतान खाता'),
                 t('Check the UPI ID before saving.', 'सहेजने से पहले UPI ID जाँचें।')),
             _field(t('UPI ID for payout', 'भुगतान UPI ID'), _upi),
-          ],
+          ]),
         ),
       ),
-    );
+    ));
   }
 }

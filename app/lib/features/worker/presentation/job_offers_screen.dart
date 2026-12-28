@@ -1,9 +1,9 @@
 import 'dart:async';
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/worker/data/worker_models.dart';
 import 'package:airway/features/worker/data/worker_api.dart';
 import 'package:airway/core/localization/airway_text.dart';
@@ -25,6 +25,14 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   Timer? _countdownTimer;
   Future<Map<String, String>>? _photoHeaders;
   bool _fetching = false;
+  int _requestVersion = 0;
+
+  void _startResponse(int id) {
+    // A poll that started before the response cannot restore an old offer.
+    _requestVersion++;
+    _fetching = false;
+    setState(() => _actionInProgress = id);
+  }
   int _filter = 0;
   bool _focused = false;
 
@@ -34,13 +42,6 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     _focused = widget.focusOfferId != null;
     WidgetsBinding.instance.addObserver(this);
     _loadOffers();
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && (_focused || _filter == 0) &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
-          _offers.any((offer) => offer.status == WorkerOffer.pending)) {
-        setState(() {});
-      }
-    });
     // Keep this route current even when it was already open before a customer
     // completed checkout. The dashboard's polling does not refresh this page.
     _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
@@ -50,9 +51,25 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     });
   }
 
+  void _scheduleExpiry() {
+    _countdownTimer?.cancel();
+    final now = DateTime.now();
+    final deadlines = _offers.where((offer) => offer.status == WorkerOffer.pending)
+        .map((offer) => offer.expiresAt ?? offer.scheduledAt)
+        .whereType<DateTime>().where((date) => date.isAfter(now)).toList()..sort();
+    if (deadlines.isEmpty) return;
+    _countdownTimer = Timer(deadlines.first.difference(now), () {
+      if (!mounted) return;
+      setState(_scheduleExpiry);
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _loadOffers(showLoader: false);
+    if (state == AppLifecycleState.resumed && mounted) {
+      setState(_scheduleExpiry);
+      _loadOffers(showLoader: false);
+    }
   }
 
   @override
@@ -64,7 +81,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   }
 
   Future<void> _loadOffers({bool showLoader = true}) async {
-    if (_fetching) return;
+    if (_fetching || (!showLoader && _actionInProgress != -1)) return;
+    final version = ++_requestVersion;
     _fetching = true;
     if (mounted) {
       setState(() {
@@ -74,33 +92,37 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     }
     try {
       final offers = await WorkerApi.getJobOffers();
-      if (mounted && (_actionInProgress == -1 || showLoader)) {
+      if (mounted && version == _requestVersion) {
         setState(() {
           _offers = offers;
+          _scheduleExpiry();
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == _requestVersion) {
         setState(() {
           _error = '${AirwayText.tr('Could not load job offers.', 'जॉब ऑफ़र लोड नहीं हो सके।')}\n${e.toString().replaceFirst('Exception: ', '')}';
         });
       }
     } finally {
-      _fetching = false;
-      if (mounted && showLoader) setState(() { _loading = false; });
+      if (version == _requestVersion) {
+        _fetching = false;
+        if (mounted && showLoader) setState(() => _loading = false);
+      }
     }
   }
 
   Future<void> _refresh() async {
+    if (_actionInProgress != -1) return;
     _photoHeaders = null;
-    await _loadOffers();
+    await _loadOffers(showLoader: _offers.isEmpty);
   }
 
   Future<void> _acceptOffer(WorkerOffer offer) async {
     if (_actionInProgress != -1 || offer.currentStatus != WorkerOffer.pending ||
         !offer.canAccept || offer.workerPayout == null) return;
     final offerId = offer.id;
-    setState(() => _actionInProgress = offerId);
+    _startResponse(offerId);
     try {
       await WorkerApi.acceptOffer(offerId);
       if (mounted) {
@@ -128,7 +150,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     if (_actionInProgress != -1 || !offer.canDecline ||
         offer.currentStatus != WorkerOffer.pending) return;
     final offerId = offer.id;
-    setState(() => _actionInProgress = offerId);
+    _startResponse(offerId);
     try {
       await WorkerApi.declineOffer(offerId);
       if (mounted) {
@@ -156,7 +178,14 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   Widget build(BuildContext context) {
     return WorkerPage(
       appBar: AppBar(
-        title: Text(AirwayText.tr('Job Offers', 'जॉब ऑफ़र')),
+        title: Text(AirwayText.tr('Job offers', 'जॉब ऑफ़र')),
+        actions: [
+          IconButton(
+            onPressed: _loading || _actionInProgress != -1 ? null : _refresh,
+            tooltip: AirwayText.tr('Refresh offers', 'ऑफ़र रीफ़्रेश करें'),
+            icon: const Icon(Icons.refresh_rounded, size: 21),
+          ),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: _refresh,
@@ -168,20 +197,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   Widget _buildBody() {
     if (_loading) return const Center(child: CircularProgressIndicator());
 
-    if (_error != null) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(24),
-        children: [
-          const SizedBox(height: 70),
-          const Icon(Icons.cloud_off_rounded, size: 48, color: AirwayColors.error),
-          const SizedBox(height: 16),
-          Text(_error!, textAlign: TextAlign.center),
-          const SizedBox(height: 16),
-          Center(child: FilledButton.icon(onPressed: _refresh, icon: const Icon(Icons.refresh), label: Text(AirwayText.tr('Retry', 'फिर कोशिश करें')))),
-        ],
-      );
-    }
+    if (_error != null) return WorkerRetry(title: _error!, onRetry: _refresh);
 
     final t = AirwayText.tr;
     final groups = <List<WorkerOffer>>[[], [], []];
@@ -193,11 +209,15 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       };
       groups[group].add(offer);
     }
+    int deadline(WorkerOffer offer) =>
+        (offer.expiresAt ?? offer.scheduledAt)?.millisecondsSinceEpoch ?? 8640000000000000;
+    groups.first.sort((a, b) => deadline(a).compareTo(deadline(b)));
     final labels = [t('New', 'नई'), t('Accepted', 'स्वीकृत'), t('Past', 'पुरानी')];
     final visible = _focused
         ? _offers.where((o) => o.id == widget.focusOfferId).toList()
         : groups[_filter];
     return ListView.builder(
+      key: ValueKey('$_focused-$_filter'),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       itemCount: visible.isEmpty ? 2 : visible.length + 1,
@@ -211,14 +231,11 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                     icon: const Icon(Icons.list_alt_rounded),
                     label: Text(t('All requests', 'सभी अनुरोध')),
                   ))
-                : Wrap(spacing: 6, children: [
-                    for (var i = 0; i < labels.length; i++)
-                      ChoiceChip(
-                        label: Text('${labels[i]} (${groups[i].length})'),
-                        selected: _filter == i, showCheckmark: false,
-                        onSelected: (_) => setState(() => _filter = i),
-                      ),
-                  ]),
+                : WorkerFilters(
+                    selected: _filter,
+                    labels: [for (var i = 0; i < labels.length; i++) '${labels[i]}  ${groups[i].length}'],
+                    onChange: (i) => setState(() => _filter = i),
+                  ),
           );
         }
         if (visible.isEmpty) {
@@ -239,7 +256,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     final pending = offer.currentStatus == WorkerOffer.pending;
     final serviceName = offer.serviceTitle?.trim().isNotEmpty == true
         ? offer.serviceTitle!.trim()
-        : 'AIRway service';
+        : AirwayText.tr('AIRway service', 'AIRway सेवा');
     final address = offer.serviceAddress?.trim() ?? '';
     final statusLabel = switch (offer.currentStatus) {
       WorkerOffer.accepted => AirwayText.tr('Accepted', 'स्वीकृत'),
@@ -287,8 +304,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           _infoLine(Icons.calendar_month_outlined, offer.scheduledAt == null
               ? t('Schedule to be confirmed', 'समय की पुष्टि बाकी है')
               : _formatDateTime(offer.scheduledAt!)),
-          if (pending && deadline != null)
-            _infoLine(Icons.timer_outlined, '${t('Time left', 'बाकी समय')} · ${_offerExpiryLabel(deadline)}'),
+          if (pending && deadline != null) WorkerOfferClock(deadline: deadline),
           if (address.isNotEmpty) ...[
             const SizedBox(height: 8),
             WorkerInfo(Icons.location_on_outlined, address),
@@ -314,24 +330,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
             const SizedBox(height: 12),
             Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
             const SizedBox(height: 6),
-            FutureBuilder<Map<String, String>>(
-              future: _photoHeaders ??= WorkerApi.getAuthHeaders(),
-              builder: (context, snapshot) {
-                if (snapshot.hasError) return Text(t('Photo unavailable', 'फ़ोटो उपलब्ध नहीं है'));
-                if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-                return ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.network(
-                    offer.customerIssuePhotoUrl!,
-                    headers: snapshot.data,
-                    width: double.infinity,
-                    height: 180,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Text(AirwayText.tr('Photo could not be loaded.', 'फोटो लोड नहीं हो सकी।')),
-                  ),
-                );
-              },
-            ),
+            WorkerPhoto(offer.customerIssuePhotoUrl!, height: 180,
+                headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
           ],
           const Divider(height: 24),
           _infoLine(Icons.timer_outlined, t('${offer.expectedDurationMinutes} min estimated', 'लगभग ${offer.expectedDurationMinutes} मिनट')),
@@ -390,18 +390,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                   if (answer['photo_url']?.toString().isNotEmpty == true)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: FutureBuilder<Map<String, String>>(
-                        future: _photoHeaders ??= WorkerApi.getAuthHeaders(),
-                        builder: (context, snapshot) {
-                          if (snapshot.hasError) return Text(t('Photo unavailable', 'फ़ोटो उपलब्ध नहीं है'));
-                          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-                          return ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: Image.network(answer['photo_url'].toString(), headers: snapshot.data, height: 150, width: double.infinity, fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Text(AirwayText.tr('Attached photo could not be loaded.', 'संलग्न फोटो लोड नहीं हो सकी।'))),
-                          );
-                        },
-                      ),
+                      child: WorkerPhoto(answer['photo_url'].toString(),
+                          headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
                     ),
                 ],
                 if (offer.addons.isNotEmpty)
@@ -420,25 +410,18 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
             if (inProgress)
               const Center(child: CircularProgressIndicator())
             else
-              Row(
-                children: [
-                  if (offer.canDecline)
-                    Expanded(child: OutlinedButton(
+              WorkerActions(
+                secondary: offer.canDecline ? OutlinedButton(
                   onPressed: _actionInProgress == -1 ? () => _declineOffer(offer) : null,
-                      style: OutlinedButton.styleFrom(foregroundColor: AirwayColors.error, side: const BorderSide(color: AirwayColors.error), minimumSize: const Size.fromHeight(48)),
-                      child: Text(AirwayText.tr('Decline', 'मना करें')),
-                    )),
-                if (offer.canDecline) const SizedBox(width: 10),
-                  Expanded(flex: 2, child: FilledButton.icon(
+                  child: Text(t('Decline', 'मना करें')),
+                ) : null,
+                primary: FilledButton(
                   onPressed: _actionInProgress == -1 && offer.canAccept && offer.workerPayout != null
                       ? () => _acceptOffer(offer) : null,
-                    icon: const Icon(Icons.check_circle_outline_rounded),
-                    label: Text(offer.workerPayout == null
-                        ? AirwayText.tr('Payout not set', 'कमाई तय नहीं')
-                        : AirwayText.tr('Accept request', 'रिक्वेस्ट स्वीकार करें')),
-                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                  )),
-                ],
+                  child: Text(offer.workerPayout == null
+                      ? t('Payout not set', 'कमाई तय नहीं')
+                      : t('Accept request', 'रिक्वेस्ट स्वीकार करें'), textAlign: TextAlign.center),
+                ),
               ),
           ],
         ],
@@ -465,22 +448,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   Widget _infoLine(IconData icon, String value, {int? maxLines}) =>
       WorkerInfo(icon, value, lines: maxLines);
 
-  String _offerExpiryLabel(DateTime expiresAt) {
-    final remaining = expiresAt.toLocal().difference(DateTime.now());
-    if (remaining.inSeconds <= 0) return 'Service time reached';
-    final days = remaining.inDays;
-    final hours = remaining.inHours.remainder(24).toString().padLeft(2, '0');
-    final minutes = remaining.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final seconds = remaining.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return days > 0 ? '${days}d ${hours}h ${minutes}m' : '${hours}:${minutes}:${seconds}';
-  }
-
   String _formatDateTime(DateTime time) {
-    final dt = time.toLocal();
-    final h = dt.hour.toString().padLeft(2, '0');
-    final m = dt.minute.toString().padLeft(2, '0');
-    final d = dt.day.toString();
-    final mo = dt.month.toString().padLeft(2, '0');
-    return '$d/$mo/${dt.year} $h:$m';
+    final local = time.toLocal();
+    return '${DateFormat('EEE, d MMM y').format(local)} · ${TimeOfDay.fromDateTime(local).format(context)}';
   }
 }

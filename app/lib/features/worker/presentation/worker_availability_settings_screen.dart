@@ -17,6 +17,31 @@ class _WorkerAvailabilitySettingsScreenState
   bool _loading = true;
   bool _saving = false;
   String? _error;
+  String _initial = '';
+  String get _snapshot => (_hours.keys.toList()..sort())
+      .map((d) => "$d-${_hours[d]!['start']}-${_hours[d]!['end']}").join('|');
+  bool get _dirty => _initial != _snapshot;
+
+  Future<void> _copyHours(int day) async {
+    final t = AirwayText.tr;
+    final slot = _hours[day]!;
+    final hours = "${_displayTime(slot['start']!)} – ${_displayTime(slot['end']!)}";
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(t('Copy working hours?', 'कार्य समय कॉपी करें?')),
+        content: Text(t('Use $hours on all ${_hours.length} selected days? Your days off will stay the same.',
+            'सभी ${_hours.length} चुने हुए दिनों में $hours रखें? छुट्टी के दिन नहीं बदलेंगे।')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: Text(t('Cancel', 'रद्द करें'))),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(t('Apply', 'लागू करें'))),
+        ],
+      ),
+    );
+    if (mounted && confirm == true) setState(() => _hours.updateAll((_, _) => Map.of(slot)));
+  }
+
 
   @override
   void initState() {
@@ -39,6 +64,7 @@ class _WorkerAvailabilitySettingsScreenState
             'end': (row['end_time']?.toString() ?? '18:00').substring(0, 5),
           };
         }
+        _initial = _snapshot;
         _loading = false;
         _error = null;
       });
@@ -72,6 +98,7 @@ class _WorkerAvailabilitySettingsScreenState
   }
 
   Future<void> _save() async {
+    if (_saving || !_dirty) return;
     if (_hours.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AirwayText.tr('Select at least one working day.', 'कम से कम एक दिन चुनें।'))),
@@ -106,6 +133,7 @@ class _WorkerAvailabilitySettingsScreenState
             'end': row['end_time'].toString().substring(0, 5),
           };
         }
+        _initial = _snapshot;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AirwayText.tr('Working hours updated.', 'कार्य समय अपडेट हो गया।'))),
@@ -126,28 +154,22 @@ class _WorkerAvailabilitySettingsScreenState
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
-    return WorkerPage(
+    final first = (_hours.keys.toList()..sort()).firstOrNull;
+    return WorkerEditGuard(dirty: _dirty, saving: _saving, child: WorkerPage(
       appBar: AppBar(title: Text(t('Working hours', 'कार्य समय'))),
       bottomNavigationBar: _loading || _error != null ? null : WorkerActionBar(
         child: FilledButton(
-          onPressed: _saving ? null : _save,
+          onPressed: _saving || !_dirty || _hours.isEmpty ? null : _save,
           child: Text(_saving ? t('Saving…', 'सहेज रहे हैं…') : t('Save working hours', 'कार्य समय सहेजें')),
         ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(_error!, textAlign: TextAlign.center),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(onPressed: () {
-                      setState(() { _loading = true; _error = null; });
-                      _load();
-                    }, icon: const Icon(Icons.refresh), label: Text(t('Try again', 'फिर कोशिश करें'))),
-                  ]),
-                ))
+              ? WorkerRetry(title: _error!, onRetry: () {
+                  setState(() { _loading = true; _error = null; });
+                  _load();
+                })
               : ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
@@ -155,6 +177,18 @@ class _WorkerAvailabilitySettingsScreenState
                       t('Working days · ${_hours.length} of 7', 'काम के दिन · 7 में से ${_hours.length}'),
                       t('Go online during your approved hours to receive new requests. Accepted jobs stay on your schedule.',
                           'नई रिक्वेस्ट के लिए तय समय में ऑनलाइन रहें। स्वीकार किए गए काम आपके शेड्यूल में रहेंगे।')),
+                    WorkerProgress(_hours.length / 7, label: t('Working days', 'काम के दिन')),
+                    const SizedBox(height: 8),
+                    if (first == null)
+                      WorkerInfo(Icons.info_outline, t('Select at least one working day.', 'कम से कम एक दिन चुनें।'))
+                    else if (_hours.length > 1 && _hours[first]!['start']!.compareTo(_hours[first]!['end']!) < 0)
+                      Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                        icon: const Icon(Icons.copy_all_rounded),
+                        label: Text(t('Copy ${WorkerWeek.weekday(first)} hours to selected days',
+                            'चुने हुए दिनों पर ${WorkerWeek.weekday(first)} का समय लगाएँ')),
+                        onPressed: _saving ? null : () => _copyHours(first),
+                      )),
+                    const SizedBox(height: 8),
                     WorkerWeek(
                       hours: _hours, format: _displayTime, onTime: _pickTime, saving: _saving,
                       onToggle: (day, selected) => setState(() {
@@ -167,6 +201,6 @@ class _WorkerAvailabilitySettingsScreenState
                     ),
                   ],
                 ),
-    );
+    ));
   }
 }

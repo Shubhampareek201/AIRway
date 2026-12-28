@@ -88,7 +88,37 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   StreamSubscription<RemoteMessage>? _pushOpenSubscription;
   StreamSubscription<RemoteMessage>? _pushForegroundSubscription;
 
-  bool _showHistory = false;
+  final _jobSearch = TextEditingController();
+  final _earningSearch = TextEditingController();
+  int _jobFilter = 0;
+  int _earningTab = 0;
+  int _dashboardVersion = 0;
+  int _offerVersion = 0;
+
+  void _changeTab(int index) {
+    FocusScope.of(context).unfocus();
+    setState(() => _selectedTab = index);
+  }
+
+  void _showPayouts() {
+    _earningTab = 0;
+    _changeTab(2);
+  }
+
+  Widget _searchField(TextEditingController controller, String hint) => TextField(
+    controller: controller, textInputAction: TextInputAction.search,
+    style: WorkerLook.title, onChanged: (_) => setState(() {}),
+    decoration: InputDecoration(
+      prefixIcon: const Icon(Icons.search_rounded, size: 21),
+      hintText: hint, hintStyle: WorkerLook.small,
+      suffixIcon: controller.text.isEmpty ? null : IconButton(
+        tooltip: AirwayText.tr('Clear search', 'खोज हटाएँ'),
+        icon: const Icon(Icons.close_rounded, size: 18),
+        onPressed: () => setState(controller.clear),
+      ),
+    ),
+  );
+
   List<String> get _tabTitles => [
     AirwayText.tr('Home', 'होम'), AirwayText.tr('Jobs', 'काम'),
     AirwayText.tr('Earnings', 'कमाई'), AirwayText.tr('Profile', 'प्रोफ़ाइल'),
@@ -122,6 +152,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   @override
   void dispose() {
+    _jobSearch.dispose();
+    _earningSearch.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _offerPollTimer?.cancel();
     _expiryTimer?.cancel();
@@ -138,10 +170,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   Future<void> _handlePushOpen(RemoteMessage message) async {
     if (message.data['notification_kind'] != 'worker_offer' || !mounted) return;
     final offerId = int.tryParse(message.data['offer_id']?.toString() ?? '');
+    final version = ++_offerVersion;
     try {
       final latest = await WorkerApi.getJobOffers();
-      if (!mounted) return;
-      setState(() => _replaceOffers(latest));
+      if (!mounted || version != _offerVersion) return;
+      setState(() {
+        _offersError = null;
+        _replaceOffers(latest);
+      });
       final matching = latest.where((item) =>
           item.id == offerId && item.currentStatus == WorkerOffer.pending).toList();
       if (matching.isNotEmpty) {
@@ -163,10 +199,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Future<void> _pollNewOffers() async {
-    if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    if (!mounted || _loading || _offerActionsInProgress.isNotEmpty ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final version = ++_offerVersion;
     try {
       final latest = await WorkerApi.getJobOffers();
-      if (!mounted) return;
+      if (!mounted || version != _offerVersion) return;
       final incoming = latest.where((offer) =>
           offer.currentStatus == WorkerOffer.pending && !_knownOfferIds.contains(offer.id)).toList();
       _knownOfferIds.addAll(
@@ -401,7 +439,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 actions: [
                   TextButton(
                     onPressed: responding || expired || !offer.canDecline ? null : () => respond(false),
-                    child: Text(AirwayText.tr('Reject', 'अस्वीकार करें')),
+                    child: Text(t('Decline', 'मना करें')),
                   ),
                   FilledButton(
                     onPressed: responding || expired || !offer.canAccept || offer.workerPayout == null
@@ -438,9 +476,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Future<void> _loadDashboard({bool showLoader = true}) async {
-    if (mounted) {
+    final version = ++_dashboardVersion;
+    final offerVersion = ++_offerVersion;
+    if (mounted && (showLoader || _error != null)) {
       setState(() {
-        if (showLoader) _loading = true;
+        _loading = true;
         _error = null;
         _offersError = null;
         _jobsError = null;
@@ -491,11 +531,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         earningsFuture,
         missionWalletFuture,
       ]);
-      if (!mounted) return;
+      if (!mounted || version != _dashboardVersion) return;
 
       setState(() {
         _profile = profile;
-        if (results[0] != null) _replaceOffers(results[0] as List<WorkerOffer>);
+        if (offerVersion == _offerVersion) {
+          _offersError = offersError;
+          if (results[0] != null) _replaceOffers(results[0] as List<WorkerOffer>);
+        }
         if (results[1] != null) {
           _assignedJobs = results[1] as List<Map<String, dynamic>>;
         }
@@ -518,19 +561,18 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         if (results[3] != null) {
           _missionWallet = results[3] as Map<String, dynamic>;
         }
-        _offersError = offersError;
         _jobsError = jobsError;
         _earningsError = earningsError;
         _missionWalletError = missionWalletError;
       });
     } catch (error) {
-      if (mounted) {
+      if (mounted && version == _dashboardVersion) {
         setState(() {
           _error = error.toString().replaceFirst('Exception: ', '');
         });
       }
     } finally {
-      if (mounted && showLoader) setState(() => _loading = false);
+      if (mounted && version == _dashboardVersion && _loading) setState(() => _loading = false);
     }
   }
 
@@ -582,10 +624,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Future<void> _editProfile() async {
-    final changed = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => WorkerProfileEditScreen(profile: _profile!)),
     );
-    if (changed == true) await _refresh();
+    // Profile fields, photos and individual services are saved independently.
+    if (mounted) await _refresh();
   }
 
   Future<void> _editAccountProfile() async {
@@ -602,10 +645,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Future<void> _manageServices() async {
-    final changed = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => WorkerServiceManagementScreen(profile: _profile!)),
     );
-    if (changed == true) await _refresh();
+    // Profile fields, photos and individual services are saved independently.
+    if (mounted) await _refresh();
   }
 
   String? _photoUrl(WorkerProfile profile) {
@@ -618,6 +662,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
         title: Text(AirwayText.tr('Switch to Customer?', 'कस्टमर मोड पर जाएँ?')),
         content: Text(AirwayText.tr('You will return to Customer Home using this same account. Your worker profile and job history will remain saved.', 'आप इसी खाते से कस्टमर होम पर लौटेंगे। आपकी वर्कर प्रोफ़ाइल और जॉब हिस्ट्री सुरक्षित रहेगी।')),
         actions: [
@@ -641,6 +686,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
         title: Text(switchAccount ? 'Switch account?' : 'Log out?'),
         content: Text(switchAccount ? 'You will be signed out so another AIRway account can sign in on this device.' : 'You will be securely signed out of AIRway.'),
         actions: [
@@ -684,10 +730,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     _showJobs();
   }
 
-  void _showJobs() => setState(() {
-    _selectedTab = 1;
-    _showHistory = false;
-  });
+  void _showJobs({bool today = false}) {
+    if (!mounted) return;
+    _jobSearch.clear();
+    _jobFilter = today ? 1 : 0;
+    _changeTab(1);
+  }
 
   void _openAssignedJobs({required int assignmentId}) {
     Navigator.of(context).push(
@@ -708,25 +756,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (_error != null) {
       return WorkerPage(
         appBar: AppBar(title: Text(AirwayText.tr('Worker Dashboard', 'वर्कर डैशबोर्ड'))),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.cloud_off_rounded, size: 48, color: AirwayColors.error),
-                const SizedBox(height: 14),
-                Text(_error!, textAlign: TextAlign.center),
-                const SizedBox(height: 18),
-                FilledButton.icon(
-                  onPressed: () => _loadDashboard(),
-                  icon: const Icon(Icons.refresh),
-                  label: Text(AirwayText.tr('Try again', 'फिर कोशिश करें')),
-                ),
-              ],
-            ),
-          ),
-        ),
+        body: WorkerRetry(title: _error!, onRetry: _loadDashboard),
       );
     }
 
@@ -736,11 +766,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final tabs = _tabTitles;
     return WorkerPage(
       appBar: AppBar(
+        toolbarHeight: MediaQuery.textScalerOf(context).scale(14) > 18 ? 74 : 58,
         title: _selectedTab == 0
             ? Row(children: [
                 InkWell(
                   borderRadius: BorderRadius.circular(22),
-                  onTap: () => setState(() => _selectedTab = 3),
+                  onTap: () => _changeTab(3),
                   child: Semantics(
                     label: tabs[3], button: true,
                     child: CircleAvatar(
@@ -777,10 +808,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedTab,
-        onDestinationSelected: (index) => setState(() => _selectedTab = index),
+        labelBehavior: WorkerLook.narrow(context, MediaQuery.sizeOf(context).width)
+            ? NavigationDestinationLabelBehavior.onlyShowSelected
+            : NavigationDestinationLabelBehavior.alwaysShow,
+        onDestinationSelected: _changeTab,
         destinations: [
           NavigationDestination(icon: const Icon(Icons.home_outlined), selectedIcon: const Icon(Icons.home_rounded), label: tabs[0]),
-          NavigationDestination(icon: const Icon(Icons.work_outline_rounded), selectedIcon: const Icon(Icons.work_rounded), label: tabs[1]),
+          NavigationDestination(
+            icon: Badge(isLabelVisible: _waiting.isNotEmpty && _offersError == null,
+                backgroundColor: WorkerLook.green, child: const Icon(Icons.work_outline_rounded)),
+            selectedIcon: const Icon(Icons.work_rounded), label: tabs[1],
+          ),
           NavigationDestination(icon: const Icon(Icons.account_balance_wallet_outlined), selectedIcon: const Icon(Icons.account_balance_wallet_rounded), label: tabs[2]),
           NavigationDestination(icon: const Icon(Icons.person_outline_rounded), selectedIcon: const Icon(Icons.person_rounded), label: tabs[3]),
         ],
@@ -798,7 +836,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Widget _page(List<Widget> children) => ListView(
-    key: PageStorageKey<String>('worker-$_selectedTab-${_selectedTab == 1 && _showHistory}'),
+        key: PageStorageKey<String>('worker-$_selectedTab-${_selectedTab == 2 ? _earningTab : 0}'),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: children,
@@ -822,7 +861,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   List<Map<String, dynamic>> get _activeWork {
     final jobs = _assignedJobs.where((j) => !_isClosed(j)).toList();
     int time(Map<String, dynamic> j) => _scheduled(j)?.millisecondsSinceEpoch ?? 8640000000000000;
-    return jobs..sort((a, b) => time(a).compareTo(time(b)));
+    int rank(Map<String, dynamic> job) => job['status'] == 'in_progress' || _needsStart(job) ? 0
+        : (_scheduled(job)?.isBefore(DateUtils.dateOnly(DateTime.now())) ?? false) ? 2 : 1;
+    return jobs..sort((a, b) {
+      final group = rank(a).compareTo(rank(b));
+      return group == 0 ? time(a).compareTo(time(b)) : group;
+    });
   }
 
   Widget _buildHomeTab(WorkerProfile profile) {
@@ -889,51 +933,68 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   Widget _buildJobsTab() {
     final t = AirwayText.tr;
-    final active = _activeWork;
-    final history = _assignedJobs.where(_isClosed).toList();
-    final jobs = _showHistory ? history : active;
+    final now = DateTime.now();
+    final query = _jobSearch.text.trim().toLowerCase();
     final pending = _waiting;
+    final active = _activeWork;
+    final history = _assignedJobs.where(_isClosed).toList()
+      ..sort((a, b) => (_scheduled(b)?.millisecondsSinceEpoch ?? 0)
+          .compareTo(_scheduled(a)?.millisecondsSinceEpoch ?? 0));
+    bool matches(Map<String, dynamic> job) => query.isEmpty ||
+        [job['service_title'], '#${job['booking_id'] ?? job['id']}']
+            .join(' ').toLowerCase().contains(query);
+    final groups = [
+      active.where(matches).toList(),
+      active.where((job) => DateUtils.isSameDay(_scheduled(job), now) && matches(job)).toList(),
+      history.where(matches).toList(),
+    ];
+    final results = groups[_jobFilter];
+    final labels = [t('Active', 'चालू'), t('Today', 'आज'), t('History', 'इतिहास')];
     return _page([
       Card(child: ListTile(
         leading: const WorkerIcon(Icons.inbox_outlined),
         title: Text(t('Service requests', 'सर्विस रिक्वेस्ट')),
-        subtitle: Text(_offersError != null ? t('Tap to refresh', 'अपडेट करने के लिए टैप करें')
-            : t('${pending.length} waiting for you', '${pending.length} आपके जवाब का इंतज़ार कर रही हैं')),
+        subtitle: Text(_offersError != null ? t('Open to refresh', 'अपडेट के लिए खोलें')
+            : pending.isEmpty ? t('No pending requests', 'कोई नई रिक्वेस्ट नहीं')
+            : t('${pending.length} awaiting a reply', '${pending.length} जवाब बाकी हैं')),
         trailing: const Icon(Icons.chevron_right_rounded), onTap: _openOffers,
       )),
-      Wrap(spacing: 8, children: [
-        ChoiceChip(
-          label: Text('${t('Active', 'चालू')} (${active.length})'),
-          selected: !_showHistory, showCheckmark: false, onSelected: (_) => _showJobs(),
-        ),
-        ChoiceChip(
-          label: Text('${t('History', 'इतिहास')} (${history.length})'),
-          selected: _showHistory, showCheckmark: false,
-          onSelected: (_) => setState(() => _showHistory = true),
-        ),
-      ]),
-      const SizedBox(height: 8),
       if (_jobsError != null)
         _SectionErrorCard(message: _jobsError!, onRetry: _refresh)
-      else if (jobs.isEmpty)
-        _EmptyCard(
-          icon: Icons.work_outline_rounded,
-          title: _showHistory ? t('No past jobs', 'कोई पुराना काम नहीं') : t('No active jobs', 'कोई चालू काम नहीं'),
-          subtitle: _showHistory
-              ? t('Closed jobs will appear here.', 'बंद काम यहाँ दिखेंगे।')
-              : t('Accepted jobs will appear here.', 'स्वीकार किए गए काम यहाँ दिखेंगे।'),
-        )
-      else
-        ...jobs.map(_buildJobPreview),
+      else ...[
+        const SizedBox(height: 4),
+        _searchField(_jobSearch, t('Search service or booking ID', 'सेवा या बुकिंग आईडी खोजें')),
+        const SizedBox(height: 8),
+        WorkerFilters(
+          selected: _jobFilter, onChange: (index) => setState(() => _jobFilter = index),
+          labels: [for (var i = 0; i < labels.length; i++) '${labels[i]}  ${groups[i].length}'],
+        ),
+        const SizedBox(height: 10),
+        if (results.isEmpty) ...[
+          _EmptyCard(
+            icon: query.isEmpty ? Icons.work_outline_rounded : Icons.search_off_rounded,
+            title: query.isNotEmpty ? t('No matching jobs', 'ऐसा कोई काम नहीं मिला')
+                : _jobFilter == 2 ? t('No past jobs', 'कोई पुराना काम नहीं')
+                : _jobFilter == 1 ? t('No open jobs today', 'आज कोई खुला काम नहीं')
+                : t('No active jobs', 'कोई चालू काम नहीं'),
+            subtitle: query.isNotEmpty ? t('Try another name or ID.', 'दूसरा नाम या आईडी आज़माएँ।')
+                : _jobFilter == 2 ? t('Closed jobs will appear here.', 'बंद काम यहाँ दिखेंगे।')
+                : t('Accepted jobs will appear here.', 'स्वीकार किए गए काम यहाँ दिखेंगे।'),
+          ),
+          if (query.isNotEmpty || _jobFilter != 0)
+            TextButton(onPressed: _showJobs, child: Text(t('Show active jobs', 'चालू काम देखें'))),
+        ] else ...results.map(_buildJobPreview),
+      ],
     ]);
   }
 
   Future<void> _loadMoreEarnings() async {
     if (_earningsHistoryLoadingMore || _earningsNextOffset == null) return;
+    final current = _earnings;
     setState(() => _earningsHistoryLoadingMore = true);
     try {
       final page = await WorkerApi.getEarnings(offset: _earningsNextOffset!);
-      if (!mounted) return;
+      if (!mounted || !identical(current, _earnings)) return;
       final nextRows = (page['results'] as List? ?? const [])
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
@@ -945,7 +1006,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not load older earning history: $error')),
+          SnackBar(content: Text(AirwayText.tr('Could not load older earnings: $error', 'पुरानी कमाई लोड नहीं हुई: $error'))),
         );
       }
     } finally {
@@ -958,7 +1019,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Request earnings withdrawal?'),
+        scrollable: true,
+        title: Text(AirwayText.tr('Request earnings withdrawal?', 'कमाई निकालने का अनुरोध करें?')),
         content: Text(
           'AIRway will reserve your full available job-earnings balance of ₹${available.toStringAsFixed(2)} immediately. You will not be able to submit another request until Admin pays and manually unlocks your account.',
         ),
@@ -1016,7 +1078,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         withdrawalOffset: withdrawalOffset ??
             (current['withdrawals'] as List? ?? const []).length,
       );
-      if (!mounted) return;
+      if (!mounted || !identical(current, _missionWallet)) return;
       final oldTransactions = (current['transactions'] as List? ?? const [])
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
@@ -1094,7 +1156,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
     final data = _missionWallet;
     if (data == null) {
-      return const _EmptyCard(icon: Icons.emoji_events_outlined, title: 'Mission rewards are loading', subtitle: 'Refresh to see your reward progress.');
+      return _EmptyCard(icon: Icons.emoji_events_outlined,
+          title: AirwayText.tr('Loading rewards', 'रिवॉर्ड लोड हो रहे हैं'),
+          subtitle: AirwayText.tr('Refresh to see your progress.', 'प्रगति देखने के लिए रीफ़्रेश करें।'));
     }
     final jobs = int.tryParse('${data['monthly_eligible_jobs_count'] ?? 0}') ?? 0;
     final balance = double.tryParse('${data['balance'] ?? 0}') ?? 0;
@@ -1144,7 +1208,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                   style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
               const SizedBox(height: 3),
               Text('₹${balance.toStringAsFixed(2)}',
-                  style: const TextStyle(fontSize: 27, fontWeight: FontWeight.w700, color: Color(0xFF315C46))),
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: Color(0xFF315C46))),
               Text(AirwayText.tr('Total rewards earned: ₹${totalEarned.toStringAsFixed(2)}', 'कुल रिवॉर्ड कमाई: ₹${totalEarned.toStringAsFixed(2)}'),
                   style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
               Text(AirwayText.tr('Total withdrawn: ₹${totalWithdrawn.toStringAsFixed(2)}', 'कुल निकासी: ₹${totalWithdrawn.toStringAsFixed(2)}'),
@@ -1155,6 +1219,16 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           Text(AirwayText.tr('${data['mission_month'] ?? ''} · ${jobs} eligible services completed', '${data['mission_month'] ?? ''} · ${jobs} योग्य सेवाएँ पूरी कीं'),
               style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 5),
+              if (milestones.isNotEmpty) Builder(builder: (context) {
+                final targets = milestones.map((row) => int.tryParse('${row['jobs']}') ?? 0)
+                    .where((threshold) => threshold > 0).toList()..sort();
+                if (targets.isEmpty) return const SizedBox.shrink();
+                final next = targets.firstWhere((n) => n > jobs, orElse: () => targets.last);
+                return Padding(padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: WorkerProgress(jobs / next, label: AirwayText.tr(
+                    '$jobs of $next eligible jobs', '$next में से $jobs योग्य काम')),
+                );
+              }),
           for (final milestone in milestones)
             Builder(builder: (_) {
               final threshold = int.tryParse('${milestone['jobs']}') ?? 0;
@@ -1331,19 +1405,72 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     ).format(value);
 
     final t = AirwayText.tr;
-    final rewards = Card(child: ExpansionTile(
-      key: const PageStorageKey('worker-missions'),
-      leading: const WorkerIcon(Icons.emoji_events_outlined),
-      title: Text(t('Rewards & missions', 'रिवॉर्ड और मिशन')),
-      subtitle: Text(t('View your separate rewards wallet', 'अपना अलग रिवॉर्ड वॉलेट देखें')),
-      children: [_buildMissionRewardsCard()],
-    ));
+    final navigation = WorkerFilters(
+      labels: [t('Overview', 'सारांश'), t('History', 'इतिहास'), t('Rewards', 'रिवॉर्ड')],
+      selected: _earningTab,
+      onChange: (index) {
+        FocusScope.of(context).unfocus();
+        setState(() => _earningTab = index);
+      },
+    );
+    if (_earningTab == 2) {
+      return _page([navigation, const SizedBox(height: 12), _buildMissionRewardsCard()]);
+    }
     if (_earningsError != null) {
-      return _page([_SectionErrorCard(message: _earningsError!, onRetry: _refresh), rewards]);
+      return _page([navigation, _SectionErrorCard(message: _earningsError!, onRetry: _refresh)]);
+    }
+    if (_earningTab == 1) {
+      final query = _earningSearch.text.trim().toLowerCase();
+      final filtered = _earnings.where((row) => query.isEmpty ||
+          ['service_title', 'booking_id', 'earning_reference', 'payment_reference', 'payout_reference']
+              .any((key) => (row[key]?.toString() ?? '').toLowerCase()
+                  .contains(query.replaceFirst(RegExp(r'^#(?=\d)'), '')))).toList();
+      return _page([
+        navigation,
+        const SizedBox(height: 10),
+        _searchField(_earningSearch, t('Service, booking ID or reference', 'सेवा, बुकिंग आईडी या रेफ़रेंस')),
+        const SizedBox(height: 12),
+        if (_earningsNextOffset != null)
+          Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(
+            t('Searching loaded earnings. Load older records below to include them.',
+              'खोज लोड की गई कमाई में है। पुराने रिकॉर्ड नीचे से लोड करें।'),
+            style: WorkerLook.small,
+          )),
+        if (filtered.isEmpty && query.isNotEmpty)
+          _EmptyCard(icon: Icons.search_off_rounded, title: t('No matching earnings', 'कमाई नहीं मिली'),
+              subtitle: t('Try another reference or service.', 'दूसरा रेफ़रेंस या सेवा खोजें।'))
+        else if (_earnings.isEmpty)
+          _EmptyCard(
+            icon: Icons.account_balance_wallet_outlined,
+            title: t('No settled earnings yet', 'अभी कोई सेटलमेंट नहीं हुआ'),
+            subtitle: t('Verified earnings appear after payment settles.', 'भुगतान पूरा होने के बाद कमाई यहाँ दिखेगी।'),
+          )
+        else
+          ...filtered.map(_buildEarningRow),
+        if (_earningsNextOffset != null) ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: _earningsHistoryLoadingMore ? null : _loadMoreEarnings,
+              child: _earningsHistoryLoadingMore
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(AirwayText.tr('Load older earnings', 'पुरानी कमाई देखें')),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+      ]);
     }
     return _page([
+      navigation,
+      const SizedBox(height: 10),
       Container(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(17),
         decoration: BoxDecoration(
           gradient: const LinearGradient(
             colors: [Color(0xFF315C46), Color(0xFF214735)],
@@ -1362,7 +1489,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             const SizedBox(height: 7),
             Text(
               money(available),
-              style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700),
+              style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 5),
             Text(
@@ -1373,7 +1500,22 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         ),
       ),
       const SizedBox(height: 10),
-      _earningSummaryCard(t('Total earned', 'कुल कमाई'), earned, Icons.trending_up_rounded, WorkerLook.green),
+      Card(child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(children: [
+          WorkerAmounts(t('Total earned', 'कुल कमाई'), money(earned)),
+          const Divider(height: 18),
+          WorkerAmounts(t('Already received', 'मिल चुकी राशि'), money(paid)),
+          const SizedBox(height: 9),
+          WorkerAmounts(t('Pending settlement', 'सेटलमेंट बाकी'), money(pending)),
+          const SizedBox(height: 9),
+          WorkerAmounts(t('Gross on hold', 'रोकी गई कुल राशि'), money(onHold)),
+          if (reserved > 0) ...[
+            const SizedBox(height: 9),
+            WorkerAmounts(t('Pending withdrawal', 'निकासी बाकी'), money(reserved)),
+          ],
+        ]),
+      )),
       if (codDue > 0 || codAdjusted > 0 || codRemitted > 0) ...[
         const SizedBox(height: 10),
         Container(
@@ -1411,10 +1553,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ),
         ),
       ],
-      if (reserved > 0) ...[
-        const SizedBox(height: 10),
-        _earningSummaryCard(t('Pending withdrawal', 'निकासी बाकी'), reserved, Icons.lock_clock_outlined, WorkerLook.amber),
-      ],
       const SizedBox(height: 10),
       if (canRequestWithdrawal)
         SizedBox(
@@ -1436,7 +1574,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           decoration: BoxDecoration(
             color: withdrawalLocked ? const Color(0xFFFFF7ED) : const Color(0xFFF3F7F3),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: withdrawalLocked ? const Color(0xFFF4D3AE) : const Color(0xFFEAE6DE)),
+            border: Border.all(color: withdrawalLocked ? const Color(0xFFF4D3AE) : const Color(0xFFE3E9E5)),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1449,8 +1587,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                   withdrawalLocked
                       ? (codDue > 0
                           ? AirwayText.tr(
-                              '₹${money(codDue)} COD cash is due to AIRway. It will be adjusted from future eligible earnings before withdrawal unlocks.',
-                              '₹${money(codDue)} COD नकद AIRway को देना बाकी है। निकासी खुलने से पहले यह आने वाली योग्य कमाई से एडजस्ट होगा।',
+                              '${money(codDue)} COD cash is due to AIRway. It will be adjusted from future eligible earnings before withdrawal unlocks.',
+                              '${money(codDue)} COD नकद AIRway को देना बाकी है। निकासी खुलने से पहले यह आने वाली योग्य कमाई से एडजस्ट होगा।',
                             )
                           : 'Withdrawal is locked. AIRway Admin will update your request after manual payment and unlock your account when ready.')
                       : 'Withdrawal unlocks when your available job earnings reach ₹500. You can then request the full available balance.',
@@ -1468,12 +1606,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           decoration: BoxDecoration(
             color: const Color(0xFFF3F7F3),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFEAE6DE)),
+            border: Border.all(color: const Color(0xFFE3E9E5)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Latest withdrawal #${latestWithdrawal['id']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text(t('Latest withdrawal #${latestWithdrawal['id']}', 'आख़िरी निकासी #${latestWithdrawal['id']}'), style: WorkerLook.title),
               const SizedBox(height: 4),
               Text('₹${latestWithdrawal['amount'] ?? '0.00'} • ${(latestWithdrawal['status'] ?? 'pending').toString().toUpperCase()}',
                   style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
@@ -1485,19 +1623,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ),
         ),
       ],
-      const SizedBox(height: 12),
-      _earningSummaryCard(t('Pending', 'लंबित'), pending, Icons.hourglass_top_rounded, WorkerLook.amber),
-      const SizedBox(height: 8),
-      _earningSummaryCard(t('Gross on hold', 'रोकी गई कुल राशि'), onHold, Icons.pause_circle_outline_rounded, WorkerLook.amber),
-      const SizedBox(height: 10),
-      _earningSummaryCard(AirwayText.tr('Already received', 'पहले से प्राप्त'), paid, Icons.check_circle_outline_rounded, AirwayColors.success),
       const SizedBox(height: 10),
       Container(
         padding: const EdgeInsets.all(13),
         decoration: BoxDecoration(
           color: const Color(0xFFF3F7F3),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFEAE6DE)),
+          border: Border.all(color: const Color(0xFFE3E9E5)),
         ),
         child: Row(children: [
           const Icon(Icons.account_balance_outlined, color: Color(0xFF315C46)),
@@ -1515,38 +1647,22 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         ]),
       ),
       const SizedBox(height: 10),
-      rewards,
-      const SizedBox(height: 12),
-      Text(
-        AirwayText.tr('Earning history', 'कमाई का इतिहास'),
-        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-      ),
-      const SizedBox(height: 8),
-      if (_earnings.isEmpty)
-        _EmptyCard(
-          icon: Icons.account_balance_wallet_outlined,
-          title: t('No settled earnings yet', 'अभी कोई सेटलमेंट नहीं हुआ'),
-          subtitle: t('Verified earnings appear after payment settles.', 'भुगतान पूरा होने के बाद कमाई यहाँ दिखेगी।'),
-        )
-      else
-        ..._earnings.map(_buildEarningRow),
-      if (_earningsNextOffset != null) ...[
-        const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton(
-            onPressed: _earningsHistoryLoadingMore ? null : _loadMoreEarnings,
-            child: _earningsHistoryLoadingMore
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Text(AirwayText.tr('Load older earnings', 'पुरानी कमाई देखें')),
-          ),
+      Card(child: Column(children: [
+        ListTile(
+          leading: const WorkerIcon(Icons.receipt_long_outlined),
+          title: Text(t('Earning history', 'कमाई का इतिहास')),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => setState(() => _earningTab = 1),
         ),
-      ],
-      const SizedBox(height: 8),
+        const Divider(height: 1, indent: 60),
+        ListTile(
+          leading: const WorkerIcon(Icons.emoji_events_outlined),
+          title: Text(t('Rewards & missions', 'रिवॉर्ड और मिशन')),
+          subtitle: Text(t('Separate rewards wallet', 'अलग रिवॉर्ड वॉलेट')),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => setState(() => _earningTab = 2),
+        ),
+      ])),
       Text(
         'Commission and payout status are controlled by AIRway finance. Amounts on hold are not available for withdrawal.',
         style: TextStyle(color: WorkerLook.muted, fontSize: 12),
@@ -1554,47 +1670,72 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     ]);
   }
 
-  Widget _earningSummaryCard(String title, double amount, IconData icon, Color accent) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
-      decoration: const ShapeDecoration(color: Colors.white, shape: WorkerLook.outline),
-      child: Row(children: [
-        Icon(icon, color: accent, size: 20),
-        const SizedBox(width: 10),
-        Expanded(child: WorkerAmounts(title,
-          NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2).format(amount))),
-      ]),
-    );
-  }
-
   Widget _buildProfileTab(WorkerProfile profile) {
     final hi = AirwayLocale.current.languageCode == 'hi';
     final t = AirwayText.tr;
     final photo = _photoUrl(profile);
     final services = profile.serviceItems;
-    return _page([
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(children: [
-            CircleAvatar(
-              radius: 27, backgroundColor: WorkerLook.soft,
-              foregroundImage: photo == null ? null : NetworkImage(photo),
-              onForegroundImageError: photo == null ? null : (_, __) {},
-              child: const Icon(Icons.person_rounded, size: 28, color: WorkerLook.green),
-            ),
-            const SizedBox(width: 14),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(profile.name?.trim().isNotEmpty == true ? profile.name! : t('AIRway Worker', 'AIRway वर्कर'),
-                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-              Text(profile.phone ?? t('Phone not available', 'फ़ोन उपलब्ध नहीं'), style: TextStyle(color: WorkerLook.muted)),
-              const SizedBox(height: 5),
-              WorkerTag(t('Verified worker', 'सत्यापित वर्कर'), icon: Icons.verified_rounded),
-            ])),
-            IconButton(tooltip: t('Edit profile', 'प्रोफ़ाइल संपादित करें'), onPressed: _editProfile, icon: const Icon(Icons.edit_outlined)),
-          ]),
-        ),
+    Future<void> settings(Widget page) async {
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+      if (mounted) await _refresh();
+    }
+
+    Widget shortcut(IconData icon, String label, VoidCallback action) => InkWell(
+      onTap: action, borderRadius: BorderRadius.circular(12),
+      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 12),
+        child: Column(children: [
+          Icon(icon, color: WorkerLook.green, size: 21),
+          const SizedBox(height: 6),
+          Text(label, textAlign: TextAlign.center,
+              style: WorkerLook.small.copyWith(fontWeight: FontWeight.w700, color: WorkerLook.green)),
+        ]),
       ),
+    );
+    return _page([
+      Card(clipBehavior: Clip.antiAlias, child: Column(children: [
+        Ink(
+          decoration: const BoxDecoration(gradient: AirwayColors.heroGradient),
+          child: InkWell(onTap: _editProfile, child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(children: [
+              CircleAvatar(
+                radius: 28, backgroundColor: Colors.white,
+                foregroundImage: photo == null ? null : NetworkImage(photo),
+                onForegroundImageError: photo == null ? null : (_, __) {},
+                child: const Icon(Icons.person_rounded, size: 28, color: WorkerLook.green),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(profile.name?.trim().isNotEmpty == true ? profile.name! : t('AIRway Worker', 'AIRway वर्कर'),
+                    style: WorkerLook.heading),
+                Text(profile.phone ?? t('Phone not available', 'फ़ोन उपलब्ध नहीं'), style: WorkerLook.small),
+                const SizedBox(height: 5),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  WorkerTag(t('Verified worker', 'सत्यापित वर्कर'), icon: Icons.verified_rounded),
+                  if (profile.ratingAvg != null)
+                    WorkerTag(profile.ratingAvg!.toStringAsFixed(1), icon: Icons.star_rounded),
+                ]),
+              ])),
+              Tooltip(message: t('Edit work profile', 'वर्क प्रोफ़ाइल बदलें'),
+                  child: const Icon(Icons.edit_outlined, size: 18, color: WorkerLook.green)),
+            ]),
+          )),
+        ),
+        const Divider(height: 1),
+        LayoutBuilder(builder: (context, bounds) {
+          final cols = bounds.maxWidth < 346 || WorkerLook.narrow(context, bounds.maxWidth) ? 2 : 4;
+          return Wrap(children: [
+            for (final tile in [
+              shortcut(Icons.schedule_outlined, t('Hours', 'कार्य समय'),
+                  () => settings(const WorkerAvailabilitySettingsScreen())),
+              shortcut(Icons.event_busy_outlined, t('Leave', 'छुट्टी'),
+                  () => settings(const WorkerLeaveScreen())),
+              shortcut(Icons.inbox_outlined, t('Requests', 'रिक्वेस्ट'), _openOffers),
+              shortcut(Icons.account_balance_wallet_outlined, t('Payouts', 'भुगतान'), _showPayouts),
+            ]) SizedBox(width: bounds.maxWidth / cols, child: tile),
+          ]);
+        }),
+      ])),
       _sectionHeading(t('Work settings', 'काम की सेटिंग')),
       Card(
         child: Column(children: [
@@ -1621,37 +1762,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               )).toList(),
             ),
         ]),
-      ),
-      Card(
-        child: Column(children: [
-          ListTile(
-            leading: const Icon(Icons.schedule_outlined),
-            title: Text(hi ? 'कार्य समय' : 'Working hours'),
-            subtitle: Text(hi ? 'साप्ताहिक उपलब्धता अपडेट करें' : 'Update your weekly availability'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () async {
-              await Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const WorkerAvailabilitySettingsScreen()),
-              );
-              if (mounted) await _refresh();
-            },
-          ),
-          const Divider(height: 1),
-          ListTile(leading: const Icon(Icons.account_balance_wallet_outlined), title: Text(hi ? 'कमाई और भुगतान' : 'Earnings & payouts'), subtitle: Text(hi ? 'कमाई टैब में दर्ज कमाई देखें' : 'View credited job earnings in the Earnings tab'), trailing: const Icon(Icons.chevron_right_rounded), onTap: () => setState(() => _selectedTab = 2)),
-          const Divider(height: 1),
-          ListTile(leading: const Icon(Icons.notifications_active_outlined), title: Text(hi ? 'जॉब अलर्ट' : 'Job alerts'), subtitle: Text(hi ? 'नई सर्विस ऑफ़र जॉब्स टैब में दिखेंगे' : 'New service offers appear in the Jobs tab'), trailing: const Icon(Icons.chevron_right_rounded), onTap: _openOffers),
-        ]),
-      ),
-      Card(
-        child: ListTile(
-          leading: const Icon(Icons.event_busy_outlined, color: AirwayColors.primary),
-          title: Text(t('Leave management', 'छुट्टी प्रबंधन')),
-          subtitle: Text(t('Request time off and track Admin decisions', 'छुट्टी का अनुरोध करें और एडमिन का निर्णय देखें')),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const WorkerLeaveScreen()),
-          ),
-        ),
       ),
       Card(child: ExpansionTile(
         key: const PageStorageKey('worker-details'),
@@ -1738,16 +1848,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ),
           const Divider(height: 1),
           ListTile(
-            leading: const Icon(Icons.person_off_outlined),
-            title: Text(hi ? 'खाता हटाने का अनुरोध' : 'Delete account'),
-            subtitle: Text(hi ? 'अपना AIRway खाता बंद करने का अनुरोध भेजें' : 'Submit a request to close your AIRway account'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const AccountDeletionScreen()),
-            ),
-          ),
-          const Divider(height: 1),
-          ListTile(
             leading: const Icon(Icons.security_outlined),
             title: Text(hi ? 'पासवर्ड और सुरक्षा' : 'Password & security'),
             subtitle: Text(hi ? 'अपने खाते का पासवर्ड बदलें या सेट करें' : 'Change or set your account password'),
@@ -1769,7 +1869,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               builder: (_) => HelpSupportScreen(
                 workerMode: true,
                 onPrimaryAction: _showJobs,
-                onSecondaryAction: () => setState(() => _selectedTab = 2),
+                onSecondaryAction: _showPayouts,
               ),
             ),
           ),
@@ -1784,6 +1884,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           const Divider(height: 1),
           ListTile(leading: Icon(Icons.logout_rounded, color: AirwayColors.error), title: Text(hi ? 'लॉग आउट' : 'Log out', style: TextStyle(color: AirwayColors.error)), subtitle: Text(hi ? 'AIRway से सुरक्षित रूप से साइन आउट करें' : 'Securely sign out of AIRway'), onTap: () => _endSession(switchAccount: false)),
         ]),
+      ),
+      TextButton(
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const AccountDeletionScreen()),
+        ),
+        child: Text(t('Delete account', 'खाता हटाने का अनुरोध'), style: WorkerLook.small),
       ),
     ]);
   }
@@ -1811,7 +1917,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       clipBehavior: Clip.antiAlias,
       child: Column(children: [
         AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
+          duration: WorkerLook.motion(context, 220),
           color: online ? WorkerLook.forest : WorkerLook.soft,
           padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
           child: Row(children: [
@@ -1841,9 +1947,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         Row(children: [
           metric(_offersError == null ? '$requests' : '—', t('Requests', 'रिक्वेस्ट'), _openOffers),
           const SizedBox(height: 26, child: VerticalDivider(width: 1)),
-          metric(_jobsError == null ? '$today' : '—', t('Today', 'आज के काम'), _showJobs),
+          metric(_jobsError == null ? '$today' : '—', t('Today', 'आज के काम'), () => _showJobs(today: true)),
           const SizedBox(height: 26, child: VerticalDivider(width: 1)),
-          metric(payout, t('Available', 'उपलब्ध राशि'), () => setState(() => _selectedTab = 2)),
+          metric(payout, t('Available', 'उपलब्ध राशि'), _showPayouts),
         ]),
       ]),
     );
@@ -1916,6 +2022,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ),
           const SizedBox(height: 10),
           WorkerInfo(Icons.schedule_rounded, '$when · ${offer.expectedDurationMinutes} ${t('min', 'मिनट')}'),
+          if (offer.expiresAt != null || offer.scheduledAt != null)
+            WorkerOfferClock(deadline: offer.expiresAt ?? offer.scheduledAt!),
           if (address.isNotEmpty) WorkerInfo(Icons.location_on_outlined, address, lines: 2),
           if (offer.bookingNotes?.trim().isNotEmpty == true)
             WorkerInfo(Icons.message_outlined, offer.bookingNotes!, lines: 2),
@@ -1936,20 +2044,18 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           if (_offerActionsInProgress.contains(offer.id))
             const Center(child: CircularProgressIndicator())
           else
-            Row(children: [
-              if (offer.canDecline) ...[
-                Expanded(child: OutlinedButton(
-                  onPressed: () => _respondToOfferFromHome(offer, accept: false),
-                  child: Text(t('Decline', 'मना करें')),
-                )),
-                const SizedBox(width: 10),
-              ],
-              Expanded(flex: 2, child: FilledButton(
+            WorkerActions(
+              secondary: offer.canDecline ? OutlinedButton(
+                onPressed: () => _respondToOfferFromHome(offer, accept: false),
+                child: Text(t('Decline', 'मना करें')),
+              ) : null,
+              primary: FilledButton(
                 onPressed: offer.canAccept && payout != null
                     ? () => _respondToOfferFromHome(offer, accept: true) : null,
-                child: Text(t('Accept job', 'काम स्वीकार करें')),
-              )),
-            ]),
+                child: Text(payout == null ? t('Payout pending', 'कमाई तय नहीं')
+                    : t('Accept job', 'काम स्वीकार करें')),
+              ),
+            ),
         ]),
       ),
     );
@@ -1964,14 +2070,16 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final codOriginalPayout = double.tryParse('${item['cod_original_worker_payout']}');
     final payoutReference = item['payout_reference']?.toString() ?? '';
     final status = item['status']?.toString() ?? 'pending';
+    final t = AirwayText.tr;
     final statusLabel = switch (status) {
-      'available' => item['settlement_batch_id'] != null ? 'In weekly settlement' : 'Available',
+      'available' => item['settlement_batch_id'] != null
+          ? t('In weekly settlement', 'साप्ताहिक सेटलमेंट में') : t('Available', 'उपलब्ध'),
       'paid' => payoutReference.startsWith('COD-OFFSET-')
           ? AirwayText.tr('Adjusted against COD due', 'COD बकाये में एडजस्ट')
-          : 'Paid',
-      'reserved' => 'Withdrawal requested',
-      'on_hold' => 'On hold',
-      _ => 'Pending settlement',
+          : t('Paid', 'भुगतान हो गया'),
+      'reserved' => t('Withdrawal requested', 'निकासी का अनुरोध किया'),
+      'on_hold' => t('On hold', 'रुकी हुई'),
+      _ => t('Pending settlement', 'सेटलमेंट बाकी'),
     };
     final statusColor = switch (status) {
       'available' || 'paid' => AirwayColors.success,
@@ -1979,30 +2087,27 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       _ => const Color(0xFF8A641B),
     };
     final title = item['service_title']?.toString().trim();
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFEAE6DE)),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(child: Text(
-            title?.isNotEmpty == true ? title! : 'Service earning',
-            style: const TextStyle(fontWeight: FontWeight.w700, color: AirwayColors.text),
-          )),
-          Text(
-            statusLabel,
-            style: TextStyle(color: statusColor, fontSize: 11, fontWeight: FontWeight.w700),
-          ),
+    final reference = item['booking_id']?.toString() ?? '—';
+    final amount = item['net_amount'] == null ? t('Awaiting rate', 'दर तय नहीं')
+        : NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2).format(net);
+    return Card(
+      child: ExpansionTile(
+        key: PageStorageKey('earning-${item['id'] ?? item['earning_reference'] ?? item['created_at']}-$reference'),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        title: Text(title?.isNotEmpty == true ? title! : t('Service earning', 'सेवा की कमाई'),
+            style: WorkerLook.title),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('#$reference · ${_dateLabel(item['available_at'] ?? item['created_at'])}',
+              style: WorkerLook.small),
+          const SizedBox(height: 7),
+          Wrap(spacing: 12, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center,
+            children: [Text(amount, style: WorkerLook.heading), WorkerTag(statusLabel, color: statusColor)]),
+          if ((item['hold_reason']?.toString() ?? '').isNotEmpty)
+            Text(item['hold_reason'].toString(), style: WorkerLook.small.copyWith(color: WorkerLook.amber)),
         ]),
-        const SizedBox(height: 5),
-        Text(
-          'Booking #${item['booking_id'] ?? '—'} • ${_dateLabel(item['available_at'] ?? item['created_at'])}',
-          style: TextStyle(color: WorkerLook.muted, fontSize: 11),
-        ),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+
         if (item['settlement_batch_id'] != null)
           Padding(
             padding: const EdgeInsets.only(top: 4),
@@ -2014,14 +2119,15 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         const Divider(height: 18),
         if (codOriginalPayout == null) ...[
           _earningAmountLine(
-            item['extra_work_id'] != null ? 'Approved extra-work amount' : 'Service amount',
+            item['extra_work_id'] != null
+                ? t('Approved extra work', 'स्वीकृत अतिरिक्त काम') : t('Service amount', 'सेवा राशि'),
             gross,
           ),
           if (item['commission_amount'] != null)
             _earningAmountLine(
               item['commission_rate'] == null
-                  ? 'AIRway price–payout difference'
-                  : 'AIRway commission (${item['commission_rate']}%)',
+                  ? t('AIRway price–payout difference', 'AIRway मूल्य और भुगतान में अंतर')
+                  : t('AIRway commission (${item['commission_rate']}%)', 'AIRway कमीशन (${item['commission_rate']}%)'),
               -commission,
             ),
         ] else
@@ -2032,45 +2138,26 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           _earningAmountLine(AirwayText.tr('Adjusted against earlier COD due', 'पुराने COD बकाये में एडजस्ट'), -codOffset),
         if ((double.tryParse('${item['adjustment_amount'] ?? '0'}') ?? 0) != 0)
           _earningAmountLine(
-            'Finance adjustment',
+            t('Finance adjustment', 'राशि में बदलाव'),
             double.tryParse('${item['adjustment_amount']}') ?? 0,
           ),
         const SizedBox(height: 5),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(
-            codOriginalPayout != null || codRetained > 0 || codOffset > 0
-                ? AirwayText.tr('Remaining payable', 'बाकी भुगतान')
-                : 'Your earning',
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-          Text(
-            item['net_amount'] == null ? 'Awaiting rate' : '₹${net.toStringAsFixed(2)}',
-            style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF315C46), fontSize: 16),
-          ),
-        ]),
+        WorkerAmounts(codOriginalPayout != null || codRetained > 0 || codOffset > 0
+            ? t('Remaining payable', 'बाकी भुगतान') : t('Your earning', 'आपकी कमाई'), amount),
         if ((item['adjustment_note']?.toString() ?? '').isNotEmpty) ...[
           const SizedBox(height: 6),
           Text('Finance note: ${item['adjustment_note']}', style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
         ],
-        if ((item['hold_reason']?.toString() ?? '').isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(item['hold_reason'].toString(), style: const TextStyle(color: Color(0xFFB45309), fontSize: 12)),
-        ],
-        if ((item['earning_reference']?.toString() ?? '').isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Text('Earning reference: ${item['earning_reference']}', style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
-          ),
-        if ((item['payment_reference']?.toString() ?? '').isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Text('Payment reference: ${item['payment_reference']}', style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
-          ),
-        if ((item['payout_reference']?.toString() ?? '').isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Text('Payout reference: ${item['payout_reference']}', style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
-          ),
+        for (final field in {
+          'earning_reference': t('Earning reference', 'कमाई का रेफ़रेंस'),
+          'payment_reference': t('Payment reference', 'भुगतान का रेफ़रेंस'),
+          'payout_reference': t('Payout reference', 'पेआउट रेफ़रेंस'),
+        }.entries)
+          if ((item[field.key]?.toString() ?? '').isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: SelectableText('${field.value} · ${item[field.key]}', style: WorkerLook.small),
+            ),
       ]),
     );
   }
@@ -2127,19 +2214,25 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            title: Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस')),
-            subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('#${job['booking_id'] ?? job['id']} · ${_dateLabel(job['scheduled_at'])}'),
-              if (job['address']?.toString().trim().isNotEmpty == true && !_isClosed(job))
-                Text(job['address'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis),
-              const SizedBox(height: 6),
-              WorkerTag(label, color: showStartOtp ? WorkerLook.amber
-                  : _isClosed(job) ? WorkerLook.muted : WorkerLook.green),
-            ]),
-            trailing: const Icon(Icons.chevron_right_rounded),
+          InkWell(
             onTap: assignmentId == null ? null : () => _openAssignedJobs(assignmentId: assignmentId),
+            child: Padding(padding: const EdgeInsets.all(14), child: Row(children: [
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Wrap(spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  WorkerTag(label, color: showStartOtp ? WorkerLook.amber
+                      : _isClosed(job) ? WorkerLook.muted : WorkerLook.green),
+                  Text('#${job['booking_id'] ?? job['id']}', style: WorkerLook.small),
+                ]),
+                const SizedBox(height: 9),
+                Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस'), style: WorkerLook.heading),
+                const SizedBox(height: 5),
+                WorkerInfo(Icons.calendar_month_outlined, _dateLabel(job['scheduled_at'])),
+                if (job['address']?.toString().trim().isNotEmpty == true && !_isClosed(job))
+                  WorkerInfo(Icons.location_on_outlined, job['address'].toString(), lines: 2),
+              ])),
+              const SizedBox(width: 6),
+              const Icon(Icons.chevron_right_rounded, size: 20, color: WorkerLook.muted),
+            ])),
           ),
           if (showStartOtp)
             Padding(
@@ -2160,7 +2253,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   String _dateLabel(dynamic value) {
     final parsed = DateTime.tryParse(value?.toString() ?? '');
     if (parsed == null) return AirwayText.tr('Date unavailable', 'तारीख उपलब्ध नहीं है');
-    return DateFormat('dd MMM, hh:mm a').format(parsed.toLocal());
+    final local = parsed.toLocal();
+    final date = DateFormat(local.year == DateTime.now().year ? 'd MMM' : 'd MMM yyyy').format(local);
+    return '$date · ${TimeOfDay.fromDateTime(local).format(context)}';
   }
 }
 

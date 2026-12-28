@@ -127,28 +127,29 @@ class _WorkerStartOtpState extends State<WorkerStartOtp> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       TextField(
         controller: _controller, enabled: !_busy,
+        style: WorkerLook.page.copyWith(letterSpacing: 6),
         keyboardType: TextInputType.number, maxLength: 4,
         inputFormatters: [FilteringTextInputFormatter.digitsOnly],
         decoration: InputDecoration(
           prefixIcon: const Icon(Icons.lock_outline_rounded), counterText: '',
           labelText: t('Customer’s 4-digit OTP', 'ग्राहक का 4 अंकों का OTP'),
           helperText: t('The service starts when the code is verified.', 'OTP की पुष्टि पर काम शुरू होगा।'),
-          errorText: _error,
+          helperMaxLines: 3, errorMaxLines: 5, errorText: _error,
         ),
         onChanged: (value) {
-          if (value.length == 4) {
-            _verify(value);
-          } else if (_error != null) {
-            setState(() => _error = null);
-          }
+          setState(() => _error = null);
+          if (value.length == 4) _verify(value);
         },
       ),
+      const SizedBox(height: 10),
       if (_busy)
-        const Padding(padding: EdgeInsets.only(top: 10), child: LinearProgressIndicator())
-      else if (widget.adminReviewPending || _requested)
+        const LinearProgressIndicator(minHeight: 5)
+      else
+        WorkerProgress(_controller.text.length / 4, label: t('Start OTP', 'शुरुआती OTP')),
+      if (!_busy && (widget.adminReviewPending || _requested))
         Padding(padding: const EdgeInsets.only(top: 10),
           child: WorkerTag(t('Admin review pending', 'एडमिन समीक्षा बाकी है'), color: WorkerLook.amber))
-      else
+      else if (!_busy)
         Align(alignment: Alignment.centerRight, child: TextButton(
           onPressed: _requestReview, child: Text(t('OTP issue? Request verification', 'OTP की समस्या? जाँच का अनुरोध करें')),
         )),

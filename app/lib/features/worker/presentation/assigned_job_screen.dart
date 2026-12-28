@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
@@ -29,6 +30,7 @@ class AssignedJobScreen extends StatefulWidget {
 class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindingObserver {
   WorkerAssignmentDetail? _jobDetail;
   List<Map<String, dynamic>> _jobDisputes = [];
+  Future<Map<String, String>>? _photoHeaders;
   bool _loading = true;
   String? _error;
   bool _isActionInProgress = false;
@@ -243,6 +245,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Future<void> _loadAssignedJob() async {
+    _photoHeaders = null;
     final version = ++_detailVersion;
     if (mounted) {
       setState(() {
@@ -792,43 +795,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 itemBuilder: (context, index) {
                   final photo = evidence[index];
                   final url = photo['photo_url']?.toString() ?? '';
-                  return ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: FutureBuilder<Map<String, String>>(
-                      future: WorkerApi.getAuthHeaders(),
-                      builder: (context, snapshot) {
-                        if (snapshot.hasError) {
-                          return Container(
-                            width: 104,
-                            color: Colors.black12,
-                            alignment: Alignment.center,
-                            child: const Icon(Icons.broken_image_outlined),
-                          );
-                        }
-                        if (!snapshot.hasData) {
-                          return Container(
-                            width: 104,
-                            color: Colors.black12,
-                            alignment: Alignment.center,
-                            child: const CircularProgressIndicator(strokeWidth: 2),
-                          );
-                        }
-                        return Image.network(
-                          url,
-                          headers: snapshot.data,
-                          width: 104,
-                          height: 104,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
-                            width: 104,
-                            color: Colors.black12,
-                            alignment: Alignment.center,
-                            child: const Icon(Icons.broken_image_outlined),
-                          ),
-                        );
-                      },
-                    ),
-                  );
+                  return WorkerPhoto(url, width: 104, height: 104,
+                      headers: _photoHeaders ??= WorkerApi.getAuthHeaders());
                 },
               ),
             ),
@@ -1121,55 +1089,41 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       if (issued['otp_required'] != true) {
         throw Exception(issued['detail'] ?? 'Could not request completion code.');
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(AirwayText.tr('Ask the customer to share the 6-digit completion code shown in their AIRway notifications.', 'ग्राहक से AIRway नोटिफ़िकेशन में दिखा 6 अंकों का पूरा करने वाला कोड साझा करने को कहें।')),
-          duration: Duration(seconds: 5),
-        ),
-      );
-      final controller = TextEditingController();
+      final t = AirwayText.tr;
+      var digits = '';
       final code = await showDialog<String>(
         context: context,
         barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(AirwayText.tr('Verify service completion', 'सेवा पूरी होने की पुष्टि करें')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(AirwayText.tr('Enter the 6-digit code shared by the customer after the service is finished.', 'सेवा पूरी होने के बाद ग्राहक द्वारा साझा किया गया 6 अंकों का कोड दर्ज करें।')),
-              const SizedBox(height: 14),
+        builder: (dialog) => StatefulBuilder(
+          builder: (_, update) => AlertDialog(
+            scrollable: true,
+            title: Text(t('Verify service completion', 'सेवा पूरी होने की पुष्टि करें')),
+            content: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(t('Ask the customer for the 6-digit code in their AIRway notifications after finishing the service.',
+                  'काम पूरा होने पर ग्राहक से AIRway नोटिफ़िकेशन में दिखा 6 अंकों का कोड माँगें।')),
+              const SizedBox(height: 16),
               TextField(
-                controller: controller,
-                autofocus: true,
-                keyboardType: TextInputType.number,
-                maxLength: 6,
+                autofocus: true, keyboardType: TextInputType.number,
+                maxLength: 6, textAlign: TextAlign.center,
+                style: WorkerLook.page.copyWith(letterSpacing: 4),
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 decoration: InputDecoration(
-                  labelText: AirwayText.tr('Customer completion code', 'ग्राहक का सेवा-समाप्ति कोड'),
-                  border: OutlineInputBorder(),
-                  counterText: '',
+                  labelText: t('Completion OTP', 'समाप्ति OTP'), counterText: '',
                 ),
+                onChanged: (value) => update(() => digits = value),
+              ),
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog),
+                  child: Text(t('Cancel', 'रद्द करें'))),
+              FilledButton(
+                onPressed: digits.length == 6 ? () => Navigator.pop(dialog, digits) : null,
+                child: Text(t('Verify & complete', 'पुष्टि करें और पूरा करें')),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(AirwayText.tr('Cancel', 'रद्द करें')),
-            ),
-            FilledButton(
-              onPressed: () {
-                final value = controller.text.trim();
-                if (RegExp(r'^[0-9]{6}$').hasMatch(value)) {
-                  Navigator.pop(dialogContext, value);
-                }
-              },
-              child: Text(AirwayText.tr('Verify & complete', 'पुष्टि करें और पूरा करें')),
-            ),
-          ],
         ),
       );
-      controller.dispose();
       if (code == null || !mounted) {
         await _loadAssignedJob();
         return;
@@ -1207,7 +1161,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     if (_error != null) {
       return WorkerPage(
         appBar: AppBar(title: Text(AirwayText.tr('Assigned Job', 'असाइन की गई जॉब'))),
-        body: _errorWidget(_error!),
+        body: WorkerRetry(title: _error!, onRetry: _loadAssignedJob),
       );
     }
 
@@ -1221,7 +1175,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final job = _jobDetail!;
     final waiting = job.status == BookingStatus.assigned || job.status == BookingStatus.confirmed;
     final showOtp = waiting && job.assignment.arrivedAt != null;
-    final pinned = (waiting && !showOtp) || job.status == BookingStatus.inProgress;
+    final active = job.status == BookingStatus.inProgress;
+    final completed = job.status == BookingStatus.completed;
+    final pinned = ((waiting && !showOtp) || active) &&
+        MediaQuery.sizeOf(context).height >= 440 && MediaQuery.viewInsetsOf(context).bottom == 0;
     final t = AirwayText.tr;
     return WorkerPage(
       appBar: AppBar(title: Text('${t('Job', 'काम')} #${job.bookingId}')),
@@ -1246,17 +1203,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   },
                 ),
               )),
+            if (completed) _buildPaymentInfo(job),
+            if (active) ...[
+              _buildQuoteCard(job),
+              _buildEvidenceCard(job),
+            ],
+            if (!pinned && !showOtp && (waiting || active)) _buildActions(job),
             _buildScheduleInfo(job),
             _buildCustomerInfo(job),
-            _buildServiceInfo(job),
-            _buildAssignmentInfo(job),
-            _buildPaymentInfo(job),
-            _buildQuoteCard(job),
-            _buildExtraWorkCard(job),
-            _buildEvidenceCard(job),
-            _buildDisputeCard(job),
-            _buildReworkCaseCard(job),
-            _buildDisputeHistoryCard(),
             if (_canShareLocation(job))
               Container(
                 padding: const EdgeInsets.all(12),
@@ -1314,7 +1268,16 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ],
                 ),
               ),
-            if (!pinned && !showOtp) _buildActions(job),
+            _buildServiceInfo(job),
+            _buildAssignmentInfo(job),
+            if (!completed) _buildPaymentInfo(job),
+            if (!active) _buildQuoteCard(job),
+            _buildExtraWorkCard(job),
+            if (!active) _buildEvidenceCard(job),
+            _buildDisputeCard(job),
+            _buildReworkCaseCard(job),
+            _buildDisputeHistoryCard(),
+            if (!waiting && !active) _buildActions(job),
           ],
         ),
       ),
@@ -1348,26 +1311,31 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         ),
         if (stage >= 0) ...[
           const SizedBox(height: 14),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (var i = 0; i < labels.length; i++)
-              Expanded(child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Column(children: [
-                  Container(
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: i <= stage ? WorkerLook.green : WorkerLook.line,
-                      borderRadius: BorderRadius.circular(4),
+          if (WorkerLook.narrow(context, MediaQuery.sizeOf(context).width - 68)) ...[
+            WorkerProgress((stage + 1) / labels.length, label: labels[stage]),
+            const SizedBox(height: 8),
+            Text('${stage + 1} / ${labels.length}  ·  ${labels[stage]}', style: WorkerLook.title),
+          ] else
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              for (var i = 0; i < labels.length; i++)
+                Expanded(child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Column(children: [
+                    Container(
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: i <= stage ? WorkerLook.green : WorkerLook.line,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Semantics(selected: i == stage, child: Text(labels[i], textAlign: TextAlign.center,
-                      style: WorkerLook.small.copyWith(fontSize: 11,
-                          color: i <= stage ? WorkerLook.green : WorkerLook.muted,
-                          fontWeight: i == stage ? FontWeight.w700 : FontWeight.w400))),
-                ]),
-              )),
-          ]),
+                    const SizedBox(height: 6),
+                    Semantics(selected: i == stage, child: Text(labels[i], textAlign: TextAlign.center,
+                        style: WorkerLook.small.copyWith(fontSize: 11,
+                            color: i <= stage ? WorkerLook.green : WorkerLook.muted,
+                            fontWeight: i == stage ? FontWeight.w700 : FontWeight.w400))),
+                  ]),
+                )),
+            ]),
         ],
       ]),
     ));
@@ -1419,26 +1387,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                       if (answer['photo_url']?.toString().isNotEmpty == true)
                         Padding(
                           padding: const EdgeInsets.only(top: 7),
-                          child: FutureBuilder<Map<String, String>>(
-                            future: WorkerApi.getAuthHeaders(),
-                            builder: (context, snapshot) {
-                              if (!snapshot.hasData) {
-                                return const SizedBox(height: 60, child: Center(child: CircularProgressIndicator()));
-                              }
-                              if (snapshot.hasError) return Text(AirwayText.tr('Could not authorize photo access.', 'फ़ोटो एक्सेस की अनुमति नहीं मिली।'));
-                              return ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: Image.network(
-                                  answer['photo_url'].toString(),
-                                  headers: snapshot.data,
-                                  height: 150,
-                                  width: double.infinity,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Text(AirwayText.tr('Photo is unavailable.', 'फ़ोटो उपलब्ध नहीं है।')),
-                                ),
-                              );
-                            },
-                          ),
+                          child: WorkerPhoto(answer['photo_url'].toString(),
+                              headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
                         ),
                     ],
                   ),
@@ -1474,28 +1424,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               const Divider(height: 22),
               Text(AirwayText.tr('Customer issue photo', 'ग्राहक द्वारा साझा की गई समस्या की फ़ोटो'), style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
-              FutureBuilder<Map<String, String>>(
-                future: WorkerApi.getAuthHeaders(),
-                builder: (context, snapshot) {
-                  if (snapshot.hasError) {
-                    return Text(AirwayText.tr('Could not authorize photo access.', 'फ़ोटो एक्सेस की अनुमति नहीं मिली।'));
-                  }
-                  if (!snapshot.hasData) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  return ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.network(
-                      job.issuePhotoUrl!,
-                      headers: snapshot.data,
-                      width: double.infinity,
-                      height: 220,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Text(AirwayText.tr('Issue photo is unavailable.', 'समस्या की फ़ोटो उपलब्ध नहीं है।')),
-                    ),
-                  );
-                },
-              ),
+              WorkerPhoto(job.issuePhotoUrl!, height: 220,
+                  headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
             ],
           ],
         ),
@@ -1576,19 +1506,18 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           ),
           const SizedBox(height: 10),
           if (job.customerContactAvailable && job.customerPhone != null) ...[
-            Row(children: [
-              Expanded(child: OutlinedButton.icon(
+            WorkerActions(
+              secondary: OutlinedButton.icon(
                 onPressed: () => _openCustomerContact(job, message: false),
                 icon: const Icon(Icons.call_rounded),
-              label: Text(AirwayText.tr('Call', 'कॉल करें')),
-              )),
-              const SizedBox(width: 8),
-              Expanded(child: FilledButton.icon(
+                label: Text(AirwayText.tr('Call', 'कॉल करें')),
+              ),
+              primary: FilledButton.icon(
                 onPressed: () => _openCustomerContact(job, message: true),
                 icon: const Icon(Icons.sms_rounded),
                 label: Text(AirwayText.tr('Message', 'मैसेज')),
-              )),
-            ]),
+              ),
+            ),
           ] else if (job.customerContactAvailableAt != null) ...[
             Text(
               AirwayText.tr('Call and message unlock one hour before the appointment: ${_formatDateTime(job.customerContactAvailableAt!)}', 'कॉल और मैसेज अपॉइंटमेंट से एक घंटे पहले उपलब्ध होंगे: ${_formatDateTime(job.customerContactAvailableAt!)}'),
@@ -1659,7 +1588,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         ? AirwayText.tr('Connection lost. Check payment status before taking cash.',
             'कनेक्शन टूट गया। नकद लेने से पहले भुगतान जाँचें।')
         : job.paymentLabel ??
-        (isCompleted ? 'Service completed.' : 'Payment status unavailable.');
+        (isCompleted ? AirwayText.tr('Service completed.', 'सेवा पूरी हुई।')
+            : AirwayText.tr('Payment status unavailable.', 'भुगतान की स्थिति उपलब्ध नहीं है।'));
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -1946,7 +1876,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
             for (final stage in ['before', 'after']) ...[
               const SizedBox(height: 12),
-              Text(stage == 'before' ? 'Before work' : 'After work',
+              Text(stage == 'before' ? AirwayText.tr('Before work', 'काम से पहले')
+                  : AirwayText.tr('After work', 'काम के बाद'),
                   style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 7),
               for (final evidence in job.workEvidence.where((row) => row['stage'] == stage))
@@ -1961,28 +1892,12 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                         Padding(
                           padding: const EdgeInsets.only(top: 3, bottom: 5),
                           child: Text(
-                            'Captured: ${capturedAt.toLocal()}',
+                            _formatDateTime(capturedAt.toLocal()),
                             style: TextStyle(color: WorkerLook.muted, fontSize: 11),
                           ),
                         ),
-                      FutureBuilder<Map<String, String>>(
-                        future: WorkerApi.getAuthHeaders(),
-                        builder: (context, snapshot) {
-                          if (!snapshot.hasData) return const SizedBox(height: 70, child: Center(child: CircularProgressIndicator()));
-                          if (snapshot.hasError) return Text(AirwayText.tr('Could not authorize evidence photo.', 'सबूत की फ़ोटो के लिए अनुमति नहीं मिली।'));
-                          return ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: Image.network(
-                              evidence['photo_url'].toString(),
-                              headers: snapshot.data,
-                              height: 150,
-                              width: double.infinity,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Text(AirwayText.tr('Evidence photo unavailable.', 'सबूत की फ़ोटो उपलब्ध नहीं है।')),
-                            ),
-                          );
-                        },
-                      ),
+                      WorkerPhoto(evidence['photo_url']?.toString() ?? '',
+                          headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
                     ],
                   ),
                 ),
@@ -1992,7 +1907,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   child: OutlinedButton.icon(
                     onPressed: _isActionInProgress ? null : () => _addWorkEvidence(job, stage),
                     icon: const Icon(Icons.add_a_photo_outlined),
-                    label: Text(stage == 'before' ? 'Add before photo' : 'Add after photo'),
+                    label: Text(stage == 'before' ? AirwayText.tr('Add before photo', 'पहले की फ़ोटो लें')
+                        : AirwayText.tr('Add after photo', 'बाद की फ़ोटो लें')),
                   ),
                 ),
             ],
@@ -2006,6 +1922,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
         title: Text(AirwayText.tr('Protect customer privacy', 'ग्राहक की निजता सुरक्षित रखें')),
         content: Text(AirwayText.tr(
           'Photograph only the service area and work result. Do not capture people, private areas, documents, valuables or unrelated personal belongings. Ask permission before taking the photo.',
@@ -2024,15 +1941,12 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       ),
     );
     if (confirmed != true || !mounted) return;
-    final picked = await ImagePicker().pickImage(
-      source: ImageSource.camera,
-      imageQuality: 82,
-      maxWidth: 1600,
-      maxHeight: 1600,
-    );
-    if (picked == null || !mounted) return;
     setState(() => _isActionInProgress = true);
     try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.camera, imageQuality: 82, maxWidth: 1600, maxHeight: 1600,
+      );
+      if (picked == null || !mounted) return;
       await WorkerApi.uploadJobEvidence(
         job.assignmentId,
         stage: stage,
@@ -2040,7 +1954,9 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(stage == 'before' ? 'Before-work photo saved.' : 'After-work photo saved.'),
+        content: Text(stage == 'before'
+            ? AirwayText.tr('Before-work photo saved.', 'काम से पहले की फ़ोटो सेव हुई।')
+            : AirwayText.tr('After-work photo saved.', 'काम के बाद की फ़ोटो सेव हुई।')),
       ));
       await _loadAssignedJob();
     } catch (e) {
@@ -2077,24 +1993,17 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
 
     if (status == BookingStatus.inProgress) {
-      return Row(
-        children: [
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: _isActionInProgress ? null : () => _completeJob(),
-              icon: _isActionInProgress
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.check),
-              label: _isActionInProgress
-                  ? Text(AirwayText.tr('Completing...', 'पूरा किया जा रहा है...'))
-                  : Text(AirwayText.tr('Complete Job', 'काम पूरा करें')),
-            ),
-          ),
-        ],
+      final ready = job.workEvidence.any((row) => row['stage'] == 'after');
+      final t = AirwayText.tr;
+      return FilledButton.icon(
+        onPressed: _isActionInProgress ? null
+            : ready ? _completeJob : () => _addWorkEvidence(job, 'after'),
+        icon: _isActionInProgress
+            ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(ready ? Icons.verified_outlined : Icons.add_a_photo_outlined),
+        label: Text(_isActionInProgress ? t('Please wait…', 'कृपया रुकें…')
+            : ready ? t('Request completion OTP', 'समाप्ति OTP माँगें')
+            : t('Add completion photo', 'काम की फ़ोटो लें')),
       );
     }
 
@@ -2213,24 +2122,4 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   String _formatDateTimeIfNotNull(DateTime? dt) => dt == null
       ? AirwayText.tr('Not assigned', 'असाइन नहीं है') : _formatDateTime(dt);
-
-  Widget _errorWidget(String message) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, color: Colors.redAccent, size: 52),
-            const SizedBox(height: 14),
-            Text(message,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: WorkerLook.muted)),
-            const SizedBox(height: 20),
-            FilledButton(onPressed: _loadAssignedJob, child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें'))),
-          ],
-        ),
-      ),
-    );
-  }
 }
