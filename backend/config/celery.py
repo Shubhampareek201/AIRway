@@ -13,6 +13,10 @@ app.config_from_object('django.conf:settings', namespace='CELERY')
 app.autodiscover_tasks()
 
 app.conf.beat_schedule = {
+    'recover-booking-refund-callbacks': {
+        'task': 'apps.bookings.tasks.recover_cancellation_refunds',
+        'schedule': 60.0,
+    },
     'expire-pending-offers-every-minute': {
         'task': 'apps.bookings.tasks.expire_pending_offers',
         'schedule': 60.0,

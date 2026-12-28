@@ -351,7 +351,9 @@ def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCEL
             # A replay must not apply the fee a second time to the retained amount.
             existing = PaymentRefund.objects.filter(idempotency_key=key).first()
             if existing:
-                if existing.status == PaymentRefund.Status.PENDING:
+                if (existing.status == PaymentRefund.Status.PENDING
+                        and not existing.gateway_refund_id and not existing.failure_reason
+                        and existing.gateway_component_status == PaymentRefund.ComponentStatus.NOT_APPLICABLE):
                     created_ids.append(existing.pk)
                 continue
             fee_by_booking = dict((locked.raw_response or {}).get("cancellation_fees_v1", {}))
@@ -418,6 +420,13 @@ def process_payment_refund(refund_id):
             "payment", "booking", "payment__customer"
         ).get(pk=refund_id)
         if refund.status in (PaymentRefund.Status.PROCESSED, PaymentRefund.Status.PROCESSING):
+            return refund
+        # A previous network submission may still succeed. Only reconciliation
+        # may advance a component once the provider outcome is ambiguous.
+        if refund.gateway_component_status in (
+            PaymentRefund.ComponentStatus.UNCERTAIN, PaymentRefund.ComponentStatus.SUBMITTED,
+            PaymentRefund.ComponentStatus.PROCESSED, PaymentRefund.ComponentStatus.PENDING,
+        ):
             return refund
         if refund.status == PaymentRefund.Status.PENDING and refund.gateway_refund_id:
             return refund
@@ -758,6 +767,9 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
         if refund.gateway_component_status == PaymentRefund.ComponentStatus.PROCESSED:
             from apps.finance.services import record_payment_refund_component
             record_payment_refund_component(refund, component="gateway")
+        if refund.idempotency_key.startswith("booking-cancel:"):
+            from apps.bookings.follow_up import sync_refund_review
+            transaction.on_commit(lambda booking_id=refund.booking_id: sync_refund_review(booking_id), robust=True)
         if refund.status == PaymentRefund.Status.PROCESSED:
             _notify_refund(refund)
         else:

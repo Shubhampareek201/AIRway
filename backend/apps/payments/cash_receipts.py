@@ -96,6 +96,14 @@ def worker_cash_state(booking, worker_id):
     pending = pending_receipt(order, group_id)
     if pending:
         return {"status": "awaiting_customer", "amount": pending["amount"]}
+    balances = order.payments.filter(
+        Q(appointment_group_id=group_id) | Q(appointment_group__isnull=True),
+        stage=Payment.Stage.BALANCE,
+    )
+    if balances.filter(status=Payment.Status.PAID).exists():
+        return {"status": "settled"}
+    if balances.exists():
+        return {"status": "online_attempt"}
     try:
         terms = _cash_terms(order, group_id, worker_id)
     except ValueError:

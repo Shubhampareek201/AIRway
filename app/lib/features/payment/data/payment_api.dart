@@ -72,6 +72,9 @@ class PaymentApi {
     return Map<String, dynamic>.from(result.body as Map);
   }
 
+  static Future<Map<String, dynamic>> checkPayment(int id) =>
+      _request('/api/v1/payments/$id/check/', method: 'POST');
+
   static Future<Map<String, dynamic>> reviewCash(
     int orderId, String receiptId, String amount, {required bool confirmed}
   ) => _request(

@@ -100,6 +100,10 @@ class DispatcherService:
                 return []
         elif not prepaid_recurring and not cls.has_verified_worker_payment(booking=booking):
             return []
+        if booking.scheduled_at <= timezone.now():
+            WorkerOffer.expire_due(booking=booking)
+            cls._notify_dispatch_exhausted(booking, order=parent_order)
+            return []
         expiry_minutes = max(int(expiry_minutes or config.offer_expiry_minutes), 1)
         existing = WorkerOffer.objects.filter(booking=booking, order__isnull=True)
         if existing.filter(status__in=[WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED]).exists():
@@ -139,7 +143,7 @@ class DispatcherService:
         if batch_size is not None:
             candidates = candidates[:max(int(batch_size), 0)]
         if not candidates:
-            cls._notify_dispatch_exhausted(booking)
+            cls._notify_dispatch_exhausted(booking, order=parent_order)
             return []
         return cls._create_offers(
             booking=booking, order=None, workers=candidates,
@@ -179,6 +183,11 @@ class DispatcherService:
             or booking.scheduled_at != group.scheduled_at
             for booking in bookings
         ):
+            return []
+
+        if group.scheduled_at <= timezone.now():
+            WorkerOffer.expire_due(appointment_group=group)
+            cls._notify_dispatch_exhausted(bookings[0], order=parent_order)
             return []
 
         active_offers = WorkerOffer.objects.filter(
@@ -346,6 +355,8 @@ class DispatcherService:
                 return []
             if not cls.has_verified_worker_payment(order=order):
                 return []
+            WorkerOffer.expire_due(order=order)
+            WorkerOffer.expire_due(booking__order_item__order=order)
             # Let any legacy whole-order offer finish before creating line offers.
             if WorkerOffer.objects.filter(
                 order=order,
@@ -389,24 +400,13 @@ class DispatcherService:
 
     @staticmethod
     def _notify_dispatch_exhausted(booking, order=None):
-        """Alert operations once; customer booking screens own dispatch progress."""
-        from apps.notifications.models import Notification
-        from django.contrib.auth import get_user_model
+        from .follow_up import record_dispatch_gap
+        if booking.appointment_group_id:
+            for member in booking.appointment_group.bookings.all():
+                record_dispatch_gap(member, order)
+        else:
+            record_dispatch_gap(booking, order)
 
-        identity = {"booking_id": booking.pk, "order_id": order.pk if order else None}
-        User = get_user_model()
-        for staff_user in User.objects.filter(is_staff=True, is_active=True).only("id"):
-            Notification.objects.get_or_create(
-                user=staff_user,
-                type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                title="Worker dispatch needs attention",
-                data__booking_id=booking.pk,
-                defaults={
-                    "body": f"No eligible worker accepted booking #{booking.pk}. Please review coverage and dispatch.",
-                    "channel": Notification.Channel.IN_APP,
-                    "data": {**identity, "dispatch_exhausted": True},
-                },
-            )
 
     @classmethod
     def order_schedule_is_compatible(cls, bookings):
@@ -639,8 +639,14 @@ class DispatcherService:
                         body,
                         data=payload,
                         channel_id="airway_job_alerts",
-                    )
+                    ),
+                robust=True,
             )
+        if created:
+            from .follow_up import close_dispatch
+            affected = (appointment_group.bookings.values_list("pk", flat=True)
+                        if appointment_group else [booking.pk])
+            close_dispatch(affected)
         logger.info("Dispatched %s offers for %s %s in batch %s", len(created), "order" if order else "booking", order.pk if order else booking.pk, batch_number)
         return created
 

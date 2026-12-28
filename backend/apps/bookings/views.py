@@ -32,24 +32,13 @@ from apps.notifications.models import Notification
 from apps.accounts.models import Address
 from apps.catalog.audience import validate_beauty_audience
 from apps.catalog.models import FormField
+from .follow_up import close_dispatch, queue_refund, customer_follow_up
 from .routing import get_live_directions
 
 
 def _schedule_booking_refund(booking_id):
-    import logging
-    from apps.payments.models import PaymentRefund
-    from apps.payments.refunds import request_booking_refunds
-
-    try:
-        booking = Booking.objects.get(pk=booking_id)
-        request_booking_refunds(
-            booking,
-            reason=PaymentRefund.Reason.CUSTOMER_CANCELLATION,
-        )
-    except Exception:
-        logging.getLogger(__name__).exception(
-            "Could not schedule cancellation refund for booking %s", booking_id
-        )
+    from apps.bookings.follow_up import run_refund
+    run_refund(booking_id)
 
 
 def _dispatch_order_after_group_cancellation(order_id):
@@ -428,8 +417,9 @@ class BookingViewSet(viewsets.ModelViewSet):
                 responded_at=timezone.now(),
             )
             if active_remaining:
-                from apps.bookings.dispatcher import DispatcherService
-                DispatcherService.dispatch_order(order)
+                transaction.on_commit(
+                    lambda order_id=order.pk: _dispatch_order_after_group_cancellation(order_id), robust=True,
+                )
         else:
             WorkerOffer.objects.filter(
                 booking=booking,
@@ -450,8 +440,9 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         # Refund only this service's captured allocations. Run after commit so
         # a gateway/network failure cannot roll back the customer's cancellation.
+        queue_refund(booking)
         transaction.on_commit(
-            lambda booking_id=booking.id: _schedule_booking_refund(booking_id)
+            lambda booking_id=booking.id: _schedule_booking_refund(booking_id), robust=True,
         )
 
         return Response({"detail": "Booking cancelled successfully.", "status": booking.status})
@@ -663,19 +654,20 @@ class BookingViewSet(viewsets.ModelViewSet):
             },
         )
 
+        close_dispatch(target_ids)
         if order:
             from apps.bookings.dispatcher import DispatcherService
             transaction.on_commit(
                 lambda order_id=order.pk: DispatcherService.dispatch_order(
                     Order.objects.get(pk=order_id)
-                )
+                ), robust=True,
             )
         elif booking.status in (Booking.Status.PENDING, Booking.Status.CONFIRMED):
             from apps.bookings.dispatcher import DispatcherService
             transaction.on_commit(
                 lambda booking_id=booking.pk: DispatcherService.dispatch_offers(
                     Booking.objects.get(pk=booking_id)
-                )
+                ), robust=True,
             )
 
         return Response({
@@ -2086,7 +2078,7 @@ class CustomerOrderDetailView(APIView):
         default_terms = config_terms(cancellation_policy)
         order = get_object_or_404(
             Order.objects.prefetch_related(
-                "items__booking__assignment__worker__user",
+                "items__booking__assignment__worker__user", "items__booking__follow_ups",
                 "items__booking__service", "items__booking__appointment_group",
                 "items__booking__extra_work_requests",
                 "items__booking__quotes", "items__booking__completion_otp",
@@ -2234,6 +2226,7 @@ class CustomerOrderDetailView(APIView):
                         late_fee_percent=fee_percent,
                     ) if booking.can_cancel and not recurring_order else None,
                 },
+                "follow_up": customer_follow_up(booking, advance_paid=payment_data["advance_paid"]),
                 "can_report_no_show": bool(
                     booking.status == Booking.Status.ASSIGNED
                     and booking.scheduled_at + timedelta(
@@ -2560,8 +2553,9 @@ class CustomerAppointmentGroupCancelView(APIView):
                 booking=booking,
                 status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED),
             ).update(status=WorkerOffer.Status.WITHDRAWN, responded_at=now)
+            queue_refund(booking)
             transaction.on_commit(
-                lambda booking_id=booking.pk: _schedule_booking_refund(booking_id)
+                lambda booking_id=booking.pk: _schedule_booking_refund(booking_id), robust=True,
             )
 
         WorkerOffer.objects.filter(
@@ -2585,7 +2579,7 @@ class CustomerAppointmentGroupCancelView(APIView):
             )
         if active_remaining:
             transaction.on_commit(
-                lambda order_id=order.pk: _dispatch_order_after_group_cancellation(order_id)
+                lambda order_id=order.pk: _dispatch_order_after_group_cancellation(order_id), robust=True,
             )
 
         Notification.objects.create(

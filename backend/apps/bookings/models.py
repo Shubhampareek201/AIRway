@@ -1178,3 +1178,40 @@ class BookingFinanceReconciliation(TimeStampedModel):
 
     def __str__(self):
         return f"Finance reconciliation for booking #{self.booking_id}"
+
+
+class BookingFollowUp(models.Model):
+    """Durable handoff for unassigned services and cancellation refund processing."""
+
+    class Kind(models.TextChoices):
+        DISPATCH = "dispatch", "Professional needed"
+        REFUND = "refund", "Cancellation refund"
+
+    class State(models.TextChoices):
+        OPEN = "open", "Open"
+        WORKING = "working", "In progress"
+        REVIEW = "review", "Review required"
+        DONE = "done", "Closed"
+
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="follow_ups")
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.OPEN)
+    reason = models.CharField(max_length=40)
+    customer_requested_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+    note = models.CharField(max_length=240, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["booking", "kind"], name="one_followup_per_booking_kind")
+        ]
+        indexes = [
+            models.Index(fields=["kind", "state", "next_attempt_at"], name="booking_followup_due_idx")
+        ]
+        ordering = ["state", "created_at"]
+
+    def __str__(self):
+        return f"Booking #{self.booking_id} · {self.get_kind_display()}"

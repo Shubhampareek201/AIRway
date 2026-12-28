@@ -16,14 +16,37 @@ from .refunds import (
 )
 
 
+class GatewayCheckFilter(admin.SimpleListFilter):
+    title = "Gateway check"
+    parameter_name = "gateway_check"
+
+    def lookups(self, request, model_admin):
+        return [("review", "Needs review"), ("waiting", "Awaiting confirmation")]
+
+    def queryset(self, request, queryset):
+        if self.value() not in ("review", "waiting"):
+            return queryset
+        states = ["review"] if self.value() == "review" else ["unavailable", "checking", "processing"]
+        return queryset.filter(
+            status__in=(Payment.Status.PENDING, Payment.Status.FAILED),
+            raw_response__gateway_check_v1__state__in=states,
+        )
+
+
 @admin.register(Payment)
 class PaymentAdmin(ModelAdmin):
     list_display = (
         "id", "order", "appointment_group", "extra_work", "customer",
         "stage", "amount", "gateway_fee_amount", "gateway_fee_tax_amount",
-        "gateway_fee_recorded_at", "status", "created_at",
+        "gateway_fee_recorded_at", "status", "gateway_check", "created_at",
     )
-    list_filter = ("stage", "status", "created_at")
+
+    @admin.display(description="Gateway check")
+    def gateway_check(self, obj):
+        from .recovery import check_state
+        return check_state(obj)
+
+    list_filter = (GatewayCheckFilter, "stage", "status", "created_at")
     search_fields = ("id", "order__id", "appointment_group__id", "extra_work__id", "customer__phone")
     readonly_fields = tuple(field.name for field in Payment._meta.fields)
 

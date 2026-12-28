@@ -131,6 +131,169 @@ class StagedOrderPaymentServiceTests(TestCase):
         self.assertEqual(record["previous_attempts"][0]["status"], "cancelled")
         self.assertNotIn("raw_response", record)
 
+    def _recovery_attempt(self):
+        with patch("apps.payments.views.client.order.create", return_value={"id": "order_lost"}):
+            payment, _, _ = create_or_get_order_payment(self.order, self.customer)
+        self.order.refresh_from_db()
+        return payment
+
+    @staticmethod
+    def _capture_reply(**changes):
+        return {"count": 1, "items": [{
+            "id": "pay_lost", "order_id": "order_lost", "currency": "INR",
+            "status": "captured", "captured": True, "amount": 30000,
+            "amount_refunded": 0, **changes,
+        }]}
+
+    @override_settings(RAZORPAY_KEY_ID="test", RAZORPAY_KEY_SECRET="test")
+    def test_only_owner_can_recover_lost_callback_and_capture_once(self):
+        from rest_framework.test import APIClient
+
+        payment = self._recovery_attempt()
+        path = f"/api/v1/payments/{payment.pk}/check/"
+        api = APIClient()
+        with patch("apps.payments.recovery.razorpay.Client") as gateway, patch(
+            "apps.bookings.dispatcher.DispatcherService.dispatch_order"
+        ) as dispatch:
+            gateway.return_value.order.payments.return_value = self._capture_reply()
+            api.force_authenticate(self.worker.user)
+            self.assertEqual(api.post(path).status_code, 404)
+            gateway.assert_not_called()
+            api.force_authenticate(self.customer)
+            for _ in range(2):
+                response = api.post(path, {"amount": "1", "razorpay_payment_id": "untrusted"})
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["state"], "paid")
+            gateway.return_value.order.payments.assert_called_once_with("order_lost", timeout=8)
+            dispatch.assert_called_once()
+        payment.refresh_from_db()
+        self.assertEqual(payment.razorpay_payment_id, "pay_lost")
+        self.assertEqual(payment.amount, Decimal("300.00"))
+
+    @override_settings(RAZORPAY_KEY_ID="test", RAZORPAY_KEY_SECRET="test", PAYMENT_TIMEOUT_MINUTES=5)
+    def test_provider_outage_does_not_expire_checkout_or_extend_window(self):
+        from apps.bookings.tasks import expire_unpaid_checkouts, timeout_pending_payments
+        from apps.payments.customer_money import order_money
+
+        payment = self._recovery_attempt()
+        past = timezone.now() - timedelta(hours=1)
+        Order.objects.filter(pk=self.order.pk).update(created_at=past)
+        Payment.objects.filter(pk=payment.pk).update(updated_at=past)
+        with patch("apps.payments.recovery._lookup", side_effect=TimeoutError):
+            self.assertEqual(timeout_pending_payments(), 0)
+            self.assertEqual(expire_unpaid_checkouts(), 0)
+        payment.refresh_from_db()
+        self.order.refresh_from_db()
+        self.assertEqual(payment.updated_at, past)
+        self.assertEqual(payment.status, Payment.Status.PENDING)
+        summary, _ = order_money(self.order, detail=True)
+        self.assertFalse(summary["ready_for_advance"])
+        self.assertEqual(summary["money"]["checking"], "300.00")
+        self.assertEqual(summary["money"]["due_now"], "0.00")
+        self.assertEqual(summary["money"]["due_later"], "700.00")
+        self.assertEqual(summary["payments"][0]["check_state"], "unavailable")
+        self.assertNotIn("raw_response", summary["payments"][0])
+
+    @override_settings(RAZORPAY_KEY_ID="test", RAZORPAY_KEY_SECRET="test")
+    def test_mismatched_capture_is_blocked_for_review(self):
+        from apps.payments.recovery import check_payment
+
+        payment = self._recovery_attempt()
+        with patch("apps.payments.recovery.razorpay.Client") as gateway:
+            gateway.return_value.order.payments.return_value = self._capture_reply(amount=1)
+            self.assertEqual(check_payment(payment.pk), ("review", None))
+            with self.assertRaisesMessage(ValueError, "being checked"):
+                create_or_get_order_payment(self.order, self.customer)
+        self.assertFalse(self.order.payments.filter(status=Payment.Status.PAID).exists())
+
+    @override_settings(RAZORPAY_KEY_ID="test", RAZORPAY_KEY_SECRET="test")
+    def test_dispatch_failure_does_not_undo_capture_and_can_be_recovered(self):
+        from apps.bookings.tasks import retry_failed_dispatches
+        from apps.payments.recovery import check_payment
+
+        payment = self._recovery_attempt()
+        with patch("apps.payments.recovery.razorpay.Client") as gateway, patch(
+            "apps.bookings.dispatcher.DispatcherService.dispatch_order", side_effect=RuntimeError
+        ):
+            gateway.return_value.order.payments.return_value = self._capture_reply()
+            self.assertEqual(check_payment(payment.pk), ("paid", None))
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.PAID)
+        with patch("apps.bookings.dispatcher.DispatcherService.dispatch_order", return_value=[1]) as dispatch:
+            self.assertEqual(retry_failed_dispatches(), 1)
+            dispatch.assert_called_once_with(self.order)
+
+    def test_no_match_repeated_help_does_not_cancel_or_repeat_alerts(self):
+        from rest_framework.test import APIClient
+        from apps.bookings.follow_up import customer_follow_up, record_dispatch_gap
+        from apps.bookings.models import BookingFollowUp
+        from apps.notifications.models import Notification
+
+        payment = self._recovery_attempt()
+        Payment.objects.filter(pk=payment.pk).update(status=Payment.Status.PAID)
+        self.booking.scheduled_at = timezone.now() - timedelta(minutes=1)
+        self.booking.save(update_fields=["scheduled_at"])
+        self.worker.user.is_staff = True
+        self.worker.user.save(update_fields=["is_staff"])
+        for _ in range(2):
+            record_dispatch_gap(self.booking, self.order)
+        self.assertEqual(customer_follow_up(self.booking, advance_paid=True), "slot_passed")
+        api = APIClient()
+        path = f"/api/v1/bookings/{self.booking.pk}/matching-help/"
+        api.force_authenticate(self.worker.user)
+        self.assertEqual(api.post(path).status_code, 404)
+        api.force_authenticate(self.customer)
+        for _ in range(2):
+            self.assertEqual(api.post(path).status_code, 200)
+        self.assertEqual(BookingFollowUp.objects.filter(booking=self.booking).count(), 1)
+        self.assertEqual(Notification.objects.filter(
+            user=self.worker.user, title="Customer requested booking assistance",
+        ).count(), 1)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, Booking.Status.PENDING)
+        self.assertEqual(customer_follow_up(self.booking, advance_paid=True), "help_requested")
+        Booking.objects.filter(pk=self.booking.pk).update(status=Booking.Status.ASSIGNED)
+        self.assertEqual(api.post(path).status_code, 409)
+
+    def test_cancelled_booking_survives_lost_callback_and_ambiguous_refund(self):
+        from apps.bookings.follow_up import queue_refund, customer_follow_up
+        from apps.bookings.models import BookingFollowUp
+        from apps.bookings.tasks import recover_cancellation_refunds
+        from apps.payments.models import PaymentRefund
+
+        payment = self._recovery_attempt()
+        Payment.objects.filter(pk=payment.pk).update(
+            status=Payment.Status.PAID, razorpay_payment_id="pay_lost", paid_at=timezone.now(),
+        )
+        self.booking.status = Booking.Status.CANCELLED
+        self.booking.cancelled_at = timezone.now()
+        self.booking.save(update_fields=["status", "cancelled_at"])
+        queue_refund(self.booking, platform=True)
+        queue_refund(self.booking, platform=True)
+        self.assertEqual(customer_follow_up(self.booking, advance_paid=True), "checking_refund")
+        with patch("apps.payments.refunds.razorpay.Client") as gateway:
+            gateway.return_value.payment.refund.side_effect = TimeoutError
+            self.assertEqual(recover_cancellation_refunds(), 1)
+            case = BookingFollowUp.objects.get(booking=self.booking)
+            self.assertEqual(case.state, BookingFollowUp.State.REVIEW)
+            # Replay a crashed claim after its lease ends.
+            BookingFollowUp.objects.filter(pk=case.pk).update(
+                state=BookingFollowUp.State.WORKING, next_attempt_at=timezone.now() - timedelta(seconds=1),
+            )
+            self.assertEqual(recover_cancellation_refunds(), 1)
+            gateway.return_value.payment.refund.assert_called_once()
+        refund = PaymentRefund.objects.get(booking=self.booking)
+        self.assertEqual(refund.amount, Decimal("300.00"))
+        self.assertEqual(refund.reason, PaymentRefund.Reason.PLATFORM_UNFULFILLED)
+        self.assertEqual(refund.gateway_component_status, PaymentRefund.ComponentStatus.UNCERTAIN)
+        self.assertEqual(customer_follow_up(self.booking, advance_paid=True), "refund_review")
+        from apps.payments.refunds import reconcile_gateway_refund
+        with self.captureOnCommitCallbacks(execute=True):
+            reconcile_gateway_refund("rfnd_late", "refund.processed", "processed", 30000, refund.pk)
+        case.refresh_from_db()
+        self.assertEqual(case.state, BookingFollowUp.State.DONE)
+        self.assertIsNone(customer_follow_up(self.booking, advance_paid=True))
+
     def test_split_refund_counts_only_returned_components(self):
         from apps.payments.customer_money import order_money
         from apps.payments.models import PaymentRefund

@@ -5,6 +5,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('payment checks lock only the relevant appointment or extra work', () {
+    final attempts = [
+      {'stage': 'balance', 'status': 'pending', 'appointment_group_id': 4, 'check_state': 'processing'},
+      {'stage': 'extra_work', 'status': 'failed', 'extra_work_id': 7, 'check_state': 'review'},
+      {'stage': 'advance', 'status': 'paid', 'check_state': 'checking'},
+    ];
+    expect(paymentOnHold(attempts, 'balance', groupId: 4), isTrue);
+    expect(paymentOnHold(attempts, 'balance', groupId: 5), isFalse);
+    expect(paymentOnHold(attempts, 'extra_work', extraId: 7), isTrue);
+    expect(paymentOnHold(attempts, 'advance'), isFalse);
+    expect(paymentSummary({'money': {'checking': '300.00', 'due_now': '0.00'}}),
+        'Payment status pending');
+  });
+
   test('cash awaiting review and expired holds are distinct from amounts due', () {
     expect(paymentSummary({'money': {'cash_pending': '70.00', 'fully_paid': false}}),
         'Review cash · ₹70.00');

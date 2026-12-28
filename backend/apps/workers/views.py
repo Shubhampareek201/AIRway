@@ -31,17 +31,8 @@ logger = logging.getLogger(__name__)
 
 
 def _refund_worker_rejected_booking(booking_id):
-    from apps.payments.models import PaymentRefund
-    from apps.payments.refunds import request_booking_refunds
-
-    try:
-        booking = Booking.objects.get(pk=booking_id)
-        request_booking_refunds(
-            booking,
-            reason=PaymentRefund.Reason.PLATFORM_UNFULFILLED,
-        )
-    except Exception:
-        logger.exception("Could not process customer refund after worker rejection for booking %s", booking_id)
+    from apps.bookings.follow_up import run_refund
+    run_refund(booking_id)
 
 
 from .models import (
@@ -747,6 +738,11 @@ def _worker_payment_label(booking):
                         if balance.method == Payment.Method.COD else "Balance paid. No further collection.")
             if pending_receipt(order, booking.appointment_group_id):
                 return "Cash reported. Waiting for customer confirmation."
+            if Payment.objects.filter(
+                Q(appointment_group_id=booking.appointment_group_id) | Q(appointment_group__isnull=True),
+                order=order, stage=Payment.Stage.BALANCE,
+            ).exists():
+                return "Online balance attempt recorded. Do not collect cash."
             if not advance_paid:
                 return "Customer advance payment is pending."
             if booking.booking_mode == Booking.BookingMode.INSPECTION:
@@ -1474,8 +1470,16 @@ class WorkerJobRejectView(APIView):
         assign, booking = _get_assignment_and_booking(job_id, profile)
         if not booking:
             return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
-        assign = BookingAssignment.objects.select_for_update().get(pk=assign.pk)
+        # Use the order -> booking -> assignment order used by customer cancellation.
+        parent_id = OrderItem.objects.filter(booking=booking).values_list("order_id", flat=True).first()
+        if parent_id:
+            Order.objects.select_for_update().get(pk=parent_id)
         booking = Booking.objects.select_for_update(of=("self",)).get(pk=booking.pk)
+        assign = BookingAssignment.objects.select_for_update().filter(
+            pk=assign.pk, worker=profile, booking=booking,
+        ).first()
+        if not assign:
+            return Response({"detail": "This assignment changed. Refresh your jobs."}, status=409)
         if booking.status in (Booking.Status.COMPLETED, Booking.Status.CANCELLED):
             return Response({"detail": "Job already completed or cancelled."}, status=status.HTTP_400_BAD_REQUEST)
         if booking.status != Booking.Status.ASSIGNED:
@@ -1500,12 +1504,14 @@ class WorkerJobRejectView(APIView):
             user=booking.customer,
             type=Notification.Type.BOOKING_CANCELLED,
             title="Your professional could not take this service",
-            body="The assigned professional declined the job. AIRway has cancelled this service and initiated a refund of its captured payments.",
+            body="The assigned professional declined the job. AIRway has cancelled this service. Check your order for the refund status.",
             channel=Notification.Channel.IN_APP,
             data={"booking_id": booking.pk, "purpose": "worker_rejection_refund"},
         )
+        from apps.bookings.follow_up import queue_refund
+        queue_refund(booking, platform=True)
         transaction.on_commit(
-            lambda booking_id=booking.pk: _refund_worker_rejected_booking(booking_id)
+            lambda booking_id=booking.pk: _refund_worker_rejected_booking(booking_id), robust=True,
         )
         order_item = getattr(booking, "order_item", None)
         if order_item:
@@ -1522,8 +1528,8 @@ class WorkerJobRejectView(APIView):
                 from apps.bookings.dispatcher import DispatcherService
                 transaction.on_commit(
                     lambda order_id=order.pk: DispatcherService.dispatch_order(
-                        Order.objects.filter(pk=order_id).first()
-                    )
+                        Order.objects.get(pk=order_id)
+                    ), robust=True,
                 )
         rework_proposal = getattr(booking, "rework_source", None)
         if rework_proposal is not None and rework_proposal.status == "accepted":
@@ -2564,6 +2570,11 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
     - Withdraw an offer (retracts their own offer)
     """
     permission_classes = [permissions.IsAuthenticated]
+    # Offer changes pass through accept, decline or withdraw with current eligibility.
+    http_method_names = ["get", "post", "options", "head"]
+
+    def create(self, request, *args, **kwargs):
+        return Response({"detail": "Only dispatch can create offers."}, status=405)
 
     def get_queryset(self):
         return WorkerOffer.objects.filter(
@@ -2891,9 +2902,11 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                             "Your AIRway professional has accepted the service.",
                             data=payload,
                             channel_id="airway_booking_updates",
-                        )
+                        ), robust=True,
                 )
 
+            from apps.bookings.follow_up import close_dispatch
+            close_dispatch([item.pk for item in bookings])
             offer.status = WorkerOffer.Status.ACCEPTED
             offer.accepted_at = now
             offer.responded_at = now

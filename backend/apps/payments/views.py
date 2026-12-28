@@ -12,6 +12,7 @@ from django.db import transaction, IntegrityError
 from apps.bookings.models import AppointmentGroup, Booking, BookingExtraWork, Order
 from apps.wallet.services import wallet_amount_for_stage
 from .models import Payment
+from .recovery import require_clear_attempt
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +322,7 @@ def create_or_get_order_payment(
             stage=stage,
             appointment_group=appointment_group,
         ).first()
+        require_clear_attempt(payment)
         # Check the settled record before validating the pre-payment order
         # state: successful retries naturally arrive after the order changed.
         if payment and payment.status == Payment.Status.PAID:
@@ -631,6 +633,7 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
             "booking__order_item__order"
         ).get(pk=extra_work.pk, booking__customer=customer)
         payment = Payment.objects.select_for_update().filter(extra_work=locked).first()
+        require_clear_attempt(payment)
         if payment and payment.status == Payment.Status.PAID:
             return payment, payment.razorpay_order_id, True
         if (locked.booking.order_item.order.status == Order.Status.CANCELLED

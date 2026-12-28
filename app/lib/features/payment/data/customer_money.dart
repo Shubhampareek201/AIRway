@@ -19,6 +19,15 @@ int? parsePaise(dynamic raw) {
   return whole * 100 + fraction;
 }
 
+bool needsPaymentCheck(Map<String, dynamic> attempt) =>
+    const {'pending', 'failed'}.contains(attempt['status']) &&
+    const {'checking', 'processing', 'unavailable', 'review'}.contains(attempt['check_state']);
+
+bool paymentOnHold(dynamic payments, String stage, {int? groupId, int? extraId}) =>
+    moneyRows(payments).any((p) => p['stage'] == stage &&
+        p['appointment_group_id'] == groupId && p['extra_work_id'] == extraId &&
+        needsPaymentCheck(p));
+
 int paise(dynamic raw) => parsePaise(raw) ?? 0;
 
 String decimalAmount(int value) =>
@@ -61,6 +70,7 @@ String refundSummary(Map<String, dynamic> m) => [
 String paymentSummary(Map<String, dynamic> order) {
   final m = moneySummary(order);
   if (m['cancelled'] == true || order['status'] == 'cancelled') return 'Cancelled';
+  if (paise(m['checking']) > 0 && paise(m['due_now']) == 0) return 'Payment status pending';
   if (m['checkout_expired'] == true) {
     return order['checkout_expiry_kind'] == 'payment_attempt' ? 'Payment status pending' : 'Checkout expired';
   }

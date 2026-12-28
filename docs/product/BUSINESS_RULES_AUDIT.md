@@ -28,7 +28,7 @@ Backend paths in the table are relative to `backend/apps/`. Flutter files live u
 ## Remaining risks before real payments
 
 1. Some Razorpay order creation and late-capture reversal calls still occur inside transactions in `payments/views.py` and `payments/verify_view.py`. Move those calls behind durable, idempotent provider attempts with reconciliation for unknown outcomes. Verify concurrent retries, lock ordering and recovery on PostgreSQL before real collection.
-2. Refund creation after cancellation uses an on-commit callback. Check cancelled lines with paid allocations against refund records and retained fees if a callback fails. Do not resubmit an ambiguous provider refund until finance has reconciled the original reference.
+2. Standard service and appointment cancellations now store a follow-up in the same transaction. Review cancellations predating this migration, legacy allocations and recurring plan callbacks separately. Reconcile uncertain provider refunds against their original references before any adjustment.
 3. Cart and older standalone inspection paths can collect different initial amounts. The displayed credit now follows the captured allocation. Review actual catalogue examples and approve any change to those initial prices separately. For a quote below the paid credit, finance must resolve the difference before approval.
 4. Check historical completed services missing OTP evidence and legacy wallet attempts. Keep them under review instead of manufacturing verification. The cash review flow cannot establish physical receipt or bank settlement. Reconcile exceptions, competing reports and remittance history with a finance operator.
 5. Confirm live prices, tax configuration, gateway access, production cash policy, worker payout accounts and document wording before launch. No live rates or credentials were installed.
@@ -42,4 +42,35 @@ Backend paths in the table are relative to `backend/apps/`. Flutter files live u
 - Review inspection credit, revised quotes, additional work, worker payout privacy, cancellation, disputes and prepaid visits. Check the two referral thresholds of ₹500 and ₹500.01.
 - On a small Android screen in both languages, check search, empty filters, cash review, pending refunds and the shared Order Statement. Check the staff permission and audit log on a separate account.
 
-The implementation uses existing order metadata, price snapshots, ledgers and admin logs. No new schema migration or account reseed is required for these changes.
+## Booking recovery
+
+Apply the new bookings migration 0041 before using the updated server. Existing accounts and orders stay in place. Follow-ups begin with new cancellations and ongoing dispatch. The migration does not initiate historical refunds.
+
+| Event | Customer and worker experience | Operator action |
+| --- | --- | --- |
+| Checkout closed, no confirmation | Check payment reads the recorded online attempt. A matching captured amount follows the normal settlement path. Only that stage, appointment or separate extra is paused during verification. | Filter Payments by Gateway check. An inconsistent or already reversed capture needs review. No live lookup is made with the default dummy settings. |
+| Provider unavailable or still processing | The amount is shown separately from payments due. The timeout job preserves the pending attempt and its wallet hold. | Restore gateway connectivity. Pending attempts are checked again on the next eligible pass. A failed attempt can be checked from the order. |
+| Paid order, matching interrupted | The verified advance remains recorded. Future slots can be matched again. An unassigned service can request help if matching is exhausted or the slot has passed. | Open Booking follow ups. Retry eligible future slots or contact the customer. No automatic cancellation, new fee or retroactive worker assignment. |
+| Cancellation callback missed | The order shows a pending check until eligibility is established. Submitted refunds continue in the payment history. | A recovery pass picks up unprocessed work and claims abandoned for ten minutes. After three execution errors the case needs review. A provider timeout or a finance hold requires review immediately. |
+| Worker sees a completed appointment | The job refreshes payment status. Online attempts, reported cash and settled balances suppress a new cash report. | Review the payment and cash receipt before resolving discrepancies. Completion alone does not confirm collection. |
+
+### Local setup
+
+Run these from the repository root in PowerShell after pulling the branch.
+
+```powershell
+cd backend
+..\.venv\Scripts\python.exe manage.py migrate
+```
+
+Use the normal Celery worker and Beat for scheduled processing. For a local setup with only Django running, open another backend terminal and run the command below. Use a single scheduler.
+
+```powershell
+..\.venv\Scripts\python.exe manage.py recover_bookings --watch
+```
+
+Omit `--watch` for a single pass. This command applies real database changes, including expiry of unpaid holds, worker offers and refund processing. It uses the configured provider. Keep the demo environment isolated from live credentials. Stop the local loop with Ctrl+C. This command covers booking recovery and does not replace unrelated recurring jobs.
+
+### Verification still required
+
+Use a sandbox checkout and PostgreSQL with concurrent requests. Close the app after capture, delay the webhook, lose connectivity, then replay the callback. Check the ledger, wallet reservation, appointment balance and dispatched offers. Also check a missed appointment, help requested twice, partial cancellation, a provider refund timeout followed by a signed success, a worker finance hold, and an offline worker returning to a settled job. No app or tests were run for this implementation.

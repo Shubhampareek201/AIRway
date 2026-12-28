@@ -34,6 +34,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   bool _isActionInProgress = false;
   bool _hasRatedCustomer = false;
   bool _adminReviewPending = false;
+  bool _cashStatusStale = false;
+  int _detailVersion = 0;
   Timer? _locationTimer;
   StreamSubscription<Position>? _locationSubscription;
   Timer? _contactRefreshTimer;
@@ -241,6 +243,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Future<void> _loadAssignedJob() async {
+    final version = ++_detailVersion;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -249,6 +252,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
     try {
       final jobs = await WorkerApi.getAssignedJobs();
+      if (!mounted || version != _detailVersion) return;
 
       if (jobs.isEmpty) {
         _locationTimer?.cancel();
@@ -299,7 +303,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       } catch (_) {
         // Keep the job screen usable if rating history is temporarily unavailable.
       }
-      if (mounted) {
+      if (mounted && version == _detailVersion) {
+        _cashStatusStale = false;
         _jobDetail = parsedDetail;
         _scheduleContactUnlock(parsedDetail);
         setState(() {
@@ -312,7 +317,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _loadJobDisputes(parsedDetail.bookingId);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == _detailVersion) {
         setState(() {
           _error = AirwayText.tr('Could not load assigned job: $e', 'असाइन की गई जॉब लोड नहीं हो सकी: $e');
           _loading = false;
@@ -323,6 +328,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   void _scheduleContactUnlock(WorkerAssignmentDetail job) {
     _contactRefreshTimer?.cancel();
+    if (job.status == BookingStatus.completed && job.cashCollection['status'] != 'settled') {
+      _contactRefreshTimer = Timer(const Duration(seconds: 25), _refreshContactAccess);
+      return;
+    }
     if (job.status != BookingStatus.assigned &&
         job.status != BookingStatus.inProgress) return;
 
@@ -345,17 +354,26 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   Future<void> _refreshContactAccess() async {
     final current = _jobDetail;
-    if (!mounted || current == null ||
+    if (!mounted || current == null || _loading ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    if (_isActionInProgress) {
+      _scheduleContactUnlock(current);
+      return;
+    }
+    final version = ++_detailVersion;
     try {
       final data = await WorkerApi.getJobDetail(current.assignmentId);
-      if (!mounted) return;
+      if (!mounted || version != _detailVersion || _jobDetail != current) return;
       final updated = WorkerAssignmentDetail.fromMap(data);
-      setState(() => _jobDetail = updated);
+      setState(() {
+        _jobDetail = updated;
+        _cashStatusStale = false;
+      });
       _scheduleContactUnlock(updated);
     } catch (_) {
-      // Retry on a short interval without interrupting the active job.
-      if (mounted) _scheduleContactUnlock(current);
+      if (!mounted || version != _detailVersion || _jobDetail != current) return;
+      if (current.status == BookingStatus.completed) setState(() => _cashStatusStale = true);
+      _scheduleContactUnlock(current);
     }
   }
 
@@ -1021,7 +1039,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   Future<void> _recordCashReceived(WorkerAssignmentDetail job) async {
     final amount = job.cashCollection['amount']?.toString();
-    if (amount == null || job.cashCollection['status'] != 'available' || _isActionInProgress) return;
+    if (_cashStatusStale || amount == null || job.cashCollection['status'] != 'available' || _isActionInProgress) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1044,7 +1062,18 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     );
     if (confirmed != true || !mounted) return;
 
-    setState(() => _isActionInProgress = true);
+    if (_cashStatusStale || _jobDetail?.cashCollection['status'] != 'available' ||
+        _jobDetail?.cashCollection['amount']?.toString() != amount ||
+        _jobDetail?.assignmentId != job.assignmentId) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr(
+          'The payment status changed. Check the appointment before collecting cash.',
+          'भुगतान की स्थिति बदल गई है। नकद लेने से पहले अपॉइंटमेंट जाँचें।'))));
+      return;
+    }
+    setState(() {
+      _detailVersion++;
+      _isActionInProgress = true;
+    });
     try {
       final result = await WorkerApi.recordCashReceived(job.assignmentId, amount);
       if (!mounted) return;
@@ -1059,8 +1088,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Could not record cash: $e', 'नकद भुगतान दर्ज नहीं हो सका: $e'))),
+        SnackBar(content: Text(AirwayText.tr('Cash report unconfirmed. Do not collect again. Refreshing the job.',
+            'नकद की पुष्टि नहीं हुई है। दोबारा पैसे न लें। जॉब रीफ़्रेश हो रही है।'))),
       );
+      await _loadAssignedJob();
     } finally {
       if (mounted) setState(() => _isActionInProgress = false);
     }
@@ -1611,13 +1642,23 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final status = job.status;
     final isCompleted = status == BookingStatus.completed;
     final cash = job.cashCollection;
-    final awaitingCash = cash['status'] == 'awaiting_customer';
-    final canReportCash = cash['status'] == 'available' && cash['amount'] != null;
-    final statusLabel = awaitingCash
+    final stale = isCompleted && _cashStatusStale;
+    final awaitingCash = !stale && cash['status'] == 'awaiting_customer';
+    final canReportCash = !stale && cash['status'] == 'available' && cash['amount'] != null;
+    final statusLabel = stale
+        ? AirwayText.tr('Refresh payment status', 'भुगतान की स्थिति जाँचें')
+        : cash['status'] == 'settled'
+        ? AirwayText.tr('Balance paid', 'शेष भुगतान मिल गया')
+        : cash['status'] == 'online_attempt'
+        ? AirwayText.tr('Online payment · No cash', 'ऑनलाइन भुगतान · नकद न लें')
+        : awaitingCash
         ? AirwayText.tr('Customer confirmation pending', 'ग्राहक की पुष्टि बाकी है')
         : isCompleted ? AirwayText.tr('Work completed', 'काम पूरा हुआ')
         : AirwayText.tr('Advance / payment', 'अग्रिम / भुगतान');
-    final paymentLabel = job.paymentLabel ??
+    final paymentLabel = stale
+        ? AirwayText.tr('Connection lost. Check payment status before taking cash.',
+            'कनेक्शन टूट गया। नकद लेने से पहले भुगतान जाँचें।')
+        : job.paymentLabel ??
         (isCompleted ? 'Service completed.' : 'Payment status unavailable.');
     return Card(
       child: Padding(
@@ -1632,7 +1673,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(paymentLabel),
                 const SizedBox(height: 6),
-                WorkerTag(statusLabel, color: isCompleted ? WorkerLook.green : WorkerLook.muted),
+                WorkerTag(statusLabel, color: cash['status'] == 'settled' && !stale
+                    ? WorkerLook.green : WorkerLook.muted),
+                if (stale) TextButton.icon(
+                    onPressed: _refreshContactAccess, icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: Text(AirwayText.tr('Refresh', 'रीफ़्रेश करें'))),
               ]),
             ),
               if (isCompleted && (canReportCash || awaitingCash)) ...[

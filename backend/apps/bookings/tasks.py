@@ -34,15 +34,22 @@ def retry_failed_dispatches():
     if not config.is_enabled:
         return 0
     dispatched = 0
+    from apps.payments.models import Payment
+    # Avoid scanning every abandoned checkout or already assigned order on each tick.
+    waiting = Booking.objects.filter(
+        status__in=(Booking.Status.PENDING, Booking.Status.CONFIRMED), assignment__isnull=True,
+    ).values("order_item__order_id")
     orders = Order.objects.filter(
-        status__in=[Order.Status.AWAITING_ASSIGNMENT, Order.Status.PARTIALLY_CANCELLED]
-    ).order_by("created_at")
-    for order in orders:
-        if WorkerOffer.objects.filter(order=order, status__in=[
-            WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED
-        ]).exists():
+        pk__in=waiting, status__in=[Order.Status.AWAITING_ASSIGNMENT, Order.Status.PARTIALLY_CANCELLED],
+        payments__status=Payment.Status.PAID,
+        payments__stage__in=(Payment.Stage.ADVANCE, Payment.Stage.LEGACY),
+    ).distinct().order_by("created_at")
+    for order in orders.iterator():
+        try:
+            offers = DispatcherService.dispatch_order(order)
+        except Exception:
+            logger.exception("Could not retry dispatch for order %s", order.pk)
             continue
-        offers = DispatcherService.dispatch_order(order)
         if offers:
             dispatched += 1
 
@@ -60,8 +67,11 @@ def retry_failed_dispatches():
             status__in=[WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED],
         ).exists():
             continue
-        if DispatcherService.dispatch_offers(booking):
-            dispatched += 1
+        try:
+            if DispatcherService.dispatch_offers(booking):
+                dispatched += 1
+        except Exception:
+            logger.exception("Could not retry dispatch for service %s", booking.pk)
     logger.info("Retry dispatch: created %s new batches", dispatched)
     return dispatched
 
@@ -69,7 +79,8 @@ def retry_failed_dispatches():
 @shared_task
 def timeout_pending_payments():
     """
-    Mark expired booking-linked PENDING payments as FAILED.
+    Reconcile stale parent attempts before expiry. Preserve unresolved holds.
+    Handle legacy standalone booking payments separately.
 
     Lock the payment row separately from its booking. Payment.booking is
     nullable now that payments can belong to parent orders, and PostgreSQL
@@ -103,15 +114,24 @@ def timeout_pending_payments():
             order__isnull=False,
         ).values_list("id", flat=True)
     )
+    from apps.payments.recovery import UNRESOLVED, check_payment, check_state
     for payment_id in parent_payment_ids:
+        try:
+            _, checked_version = check_payment(payment_id)
+        except Exception:
+            logger.exception("Could not check payment %s. Keeping the hold.", payment_id)
+            continue
+        if checked_version is None:
+            continue
         with transaction.atomic():
             payment = Payment.objects.select_for_update().filter(
                 pk=payment_id,
                 status=Payment.Status.PENDING,
                 updated_at__lt=timeout_ago,
                 order__isnull=False,
+                updated_at=checked_version,
             ).first()
-            if payment is None:
+            if payment is None or check_state(payment) in UNRESOLVED:
                 continue
             from apps.wallet.services import release_wallet_reservation
             released = release_wallet_reservation(
@@ -346,6 +366,10 @@ def expire_unpaid_checkouts():
                     status__in=(Payment.Status.PENDING, Payment.Status.PAID),
                 ).exists()
                 or Payment.objects.filter(
+                    order=order, status=Payment.Status.FAILED,
+                    raw_response__gateway_check_v1__state__in=("checking", "processing", "review", "unavailable"),
+                ).exists()
+                or Payment.objects.filter(
                     booking__order_item__order=order,
                     status__in=(Payment.Status.PENDING, Payment.Status.PAID),
                 ).exists()
@@ -477,3 +501,22 @@ def expire_past_rework_proposals():
         logger.info("Expired %s unanswered rework proposals", expired)
     return expired
 
+
+
+@shared_task
+def recover_cancellation_refunds():
+    """Pick up missed callbacks and expired claims, never replay a provider instruction."""
+    from .follow_up import run_refund
+    from .models import BookingFollowUp as Case
+
+    due = Case.objects.filter(
+        kind=Case.Kind.REFUND, state__in=(Case.State.OPEN, Case.State.WORKING),
+        next_attempt_at__lte=timezone.now(),
+    ).order_by("next_attempt_at", "pk").values_list("booking_id", flat=True)[:100]
+    ids = list(due)
+    for booking_id in ids:
+        try:
+            run_refund(booking_id)
+        except Exception:
+            logger.exception("Could not recover refund for cancelled booking %s", booking_id)
+    return len(ids)

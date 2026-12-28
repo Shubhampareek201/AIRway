@@ -28,7 +28,10 @@ from .views import (
 router = DefaultRouter()
 router.register(r"", BookingViewSet, basename="booking")
 
+from .follow_up import RequestMatchingHelp
+
 urlpatterns = [
+    path("<int:booking_id>/matching-help/", RequestMatchingHelp.as_view(), name="booking-matching-help"),
     path("disputes/", BookingDisputeListCreateView.as_view(), name="booking-dispute-list-create"),
     path("disputes/<int:dispute_id>/", BookingDisputeDetailView.as_view(), name="booking-dispute-detail"),
     path("disputes/<int:dispute_id>/evidence/", BookingDisputeEvidenceUploadView.as_view(), name="booking-dispute-evidence-upload"),

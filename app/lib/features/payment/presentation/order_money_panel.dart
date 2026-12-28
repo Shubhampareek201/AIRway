@@ -125,6 +125,8 @@ class OrderMoneyPanel extends StatelessWidget {
           if (paise(m['wallet_amount']) > 0) _Line('From wallet', rupees(m['wallet_amount'])),
           if (paise(m['online_amount']) > 0) _Line('Paid online', rupees(m['online_amount'])),
           if (paise(m['cash_amount']) > 0) _Line('Cash', rupees(m['cash_amount'])),
+          if (paise(m['checking']) > 0)
+            _Line(AirwayText.tr('Awaiting payment confirmation', 'भुगतान की पुष्टि बाकी है'), rupees(m['checking'])),
           if (paise(m['cash_pending']) > 0)
             _Line(AirwayText.tr('Cash awaiting your review', 'नकद की पुष्टि बाकी है'), rupees(m['cash_pending'])),
           if (paise(m['wallet_held']) > 0) _Line('Wallet on hold', rupees(m['wallet_held'])),

@@ -61,6 +61,7 @@ def reversal_amount(payment):
 
 
 def _payment_record(payment):
+    from .recovery import can_check, check_state
     held = sum((
         hold.amount for hold in payment.wallet_reservations.all()
         if hold.status == WalletReservation.Status.RESERVED
@@ -78,6 +79,8 @@ def _payment_record(payment):
         "appointment_group_id": payment.appointment_group_id,
         "extra_work_id": payment.extra_work_id,
         "method": payment.method,
+        "can_check": can_check(payment),
+        "check_state": check_state(payment),
         "status": payment.status,
         "amount": money(external + wallet),
         "cancellation_fee": money(sum((Decimal(str(v)) for v in fees.values()), ZERO)),
@@ -166,6 +169,10 @@ def order_money(order, *, detail=False):
     items = list(order.items.all())
     active = [item for item in items if item.booking.status != Booking.Status.CANCELLED]
     payments, records, refunds, summary = _transactions(order)
+    from .recovery import UNRESOLVED, check_state
+    held = {(p.stage, p.appointment_group_id, p.extra_work_id)
+            for p in payments if check_state(p) in UNRESOLVED}
+    checking = ZERO
     settled = {(p.stage, p.appointment_group_id) for p in payments if p.status == Payment.Status.PAID}
     advance_paid = (Payment.Stage.ADVANCE, None) in settled
     legacy_paid = (Payment.Stage.LEGACY, None) in settled
@@ -192,11 +199,15 @@ def order_money(order, *, detail=False):
         window = checkout_window(order, attempt)
         if window.get("checkout_expired"):
             advance_ready = False
+    if advance_due and (Payment.Stage.ADVANCE, None, None) in held:
+        checking += advance_due
+        advance_ready = False
+        window = {}
     groups = {group.pk: [] for group in order.appointment_groups.all()}
     if not groups:
         groups[None] = []
     extras = defaultdict(lambda: ZERO)
-    separate = extra_total = ZERO
+    separate = separate_checking = extra_total = ZERO
     for item in active:
         booking = item.booking
         groups.setdefault(booking.appointment_group_id, []).append(item)
@@ -210,6 +221,8 @@ def order_money(order, *, detail=False):
                 extras[extra.appointment_group_id] += extra.total_amount
             elif extra.payment_choice == BookingExtraWork.PaymentChoice.SEPARATE:
                 separate += extra.total_amount
+                if any(key[2] == extra.pk for key in held):
+                    separate_checking += extra.total_amount
 
     balance_due = ready_balance = ZERO
     group_money = {}
@@ -224,25 +237,37 @@ def order_money(order, *, detail=False):
         if receipt:
             cash_reviews.append(public_receipt(receipt))
             cash_pending += due
-        ready = (advance_paid and due > ZERO and not receipt
+        under_review = bool(due and not receipt and (
+            (Payment.Stage.BALANCE, group_id, None) in held
+            or (Payment.Stage.BALANCE, None, None) in held
+        ))
+        if under_review:
+            checking += due
+        ready = (advance_paid and due > ZERO and not receipt and not under_review
                  and all(balance_eligible(i.booking) for i in members))
         balance_due += due
         if ready:
             ready_balance += due
         group_money[group_id] = {
-            "cash_review_pending": bool(receipt),
+            "cash_review_pending": bool(receipt), "payment_check_pending": under_review,
             "balance_due": money(due), "balance_paid": paid and bool(members), "ready_for_balance": ready,
         }
 
     if not open_order:
-        separate = ZERO
+        separate = separate_checking = ZERO
+    checking += separate_checking
     legacy_due = order.total_amount if legacy_ready else ZERO
-    due_now = (advance_due if advance_ready else ZERO) + legacy_due + ready_balance + separate
+    if legacy_ready and (Payment.Stage.LEGACY, None, None) in held:
+        checking += legacy_due
+        legacy_ready = False
+    due_now = ((advance_due if advance_ready else ZERO) + (legacy_due if legacy_ready else ZERO)
+               + ready_balance + separate - separate_checking)
     outstanding = advance_due + legacy_due + balance_due + separate
     paid_in_full = open_order and not outstanding and (legacy_paid or (advance_paid and staged))
     summary.update({
         "due_now": money(due_now),
-        "due_later": money(outstanding - due_now - cash_pending - (advance_due if window.get("checkout_expired") else ZERO)),
+        "checking": money(checking),
+        "due_later": money(outstanding - due_now - cash_pending - checking - (advance_due if window.get("checkout_expired") else ZERO)),
         "cash_pending": money(cash_pending),
         "checkout_expired": window.get("checkout_expired", False),
         "outstanding": money(outstanding),
@@ -269,7 +294,7 @@ def order_money(order, *, detail=False):
         "ready_for_advance": advance_ready,
         "ready_for_balance": ready_balance > ZERO,
         "ready_for_legacy_payment": legacy_ready,
-        "ready_for_payment": ready_balance > ZERO or legacy_ready or separate > ZERO,
+        "ready_for_payment": ready_balance > ZERO or legacy_ready or separate > separate_checking,
         "all_services_verified": bool(active) and all(
             completion_verified(item.booking) for item in active
         ),

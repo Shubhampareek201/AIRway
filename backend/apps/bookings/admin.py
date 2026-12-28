@@ -29,6 +29,7 @@ from .models import (
     AppointmentGroup,
     DispatchConfiguration,
     BookingCompletionOTP,
+    BookingFollowUp,
     BookingStartOTPException,
     WorkerOffer,
     BookingQuote,
@@ -207,12 +208,14 @@ class OrderAdmin(ModelAdmin):
 
 @admin.action(description="Mark AIRway unable to fulfil and issue full service refund")
 def mark_unfulfillable_and_refund(modeladmin, request, queryset):
-    from apps.payments.models import PaymentRefund
-    from apps.payments.refunds import request_booking_refunds
+    from .follow_up import queue_refund
 
     cancelled = 0
     for booking in queryset.select_related("customer").prefetch_related("order_item"):
         with transaction.atomic():
+            parent_id = OrderItem.objects.filter(booking=booking).values_list("order_id", flat=True).first()
+            if parent_id:
+                Order.objects.select_for_update().get(pk=parent_id)
             locked = Booking.objects.select_for_update().get(pk=booking.pk)
             if locked.status in (Booking.Status.CANCELLED, Booking.Status.COMPLETED):
                 continue
@@ -295,7 +298,9 @@ def mark_unfulfillable_and_refund(modeladmin, request, queryset):
                         responded_at=timezone.now(),
                     )
                     from apps.bookings.dispatcher import DispatcherService
-                    DispatcherService.dispatch_order(order)
+                    transaction.on_commit(
+                        lambda target=order: DispatcherService.dispatch_order(target), robust=True,
+                    )
             else:
                 WorkerOffer.objects.filter(
                     booking=locked, status=WorkerOffer.Status.PENDING
@@ -304,8 +309,9 @@ def mark_unfulfillable_and_refund(modeladmin, request, queryset):
                     responded_at=timezone.now(),
                 )
 
+            queue_refund(locked, platform=True)
             transaction.on_commit(
-                lambda booking_id=locked.pk: _issue_platform_refund(booking_id)
+                lambda booking_id=locked.pk: _issue_platform_refund(booking_id), robust=True,
             )
             cancelled += 1
 
@@ -317,21 +323,8 @@ def mark_unfulfillable_and_refund(modeladmin, request, queryset):
 
 
 def _issue_platform_refund(booking_id):
-    import logging
-    from apps.payments.models import PaymentRefund
-    from apps.payments.refunds import request_booking_refunds
-
-    try:
-        booking = Booking.objects.get(pk=booking_id)
-        request_booking_refunds(
-            booking,
-            reason=PaymentRefund.Reason.PLATFORM_UNFULFILLED,
-        )
-    except Exception:
-        logging.getLogger(__name__).exception(
-            "Could not initiate platform cancellation refund for booking %s",
-            booking_id,
-        )
+    from apps.bookings.follow_up import run_refund
+    run_refund(booking_id)
 
 
 class BookingVariableCostInline(TabularInline):
@@ -1207,3 +1200,53 @@ class BookingFinanceReconciliationAdmin(ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(BookingFollowUp)
+class BookingFollowUpAdmin(ModelAdmin):
+    list_display = ("id", "service_link", "kind", "reason", "state", "customer_requested_at",
+                    "attempts", "updated_at")
+    list_filter = ("kind", "state", "reason")
+    search_fields = ("=booking__id", "=booking__order_item__order_id")
+    readonly_fields = tuple(f.name for f in BookingFollowUp._meta.fields)
+    ordering = ("-updated_at",)
+    actions = ["retry_matching"]
+
+    def get_queryset(self, request):
+        qs = super().get_queryset(request).select_related("booking")
+        match = getattr(request, "resolver_match", None)
+        if match and (match.url_name or "").endswith("_changelist") and not request.GET.get("state__exact"):
+            qs = qs.exclude(state=BookingFollowUp.State.DONE)
+        return qs
+
+    @admin.display(description="Service")
+    def service_link(self, obj):
+        return format_html('<a href="{}">Booking #{}</a>',
+                           reverse("admin:bookings_booking_change", args=[obj.booking_id]), obj.booking_id)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_dispatch_permission(self, request):
+        return request.user.has_perm("bookings.change_booking")
+
+    @admin.action(description="Retry matching for future appointments", permissions=["dispatch"])
+    def retry_matching(self, request, queryset):
+        from .dispatcher import DispatcherService
+        qs = queryset.filter(
+            kind=BookingFollowUp.Kind.DISPATCH, state=BookingFollowUp.State.OPEN,
+            booking__scheduled_at__gt=timezone.now(), booking__assignment__isnull=True,
+            booking__status__in=(Booking.Status.PENDING, Booking.Status.CONFIRMED),
+        )
+        count = 0
+        for case in list(qs[:100]):
+            offers = DispatcherService.dispatch_offers(case.booking)
+            self.log_change(request, case, f"Retried matching. {len(offers)} offers created.")
+            count += len(offers)
+        self.message_user(request, f"Created {count} new offers. No booking was cancelled or charged.")

@@ -73,7 +73,11 @@ def _process_verified_payment(
         })
 
     with transaction.atomic():
+        if payment.order_id:
+            Order.objects.select_for_update().only("pk").get(pk=payment.order_id)
         payment = Payment.objects.select_for_update().get(pk=payment.pk)
+        if razorpay_order_id and payment.razorpay_order_id != razorpay_order_id:
+            return Response({"detail": "Payment attempt changed. Refresh the order."}, status=409)
         if payment.status in [Payment.Status.PAID, Payment.Status.REFUNDED]:
             if _record_gateway_fee_snapshot(payment, gateway_fee_paise, gateway_tax_paise):
                 payment.save(update_fields=[
@@ -533,7 +537,12 @@ def _process_verified_payment(
                         parent_order.status = Order.Status.AWAITING_ASSIGNMENT
                         parent_order.save(update_fields=["status", "updated_at"])
                     from apps.bookings.dispatcher import DispatcherService
-                    DispatcherService.dispatch_order(parent_order)
+                    # A matching failure must not roll back a verified capture.
+                    try:
+                        with transaction.atomic():
+                            DispatcherService.dispatch_order(parent_order)
+                    except Exception:
+                        logger.exception("Dispatch deferred for paid order %s", parent_order.pk)
                 message = f"Your advance payment for AIRway order #{parent_order.id} was received. We are arranging your services."
             elif payment.stage == Payment.Stage.BALANCE:
                 from apps.bookings.models import BookingExtraWork
