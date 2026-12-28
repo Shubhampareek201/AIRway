@@ -2,8 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:airway/features/location/presentation/address_picker_screen.dart';
 import 'package:airway/features/location/presentation/location_widgets.dart';
 import 'package:airway/core/theme/airway_colors.dart';
-import 'package:airway/core/theme/airway_spacing.dart';
-import 'package:airway/core/theme/airway_typography.dart';
+import 'package:airway/core/widgets/customer_ui.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:intl/intl.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
@@ -12,7 +11,7 @@ import 'package:airway/features/booking/presentation/customer_order_screen.dart'
 import 'package:airway/features/booking/presentation/booking_schedule_screen.dart';
 import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
 import 'package:airway/features/booking/presentation/cart_item_preferences_screen.dart';
-import 'package:airway/core/localization/airway_text.dart' as airway_localization;
+import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/features/wallet/wallet_policy.dart';
 
 class CustomerCartScreen extends StatefulWidget {
@@ -22,12 +21,12 @@ class CustomerCartScreen extends StatefulWidget {
 }
 
 class _CustomerCartScreenState extends State<CustomerCartScreen> {
-  static const violet = AirwayColors.primary;
+  static const accent = AirwayColors.primary;
   static const ink = AirwayColors.text;
-  static const sub = AirwayColors.textSecondary;
+  static const sub = CustomerUi.sub;
   static const bg = AirwayColors.background;
   static const pale = AirwayColors.primarySoft;
-  static const line = AirwayColors.border;
+  static const line = CustomerUi.line;
 
   Map<String, dynamic>? cart;
   bool loading = true;
@@ -69,20 +68,9 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
 
   double number(dynamic value) => double.tryParse(value?.toString() ?? '') ?? 0;
 
-  Map<String, List<Map<String, dynamic>>> get scheduleGroups {
-    final groups = <String, List<Map<String, dynamic>>>{};
-    for (final item in items) {
-      final id = item['id'] as int;
-      final date = dates[id];
-      final time = times[id];
-      if (!_slotConfirmed.contains(id) || date == null || time == null) continue;
-      final slot = DateTime(date.year, date.month, date.day, time.hour, time.minute);
-      groups.putIfAbsent(slot.toIso8601String(), () => []).add(item);
-    }
-    return groups;
-  }
-
   Future<void> applyScheduleToAll(int sourceId) async {
+    if (busy) return;
+    var saving = false;
     final date = dates[sourceId];
     final time = times[sourceId];
     if (date == null || time == null || !_slotConfirmed.contains(sourceId)) return;
@@ -151,6 +139,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       }
 
       if (!mounted) return;
+      saving = true;
       // Persist every validated line before showing the shared schedule
       // as saved. Checkout still performs its own final availability check.
       for (final item in items) {
@@ -188,7 +177,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
         busy = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(airway_localization.AirwayText.tr(
+        SnackBar(content: Text(AirwayText.tr(
           'This shared time is available for every service.',
           'यह साझा समय सभी सेवाओं के लिए उपलब्ध है।',
         ))),
@@ -196,9 +185,13 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
-      );
+      if (saving) {
+        await loadCart();
+        _notice(AirwayText.tr('Could not save all times. Review your schedule again.',
+            'सभी समय सेव नहीं हुए। शेड्यूल फिर से जाँचें।'));
+      } else {
+        _notice(e.toString().replaceFirst('Exception: ', ''));
+      }
     }
   }
 
@@ -217,7 +210,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       if (!mounted) return;
       setState(() => busy = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(airway_localization.AirwayText.tr(
+        SnackBar(content: Text(AirwayText.tr(
           'Could not save your scheduling preference. Please try again.',
           'शेड्यूलिंग विकल्प सेव नहीं हुआ। कृपया दोबारा कोशिश करें।',
         ))),
@@ -226,160 +219,125 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
   }
 
   Widget scheduleModeCard() {
-    if (items.length < 2) return const SizedBox.shrink();
-    final sameAppointment = _scheduleMode == 'same_appointment';
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            airway_localization.AirwayText.tr(
-              'How would you like to schedule?',
-              'आप सेवाओं का समय कैसे रखना चाहेंगे?',
+    final t = AirwayText.tr;
+    final shared = _scheduleMode == 'same_appointment';
+    return CustomerPanel(child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(t('Appointments', 'अपॉइंटमेंट'), style: CustomerUi.heading),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final option in [
+            ('separate', t('Separate visits', 'अलग-अलग समय')),
+            ('same_appointment', t('One visit', 'एक समय')),
+          ])
+            ChoiceChip(
+              selected: _scheduleMode == option.$1,
+              selectedColor: pale, backgroundColor: Colors.white,
+              side: const BorderSide(color: line), checkmarkColor: accent,
+              label: Text(option.$2, style: CustomerUi.action),
+              onSelected: busy ? null : (_) => setScheduleMode(option.$1),
             ),
-            style: const TextStyle(
-              color: ink, fontWeight: FontWeight.w900, fontSize: 14,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                label: Text(airway_localization.AirwayText.tr(
-                  'One appointment for all',
-                  'सभी सेवाओं के लिए एक समय',
-                )),
-                selected: sameAppointment,
-                onSelected: busy ? null : (_) {
-                  setScheduleMode('same_appointment');
-                },
-                selectedColor: AirwayColors.primarySoft,
-                labelStyle: TextStyle(
-                  color: sameAppointment ? violet : ink,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 11,
-                ),
-              ),
-              ChoiceChip(
-                label: Text(airway_localization.AirwayText.tr(
-                  'Different appointments',
-                  'अलग-अलग समय',
-                )),
-                selected: !sameAppointment,
-                onSelected: busy ? null : (_) {
-                  setScheduleMode('separate');
-                },
-                selectedColor: AirwayColors.primarySoft,
-                labelStyle: TextStyle(
-                  color: !sameAppointment ? violet : ink,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 11,
-                ),
-              ),
+        ]),
+        AnimatedSize(
+          alignment: Alignment.topLeft, duration: CustomerUi.motion(context),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const SizedBox(height: 4),
+            Text(shared
+                ? t('Pick a time, then apply it to all services for one professional.',
+                    'समय चुनें और एक ही प्रोफ़ेशनल के लिए सभी सेवाओं पर लागू करें।')
+                : t('Choose a time for each service. Each visit has its own balance.',
+                    'हर सेवा का समय अलग चुनें। हर अपॉइंटमेंट की शेष राशि अलग है।'),
+                style: CustomerUi.detail),
+            if (shared) ...[
+              const SizedBox(height: 14),
+              _messageField(_sharedGroupMessageController),
             ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            sameAppointment
-              ? airway_localization.AirwayText.tr(
-                  'Choose one time for all services. AIRway will assign one qualified professional to handle every service in this appointment.',
-                  'सभी सेवाओं के लिए एक समय चुनें। AIRway इस अपॉइंटमेंट की सभी सेवाओं के लिए एक योग्य प्रोफेशनल नियुक्त करेगा।',
-                )
-              : airway_localization.AirwayText.tr(
-                  'Choose a date and time separately for each service.',
-                  'हर सेवा के लिए अलग तारीख और समय चुनें।',
-                ),
-            style: const TextStyle(color: sub, fontSize: 11, height: 1.4),
-          ),
-          if (sameAppointment) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: _sharedGroupMessageController,
-              maxLength: 500,
-              maxLines: 2,
-              decoration: InputDecoration(
-                labelText: airway_localization.AirwayText.tr(
-                  'Message for your professional (optional)',
-                  'प्रोफेशनल के लिए संदेश (वैकल्पिक)',
-                ),
-                hintText: airway_localization.AirwayText.tr(
-                  'Share one helpful instruction for this appointment',
-                  'इस अपॉइंटमेंट के लिए कोई ज़रूरी निर्देश लिखें',
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                counterText: '',
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
+          ]),
+        ),
+      ],
+    ));
   }
 
-  Widget scheduleOverviewCard() {
-    final groups = scheduleGroups;
-    if (groups.isEmpty) return const SizedBox.shrink();
-    final entries = groups.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AirwayColors.surfaceVariant,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _messageField(TextEditingController controller) => TextField(
+    controller: controller, enabled: !busy, minLines: 1, maxLines: 3, maxLength: 500,
+    decoration: InputDecoration(
+      hintText: AirwayText.tr('Instructions for your professional (optional)',
+          'प्रोफ़ेशनल के लिए निर्देश (वैकल्पिक)'),
+      hintStyle: CustomerUi.detail,
+      prefixIcon: const Icon(Icons.notes_rounded, size: 19),
+      counterText: '',
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+  );
+
+  DateTime? _start(int id) {
+    final day = dates[id];
+    final time = times[id];
+    if (day == null || time == null || !_slotConfirmed.contains(id)) return null;
+    return DateTime(day.year, day.month, day.day, time.hour, time.minute);
+  }
+
+  bool _hasTime(Map<String, dynamic> item) {
+    final id = item['id'] as int;
+    final start = _start(id);
+    if (start == null || !start.isAfter(DateTime.now())) return false;
+    if (item['booking_mode'] != 'pickup_drop') return true;
+    final drop = dropTimes[id];
+    return drop != null &&
+        drop.hour * 60 + drop.minute > start.hour * 60 + start.minute;
+  }
+
+  String _timeLabel(int id) {
+    final when = _start(id)!;
+    return '${DateFormat('EEE, d MMM').format(when)} · ${times[id]!.format(context)}';
+  }
+
+  // In shared mode let the customer choose the source when existing slots
+  // disagree. Never overwrite a different service's time just by tapping Next.
+  Future<void> _pickSharedTime(List<Map<String, dynamic>> scheduled) async {
+    final t = AirwayText.tr;
+    final source = await showModalBottomSheet<int>(
+      context: context, showDragHandle: true, useSafeArea: true,
+      builder: (sheet) => SafeArea(top: false, child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
         children: [
-          Row(children: [
-            const Icon(Icons.event_available_rounded, color: violet),
-            const SizedBox(width: 9),
-            Expanded(child: Text(airway_localization.AirwayText.tr('Your schedule', 'आपका शेड्यूल'), style: TextStyle(color: ink, fontWeight: FontWeight.w900, fontSize: 15))),
-            Text(airway_localization.AirwayText.tr('${groups.length} time slots', '${groups.length} समय स्लॉट'), style: const TextStyle(color: violet, fontWeight: FontWeight.w800, fontSize: 12)),
-          ]),
-          const SizedBox(height: 5),
-          Text(airway_localization.AirwayText.tr('${_slotConfirmed.length} of ${items.length} services scheduled', '${items.length} में से ${_slotConfirmed.length} सेवाएँ शेड्यूल हुईं'), style: const TextStyle(color: sub, fontSize: 12)),
-          const SizedBox(height: 10),
-          for (final entry in entries) ...[
-            const Divider(height: 12, color: line),
-            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.schedule_rounded, color: violet, size: 18),
-              const SizedBox(width: 9),
-              Expanded(child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    DateFormat('EEE, dd MMM').format(DateTime.parse(entry.key)) +
-                    ' · ' + TimeOfDay.fromDateTime(DateTime.parse(entry.key)).format(context),
-                    style: const TextStyle(color: ink, fontWeight: FontWeight.w800, fontSize: 12),
-                  ),
-                  Text(
-                    entry.value.map((item) => item['service_title']?.toString() ?? 'Service').join(' · '),
-                    style: const TextStyle(color: sub, fontSize: 11),
-                  ),
-                ],
-              )),
-              Text('${entry.value.length}', style: const TextStyle(color: violet, fontWeight: FontWeight.w900)),
-            ]),
-          ],
+          Text(t('Use one time for all services', 'सभी सेवाओं के लिए एक समय चुनें'),
+              style: CustomerUi.heading),
+          const SizedBox(height: 6),
+          Text(t('We’ll check availability before updating your visits.',
+              'समय बदलने से पहले सभी सेवाओं की उपलब्धता जाँची जाएगी।'),
+              style: CustomerUi.detail),
+          for (final item in scheduled)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const CustomerIcon(Icons.event_available_rounded),
+              title: Text(_timeLabel(item['id'] as int), style: CustomerUi.title),
+              subtitle: Text([
+                item['service_title']?.toString() ?? t('Service', 'सेवा'),
+                if (item['booking_mode'] == 'pickup_drop')
+                  t('Drop-off ${dropTimes[item['id']]!.format(context)}',
+                    'ड्रॉप-ऑफ़ ${dropTimes[item['id']]!.format(context)}'),
+              ].join(' · '), style: CustomerUi.detail),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.pop(sheet, item['id'] as int),
+            ),
         ],
-      ),
+      )),
     );
+    if (source != null && mounted && !busy) await applyScheduleToAll(source);
+  }
+
+  void _notice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> loadCart() async {
+    if (busy || (loading && cart != null)) return;
     dates.clear();
     times.clear();
     dropTimes.clear();
@@ -387,7 +345,9 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     setState(() { loading = true; error = null; });
     try {
       final value = await BookingApi.getCart();
-      _scheduleMode = value['schedule_mode']?.toString() == 'same_appointment'
+      if (!mounted) return;
+      _scheduleMode = (value['items'] as List? ?? []).length > 1 &&
+          value['schedule_mode']?.toString() == 'same_appointment'
           ? 'same_appointment'
           : 'separate';
       CustomerCartState.updateFromCart(value);
@@ -408,7 +368,9 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
         final savedDrop = DateTime.tryParse(
           savedSchedule['drop_scheduled_at']?.toString() ?? '',
         )?.toLocal();
-        if (savedStart != null && savedStart.isAfter(DateTime.now())) {
+        if (savedStart != null && savedStart.isAfter(DateTime.now()) &&
+            (row['booking_mode'] != 'pickup_drop' ||
+              (savedDrop != null && savedDrop.isAfter(savedStart)))) {
           dates[id] = DateTime(savedStart.year, savedStart.month, savedStart.day);
           times[id] = TimeOfDay.fromDateTime(savedStart);
           _slotConfirmed.add(id);
@@ -429,7 +391,23 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     }
   }
 
-  Future<void> removeItem(int id) async {
+  Future<void> removeItem(int id, String title) async {
+    if (busy) return;
+    final t = AirwayText.tr;
+    final remove = await showDialog<bool>(
+      context: context, builder: (dialog) => AlertDialog(
+        scrollable: true, title: Text(t('Remove this service?', 'यह सेवा हटाएँ?')),
+        content: Text(title),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false),
+              child: Text(t('Keep', 'रखें'))),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true),
+              style: FilledButton.styleFrom(backgroundColor: AirwayColors.error),
+              child: Text(t('Remove', 'हटाएँ'))),
+        ],
+      ),
+    );
+    if (remove != true || !mounted || busy) return;
     setState(() => busy = true);
     try {
       final value = await BookingApi.deleteCartItem(id);
@@ -447,7 +425,9 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
         busy = false;
       });
     } catch (e) {
-      if (mounted) setState(() { busy = false; error = e.toString(); });
+      if (!mounted) return;
+      setState(() => busy = false);
+      _notice(t('Could not remove the service. Try again.', 'सेवा हट नहीं सकी। फिर कोशिश करें।'));
     }
   }
 
@@ -484,7 +464,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     final addressId = int.tryParse(cart?['address']?.toString() ?? '');
     if (selectedItem == null || serviceId == null || addressId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(airway_localization.AirwayText.tr('Select a valid service and address first.', 'पहले सही सेवा और पता चुनें।'))),
+        SnackBar(content: Text(AirwayText.tr('Select a valid service and address first.', 'पहले सही सेवा और पता चुनें।'))),
       );
       return;
     }
@@ -496,6 +476,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     final result = await Navigator.of(context).push<BookingScheduleResult>(
       MaterialPageRoute(
         builder: (_) => BookingScheduleScreen(
+          serviceTitle: item['service_title']?.toString(),
           serviceId: serviceId,
           addressId: addressId,
           variantId: int.tryParse(item['variant']?.toString() ?? ''),
@@ -506,13 +487,14 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
           ),
           cartItemId: id,
           initialDate: previousDate,
-          initialTime: previousTime,
+          initialTime: _slotConfirmed.contains(id) ? previousTime : null,
           initialDropTime: previousDrop,
         ),
       ),
     );
 
-    if (result == null || !mounted) return;
+    if (result == null || !mounted || busy) return;
+    setState(() => busy = true);
     final scheduleData = <String, dynamic>{
       'scheduled_at': result.scheduledAt.toUtc().toIso8601String(),
     };
@@ -531,11 +513,13 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       if (!mounted) return;
       setState(() {
         cart = updatedCart;
+        busy = false;
       });
     } catch (e) {
       if (!mounted) return;
+      setState(() => busy = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(airway_localization.AirwayText.tr(
+        SnackBar(content: Text(AirwayText.tr(
           'Could not save this time. Please try again.',
           'यह समय सेव नहीं हो पाया। कृपया दोबारा कोशिश करें।',
         ))),
@@ -559,9 +543,16 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
   }
 
   Future<void> checkout() async {
-    if (items.isEmpty) return;
+    if (busy || loading || items.isEmpty) return;
+    final expired = items.where((item) => !_hasTime(item)).firstOrNull;
+    if (expired != null) {
+      _notice(AirwayText.tr('Please choose a new time for this service.',
+          'इस सेवा के लिए नया समय चुनें।'));
+      await chooseSchedule(expired['id'] as int);
+      return;
+    }
     if (cart?['address'] == null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(airway_localization.AirwayText.tr('Please select a service address first.', 'पहले सेवा का पता चुनें।'))));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Please select a service address first.', 'पहले सेवा का पता चुनें।'))));
       return;
     }
     setState(() => busy = true);
@@ -633,9 +624,8 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
             ? _sharedGroupMessageController.text.trim()
             : '',
       );
-      CustomerCartState.itemCount.value = 0;
+      CustomerCartState.clear();
       if (!mounted) return;
-      setState(() => busy = false);
       final preview = cart?['campaign_preview'];
       final changed = preview is Map && ['total_amount', 'advance_amount', 'discount_amount', 'tax_amount']
           .any((key) => result[key] != null && paise(preview[key]) != paise(result[key]));
@@ -643,19 +633,19 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          icon: const Icon(Icons.check_circle_rounded, color: violet, size: 48),
+          icon: const Icon(Icons.check_circle_rounded, color: accent, size: 48),
           scrollable: true,
-          title: Text(changed ? 'Order placed · Price updated' : airway_localization.AirwayText.tr('Order placed', 'ऑर्डर दे दिया गया')),
+          title: Text(changed ? 'Order placed · Price updated' : AirwayText.tr('Order placed', 'ऑर्डर दे दिया गया')),
           content: Text([
             'Order #${result['order_id']} · ${rupees(result['total_amount'])}',
             if (changed) 'Your price or offer changed at checkout. Review the updated amounts before paying.',
             if (result['advance_amount'] != null)
               'Advance ${rupees(result['advance_amount'])} · Later ${rupees(result['balance_amount'])}',
-            airway_localization.AirwayText.tr('No payment taken. Pay the advance online to start worker matching.', 'अभी कोई भुगतान नहीं लिया गया है। प्रोफ़ेशनल ढूँढना शुरू करने के लिए अग्रिम भुगतान ऑनलाइन करें।'),
+            AirwayText.tr('No payment taken. Pay the advance online to start worker matching.', 'अभी कोई भुगतान नहीं लिया गया है। प्रोफ़ेशनल ढूँढना शुरू करने के लिए अग्रिम भुगतान ऑनलाइन करें।'),
           ].join('\n\n'),
             textAlign: TextAlign.center,
           ),
-          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(airway_localization.AirwayText.tr('Continue', 'जारी रखें')))],
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(AirwayText.tr('Continue', 'जारी रखें')))],
         ),
       );
       if (mounted) {
@@ -668,215 +658,246 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => busy = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(airway_localization.AirwayText.tr('Checkout failed: $e', 'चेकआउट विफल: $e'))));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Checkout failed: $e', 'चेकआउट विफल: $e'))));
       }
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: bg,
-    appBar: AppBar(
-      elevation: 0,
-      scrolledUnderElevation: 0,
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final lines = items;
+    return Scaffold(
       backgroundColor: bg,
-      foregroundColor: ink,
-      titleSpacing: 20,
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(airway_localization.AirwayText.tr('My Cart', 'मेरी कार्ट'), style: AirwayText.titleLarge.copyWith(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
-          Text(airway_localization.AirwayText.tr('Review your services', 'अपनी सेवाओं की समीक्षा करें'), style: TextStyle(fontSize: 11, color: sub, fontWeight: FontWeight.w500)),
-        ],
-      ),
-      actions: [
+      appBar: CustomerUi.bar(t('My Cart', 'मेरी कार्ट'), actions: [
         IconButton(
-          tooltip: airway_localization.AirwayText.tr('Refresh cart', 'कार्ट रीफ़्रेश करें'),
-          onPressed: loading ? null : loadCart,
-          icon: const Icon(Icons.refresh_rounded),
+          tooltip: t('Refresh cart', 'कार्ट रीफ़्रेश करें'),
+          onPressed: loading || busy ? null : loadCart,
+          icon: const Icon(Icons.refresh_rounded, size: 21),
         ),
         const SizedBox(width: 6),
-      ],
-    ),
-    body: loading
-      ? const Center(child: CircularProgressIndicator(color: violet))
-      : error != null
-        ? emptyState('Could not load your cart', error!, Icons.error_outline_rounded, loadCart)
-        : items.isEmpty
-          ? emptyState('Your cart is empty', 'Find a service you need and add it here.', Icons.shopping_bag_outlined, () => Navigator.pop(context))
-          : cartBody(),
-  );
+      ]),
+      body: SafeArea(top: false, child: CustomerUi.frame(
+        loading ? const Center(child: CircularProgressIndicator(color: accent))
+          : error != null || lines.isEmpty ? ListView(children: [
+              if (error != null)
+                CustomerMessage(
+                  icon: Icons.cloud_off_outlined,
+                  title: t('Could not load your cart', 'कार्ट लोड नहीं हुई'),
+                  detail: t('Check your connection and try again.', 'कनेक्शन जाँचें और फिर कोशिश करें।'),
+                  action: t('Retry', 'फिर कोशिश करें'), onPressed: loadCart,
+                )
+              else
+                CustomerMessage(
+                  icon: Icons.shopping_bag_outlined,
+                  title: t('Your cart is empty', 'आपकी कार्ट खाली है'),
+                  detail: t('Add a service to choose a visit and see your payment split.',
+                      'समय चुनने और भुगतान की जानकारी के लिए सेवा जोड़ें।'),
+                  action: t('Go back', 'वापस जाएँ'), onPressed: () => Navigator.maybePop(context),
+                ),
+            ])
+          : cartBody(lines),
+      )),
+    );
+  }
 
-  Widget cartBody() {
-    final subtotal = number(cart?['subtotal']);
+  Widget cartBody(List<Map<String, dynamic>> lines) {
+    final t = AirwayText.tr;
     final preview = Map<String, dynamic>.from(cart?['campaign_preview'] as Map? ?? const {});
-    final terms = preview['cancellation_policy'];
-    final hours = terms is Map ? int.tryParse(terms['late_window_hours'].toString()) ?? 0 : 0;
-    final fee = terms is Map ? int.tryParse(terms['late_fee_percent'].toString()) ?? 0 : 0;
-    final previewSubtotal = number(preview['subtotal']);
-    final discount = number(preview['discount_amount']);
-    final tax = number(preview['tax_amount']);
-    final total = number(preview['total_amount']);
-    final advance = number(preview['advance_amount']);
-    final balance = number(preview['balance_amount']);
-    final percent = double.tryParse(preview['advance_percentage']?.toString() ?? '');
-    String percentLabel(double? value) => value == null ? '' :
-        ' · ${value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}%';
-    final advanceLabel = percentLabel(percent);
-    final balanceLabel = percentLabel(percent == null ? null : 100.0 - percent);
-    final scheduledCount = _slotConfirmed.where((id) => items.any((item) => item['id'] == id)).length;
+    final scheduled = <Map<String, dynamic>>[];
+    final missing = <Map<String, dynamic>>[];
+    for (final item in lines) {
+      (_hasTime(item) ? scheduled : missing).add(item);
+    }
+    final shared = lines.length > 1 && _scheduleMode == 'same_appointment';
+    final commonTime = missing.isEmpty &&
+        scheduled.map((item) => _start(item['id'] as int)).toSet().length == 1;
+    final nextPickup = missing.where((row) => row['booking_mode'] == 'pickup_drop').firstOrNull;
+    final hasPickupTime = scheduled.any((row) => row['booking_mode'] == 'pickup_drop');
+    final next = shared && !hasPickupTime && nextPickup != null
+        ? nextPickup : missing.firstOrNull;
+    final addressId = int.tryParse('${cart?['address']}');
+    final priceReady = ['total_amount', 'advance_amount', 'balance_amount']
+        .every((key) => parsePaise(preview[key]) != null);
+    final String label;
+    final VoidCallback proceed;
+    if (addressId == null || !addresses.any((row) => row['id'] == addressId)) {
+      label = t('Choose address', 'पता चुनें');
+      proceed = () => _chooseCartAddress(null);
+    } else if (shared && !commonTime && scheduled.isNotEmpty &&
+        (nextPickup == null || hasPickupTime)) {
+      label = t('Use one time', 'एक समय चुनें');
+      proceed = () => _pickSharedTime(scheduled);
+    } else if (next != null) {
+      label = t('Choose time', 'समय चुनें');
+      proceed = () => chooseSchedule(next['id'] as int);
+    } else if (!priceReady) {
+      label = t('Refresh price', 'कीमत जाँचें');
+      proceed = loadCart;
+    } else {
+      label = t('Place order', 'ऑर्डर करें');
+      proceed = checkout;
+    }
+    final footer = _footer(label, proceed, preview);
+    final inline = MediaQuery.viewInsetsOf(context).bottom > 0 ||
+        MediaQuery.sizeOf(context).height < 460;
     return Column(children: [
-      Expanded(
+      Expanded(child: RefreshIndicator(
+        onRefresh: loadCart, color: accent,
+        notificationPredicate: (n) => !busy && n.depth == 0,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
           children: [
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                gradient: AirwayColors.heroGradient,
-                borderRadius: BorderRadius.circular(AirwaySpacing.cardRadius),
-                boxShadow: [BoxShadow(color: violet.withValues(alpha: .10), blurRadius: 22, offset: const Offset(0, 10))],
-              ),
-              child: Stack(children: [
-                Positioned(right: -12, top: -18, child: Icon(Icons.shopping_bag_rounded, size: 105, color: AirwayColors.primary.withValues(alpha: .08))),
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(color: AirwayColors.primarySoft, borderRadius: BorderRadius.circular(30)),
-                    child: Text(items.length.toString() + (items.length == 1 ? ' SERVICE ADDED' : ' SERVICES ADDED'),
-                      style: const TextStyle(color: AirwayColors.primary, fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1)),
-                  ),
-                  const SizedBox(height: 13),
-                  Text(airway_localization.AirwayText.tr('Your home,\nyour services.', 'आपका घर,\nआपकी सेवाएँ।'), style: TextStyle(color: AirwayColors.text, fontSize: 25, height: 1.12, fontWeight: FontWeight.w900)),
-                  const SizedBox(height: 7),
-                  Text(airway_localization.AirwayText.tr('A few quick details and we’ll take it from here.', 'कुछ ज़रूरी जानकारी दें, बाकी हम संभाल लेंगे।'),
-                    style: TextStyle(color: AirwayColors.textSecondary, fontSize: 12)),
-                  const SizedBox(height: 17),
-                  Row(children: [
-                    _heroMetric(Icons.calendar_month_rounded, scheduledCount.toString() + '/' + items.length.toString(), 'Scheduled'),
-                    const SizedBox(width: 10),
-                    _heroMetric(Icons.currency_rupee_rounded, subtotal.toStringAsFixed(2), 'Cart value'),
-                  ]),
-                ]),
-              ]),
-            ),
-            const SizedBox(height: 18),
             addressCard(),
-            const SizedBox(height: 16),
-            scheduleModeCard(),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(child: Text(airway_localization.AirwayText.tr('Your services', 'आपकी सेवाएँ'), style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: ink))),
-              Text(items.length.toString() + ' items', style: const TextStyle(color: sub, fontSize: 12, fontWeight: FontWeight.w700)),
-            ]),
-            const SizedBox(height: 5),
-            Text(airway_localization.AirwayText.tr('Tap a service to view details or update your preferences.', 'विवरण देखने या पसंद बदलने के लिए किसी सेवा पर टैप करें।'), style: TextStyle(fontSize: 12, color: sub)),
-            const SizedBox(height: 13),
-            scheduleOverviewCard(),
-            for (final item in items) ...[itemCard(item), const SizedBox(height: 13)],
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22), border: Border.all(color: line)),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Icon(Icons.receipt_long_rounded, color: violet, size: 20),
-                  SizedBox(width: 9),
-                  Text(airway_localization.AirwayText.tr('Price summary', 'कीमत का सारांश'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ink)),
-                ]),
-                const SizedBox(height: 16),
-                priceRow(airway_localization.AirwayText.tr('Service subtotal', 'सेवा उप-योग'), '₹' + previewSubtotal.toStringAsFixed(2)),
-                if (discount > 0) ...[
-                  priceRow(airway_localization.AirwayText.tr('Offer savings', 'ऑफ़र की बचत'), '−₹' + discount.toStringAsFixed(2)),
-                  for (final campaign in (preview['applied_campaigns'] as List? ?? const []))
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Text(
-                        campaign is Map ? offerLine(Map<String, dynamic>.from(campaign)) : 'Offer applied',
-                        style: const TextStyle(color: AirwayColors.success, fontSize: 10, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                ],
-                priceRow(airway_localization.AirwayText.tr('Taxes', 'टैक्स'), '₹' + tax.toStringAsFixed(2)),
-                const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(color: line)),
-                priceRow(airway_localization.AirwayText.tr('Order total', 'ऑर्डर कुल'), '₹' + total.toStringAsFixed(2)),
-                const SizedBox(height: 8),
-                priceRow(airway_localization.AirwayText.tr('Online advance$advanceLabel', 'ऑनलाइन अग्रिम$advanceLabel'), rupees(preview['advance_amount'])),
-                priceRow(airway_localization.AirwayText.tr('Balance later$balanceLabel', 'शेष राशि बाद में$balanceLabel'), '₹' + balance.toStringAsFixed(2)),
-                const SizedBox(height: 8),
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Icon(Icons.account_balance_wallet_outlined, size: 16, color: violet),
-                  const SizedBox(width: 7),
-                  Expanded(child: Text(WalletPolicy.advance,
-                      style: const TextStyle(fontSize: 12, height: 1.35, color: violet, fontWeight: FontWeight.w600))),
-                ]),
-                const SizedBox(height: 6),
-                Text(airway_localization.AirwayText.tr('Offers are checked at checkout. Each appointment has its own balance.', 'चेकआउट पर ऑफ़र जाँचे जाएँगे। हर अपॉइंटमेंट की शेष राशि अलग है।'), style: const TextStyle(fontSize: 11, height: 1.4, color: sub)),
-                if (hours > 0 && fee > 0) ...[
-                  const SizedBox(height: 8),
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Icon(Icons.schedule_outlined, size: 16, color: sub),
-                    const SizedBox(width: 7),
-                    Expanded(child: Text(airway_localization.AirwayText.tr(
-                      'Cancel within $hours h of the start and $fee% of that service’s paid advance is kept.',
-                      'सेवा शुरू होने से पहले अंतिम $hours घंटे में रद्द करने पर उस सेवा के अग्रिम से $fee% कटेगा।',
-                    ), style: const TextStyle(fontSize: 12, height: 1.4, color: ink))),
-                  ]),
-                ],
-              ]),
+            if (lines.length > 1) ...[const SizedBox(height: 14), scheduleModeCard()],
+            const SizedBox(height: 20),
+            Wrap(alignment: WrapAlignment.spaceBetween, spacing: 10, runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(t('Your services', 'आपकी सेवाएँ'), style: CustomerUi.heading),
+                Text(t('${scheduled.length}/${lines.length} scheduled',
+                    '${scheduled.length}/${lines.length} समय तय'), style: CustomerUi.action),
+              ],
             ),
+            const SizedBox(height: 9),
+            if (lines.length > 1) ...[
+              TweenAnimationBuilder<double>(
+                duration: CustomerUi.motion(context, 280), curve: Curves.easeOutCubic,
+                tween: Tween(end: scheduled.length / lines.length),
+                builder: (_, value, _) => LinearProgressIndicator(
+                  value: value, minHeight: 4, color: accent, backgroundColor: pale,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            for (final item in lines)
+              Padding(key: ValueKey(item['id']), padding: const EdgeInsets.only(bottom: 12),
+                child: itemCard(item)),
+            if (lines.length > 1 && scheduled.isNotEmpty) _scheduleSummary(scheduled, shared && commonTime),
+            if (priceReady) _priceSummary(preview)
+            else CustomerMessage(
+              icon: Icons.receipt_long_outlined, title: t('Price unavailable', 'कीमत उपलब्ध नहीं है'),
+              detail: t('Refresh the estimate before placing your order.', 'ऑर्डर से पहले कीमत जाँचें।'),
+              action: t('Retry', 'फिर कोशिश करें'), onPressed: () { if (!busy) loadCart(); },
+            ),
+            if (inline) footer,
           ],
         ),
-      ),
-      Container(
-        padding: const EdgeInsets.fromLTRB(18, 13, 18, 14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: const Border(top: BorderSide(color: line)),
-          boxShadow: [BoxShadow(color: AirwayColors.ink.withOpacity(.06), blurRadius: 18, offset: const Offset(0, -5))],
-        ),
-        child: SafeArea(top: false, child: Row(children: [
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(airway_localization.AirwayText.tr('ADVANCE', 'अग्रिम'), style: TextStyle(color: sub, fontSize: 10, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 2),
-              FittedBox(fit: BoxFit.scaleDown, child: Text('₹' + advance.toStringAsFixed(2), style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w900, color: ink))),
-          ])),
-          const SizedBox(width: 12),
-          Expanded(flex: 2, child: SizedBox(
-            height: 52,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: violet,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                elevation: 0,
-              ),
-              onPressed: busy ? null : checkout,
-              child: busy
-                ? const SizedBox(height: 19, width: 19, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Flexible(child: Text(airway_localization.AirwayText.tr('Place order', 'ऑर्डर करें'), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13))),
-                    SizedBox(width: 7),
-                    Icon(Icons.arrow_forward_rounded, size: 18),
-                  ]),
-            ),
-          )),
-        ])),
-      ),
+      )),
+      if (!inline) footer,
     ]);
   }
 
-  Widget _heroMetric(IconData icon, String value, String label) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-    decoration: BoxDecoration(color: Colors.white.withOpacity(.14), borderRadius: BorderRadius.circular(13)),
-    child: Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(icon, color: AirwayColors.primary, size: 17),
-      const SizedBox(width: 7),
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(value, style: const TextStyle(color: AirwayColors.primary, fontWeight: FontWeight.w900, fontSize: 13)),
-        Text(label, style: TextStyle(color: AirwayColors.textSecondary, fontSize: 9)),
-      ]),
-    ]),
-  );
+  Widget _scheduleSummary(List<Map<String, dynamic>> scheduled, bool shared) {
+    final t = AirwayText.tr;
+    final ordered = [...scheduled]..sort((a, b) =>
+        _start(a['id'] as int)!.compareTo(_start(b['id'] as int)!));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: CustomerPanel(color: CustomerUi.soft, padding: EdgeInsets.zero,
+        child: ExpansionTile(
+          shape: const Border(), collapsedShape: const Border(),
+          title: Text(t('Review schedule', 'समय देखें'), style: CustomerUi.title),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          children: [
+            for (final item in shared ? ordered.take(1) : ordered)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(_timeLabel(item['id'] as int), style: CustomerUi.title),
+                subtitle: Text((shared ? ordered : [item])
+                    .map((row) => row['service_title']).join(' · '), style: CustomerUi.detail),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _priceSummary(Map<String, dynamic> preview) {
+    final t = AirwayText.tr;
+    final terms = preview['cancellation_policy'];
+    final hours = terms is Map ? int.tryParse('${terms['late_window_hours']}') ?? 0 : 0;
+    final fee = terms is Map ? int.tryParse('${terms['late_fee_percent']}') ?? 0 : 0;
+    final percent = double.tryParse('${preview['advance_percentage']}');
+    String share(double? value) => value == null ? '' :
+        ' · ${value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}%';
+    Widget price(String label, String amount, {bool total = false, bool saving = false}) =>
+        Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Wrap(
+          alignment: WrapAlignment.spaceBetween, spacing: 10, runSpacing: 2,
+          children: [
+            Text(label, style: total ? CustomerUi.title : CustomerUi.detail),
+            Text(amount, style: saving ? CustomerUi.action : CustomerUi.title),
+          ],
+        ));
+    return CustomerPanel(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(t('Price summary', 'कीमत का सारांश'), style: CustomerUi.heading),
+      const SizedBox(height: 10),
+      price(t('Service subtotal', 'सेवा उप-योग'), rupees(preview['subtotal'] ?? cart?['subtotal'])),
+      if (paise(preview['discount_amount']) > 0) ...[
+        price(t('Offer savings', 'ऑफ़र की बचत'), '−${rupees(preview['discount_amount'])}', saving: true),
+        for (final campaign in moneyRows(preview['applied_campaigns']))
+          Text(offerLine(campaign), style: CustomerUi.action),
+      ],
+      price(t('Taxes', 'टैक्स'), rupees(preview['tax_amount'])),
+      const Divider(color: line, height: 18),
+      price(t('Order total', 'ऑर्डर कुल'), rupees(preview['total_amount']), total: true),
+      const SizedBox(height: 8),
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: CustomerUi.soft, borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          price(t('Online advance', 'ऑनलाइन अग्रिम') + share(percent), rupees(preview['advance_amount'])),
+          price(t('Balance later', 'शेष राशि बाद में') + share(percent == null ? null : 100.0 - percent),
+              rupees(preview['balance_amount'])),
+          const SizedBox(height: 6),
+          Text(WalletPolicy.advance, style: CustomerUi.detail),
+        ]),
+      ),
+      const SizedBox(height: 10),
+      Text(t('Offers are checked at checkout. Each appointment has its own balance.',
+          'चेकआउट पर ऑफ़र जाँचे जाएँगे। हर अपॉइंटमेंट की शेष राशि अलग है।'), style: CustomerUi.detail),
+      if (hours > 0 && fee > 0) ...[
+        const SizedBox(height: 8),
+        Text(t('Cancel within $hours h of the start and $fee% of that service’s paid advance is kept.',
+            'सेवा शुरू होने से पहले अंतिम $hours घंटे में रद्द करने पर उस सेवा के अग्रिम से $fee% कटेगा।'),
+            style: CustomerUi.detail),
+      ],
+    ]));
+  }
+
+  Widget _footer(String label, VoidCallback proceed, Map<String, dynamic> preview) {
+    final t = AirwayText.tr;
+    final advance = parsePaise(preview['advance_amount']);
+    final amount = Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(t('Online advance', 'ऑनलाइन अग्रिम'), style: CustomerUi.detail),
+      const SizedBox(height: 2),
+      Text(advance == null ? '—' : rupees(preview['advance_amount']), style: CustomerUi.page),
+    ]);
+    final button = FilledButton(
+      onPressed: busy ? null : proceed,
+      style: CustomerUi.primary,
+      child: AnimatedSwitcher(
+        duration: CustomerUi.motion(context),
+        child: busy
+            ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : Text(label, key: ValueKey(label), textAlign: TextAlign.center),
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: const BoxDecoration(
+        color: Colors.white, border: Border(top: BorderSide(color: line)),
+      ),
+      child: LayoutBuilder(builder: (context, box) =>
+        box.maxWidth < 300 || MediaQuery.textScalerOf(context).scale(14) > 18
+          ? Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [amount, const SizedBox(height: 8), button])
+          : Row(children: [Expanded(child: amount), const SizedBox(width: 8), Expanded(child: button)])),
+    );
+  }
 
   Future<void> _chooseCartAddress(Map<String, dynamic>? current) async {
     if (busy) return;
@@ -905,7 +926,7 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(airway_localization.AirwayText.tr(
+          content: Text(AirwayText.tr(
             'Could not change the service address. Check availability and try again.',
             'सेवा का पता नहीं बदल पाए। उपलब्धता जाँचकर फिर कोशिश करें।',
           )),
@@ -917,11 +938,11 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
   }
 
   Widget addressCard() {
-    final t = airway_localization.AirwayText.tr;
+    final t = AirwayText.tr;
     final id = int.tryParse('${cart?['address']}');
     final selected = addresses.where((a) => a['id'] == id).firstOrNull;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(t('Service address', 'सेवा का पता'), style: LocationLook.title),
+      Text(t('Service address', 'सेवा का पता'), style: CustomerUi.heading),
       const SizedBox(height: 12),
       if (selected == null)
         OutlinedButton.icon(
@@ -954,10 +975,12 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       future: BookingApi.getAuthHeaders(),
       builder: (context, snapshot) {
         Widget child;
-        if (!snapshot.hasData) {
+        if (snapshot.hasError) {
+          child = const Icon(Icons.broken_image_outlined, color: sub);
+        } else if (!snapshot.hasData) {
           child = const Center(child: SizedBox(
             width: 18, height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2, color: violet),
+            child: CircularProgressIndicator(strokeWidth: 2, color: accent),
           ));
         } else {
           child = Image.network(
@@ -988,197 +1011,158 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
   }
 
   Widget itemCard(Map<String, dynamic> item) {
+    final t = AirwayText.tr;
     final id = item['id'] as int;
-    final date = dates[id] ?? DateTime.now().add(const Duration(days: 1));
-    final time = times[id] ?? const TimeOfDay(hour: 10, minute: 0);
     final snapshot = Map<String, dynamic>.from(item['pricing_snapshot'] ?? {});
-    final addons = snapshot['addons'] as List? ?? [];
+    final addons = moneyRows(snapshot['addons']);
     final expanded = _expandedItems.contains(id);
-    final scheduled = _slotConfirmed.contains(id);
+    final scheduled = _hasTime(item);
     final quantity = item['quantity']?.toString() ?? '1';
     final unit = item['service_unit_label']?.toString() ?? '';
-    final quantityLabel = unit.isNotEmpty ? '$quantity $unit' : 'Qty $quantity';
-    final amountLabel = '₹' + number(item['line_total']).toStringAsFixed(2);
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(21),
-        border: Border.all(color: line),
-        boxShadow: [BoxShadow(color: AirwayColors.ink.withOpacity(.035), blurRadius: 13, offset: const Offset(0, 5))],
-      ),
-      child: Column(children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(21),
-          onTap: () => setState(() { if (expanded) { _expandedItems.remove(id); } else { _expandedItems.add(id); } }),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 15, 10, 13),
-            child: Row(children: [
-              Container(
-                width: 54, height: 54,
-                decoration: BoxDecoration(gradient: const LinearGradient(colors: [AirwayColors.primarySoft, AirwayColors.surfaceVariant], begin: Alignment.topLeft, end: Alignment.bottomRight), borderRadius: BorderRadius.circular(17)),
-                child: const Icon(Icons.home_repair_service_rounded, color: violet, size: 26),
+    final title = item['service_title']?.toString() ?? t('Service', 'सेवा');
+    final pickup = item['booking_mode'] == 'pickup_drop';
+    final icon = pickup ? Icons.local_shipping_outlined :
+        item['booking_mode'] == 'inspection' ? Icons.fact_check_outlined : Icons.home_repair_service_outlined;
+    void toggle() => setState(() {
+      if (expanded) {
+        _expandedItems.remove(id);
+      } else {
+        _expandedItems.add(id);
+      }
+    });
+
+    return CustomerPanel(
+      padding: EdgeInsets.zero,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 5, 10),
+          child: Row(children: [
+            CustomerIcon(icon),
+            const SizedBox(width: 11),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: CustomerUi.title),
+              if ((item['variant_title'] ?? '').toString().isNotEmpty)
+                Text(item['variant_title'].toString(), style: CustomerUi.detail),
+              const SizedBox(height: 3),
+              Wrap(spacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                Text(rupees(item['line_total']), style: CustomerUi.action),
+                Text(unit.isNotEmpty ? '$quantity $unit' : t('Qty $quantity', 'मात्रा $quantity'),
+                    style: CustomerUi.detail),
+              ]),
+            ])),
+            IconButton(
+              tooltip: t('Remove service', 'सेवा हटाएँ'),
+              onPressed: busy ? null : () => removeItem(id, title),
+              icon: const Icon(Icons.delete_outline_rounded, color: sub, size: 20),
+            ),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Material(
+            color: scheduled ? pale : CustomerUi.soft,
+            borderRadius: BorderRadius.circular(12), clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: busy ? null : () => chooseSchedule(id),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                child: Row(children: [
+                  Icon(scheduled ? Icons.event_available_rounded : Icons.calendar_month_outlined,
+                      color: accent, size: 19),
+                  const SizedBox(width: 9),
+                  Expanded(child: AnimatedSize(
+                    duration: CustomerUi.motion(context), alignment: Alignment.centerLeft,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(scheduled ? _timeLabel(id) : t('Choose date & time', 'तारीख और समय चुनें'),
+                          style: CustomerUi.action),
+                      if (pickup && scheduled)
+                        Text(t('Drop-off ${dropTimes[id]!.format(context)}',
+                            'ड्रॉप-ऑफ़ ${dropTimes[id]!.format(context)}'), style: CustomerUi.detail),
+                    ]),
+                  )),
+                  Icon(scheduled ? Icons.edit_outlined : Icons.chevron_right_rounded,
+                      color: accent, size: 17),
+                ]),
               ),
-              const SizedBox(width: 12),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(item['service_title']?.toString() ?? 'Service', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w900, color: ink, fontSize: 14, height: 1.2)),
-                if ((item['variant_title'] ?? '').toString().isNotEmpty)
-                  Padding(padding: const EdgeInsets.only(top: 4), child: Text(item['variant_title'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: sub))),
-                const SizedBox(height: 6),
-                Text(quantityLabel + '  ·  ' + amountLabel, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: violet)),
-              ])),
-              IconButton(
-                tooltip: airway_localization.AirwayText.tr('Remove service', 'सेवा हटाएँ'),
-                onPressed: busy ? null : () => removeItem(id),
-                icon: const Icon(Icons.delete_outline_rounded, color: AirwayColors.error, size: 21),
-              ),
-              Icon(expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded, color: sub),
-            ]),
+            ),
           ),
         ),
-        if (item['has_issue_photo'] == true || item['has_form_photos'] == true)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(13, 0, 13, 11),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Padding(
-                  padding: EdgeInsets.only(top: 5, right: 9),
-                  child: Icon(Icons.photo_library_outlined, color: violet, size: 17),
-                ),
-                Expanded(
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 5), child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            TextButton.icon(
+              onPressed: toggle, icon: AnimatedRotation(
+                turns: expanded ? .5 : 0, duration: CustomerUi.motion(context),
+                child: const Icon(Icons.expand_more_rounded, size: 18, color: sub),
+              ),
+              label: Text(expanded ? t('Hide details', 'विवरण छिपाएँ')
+                  : t('Details & notes', 'विवरण और नोट्स'), style: CustomerUi.detail),
+            ),
+            TextButton.icon(
+              onPressed: busy ? null : () => editPreferences(item),
+              icon: const Icon(Icons.tune_rounded, size: 16, color: accent),
+              label: Text(t('Preferences', 'सेवा की पसंद'), style: CustomerUi.action),
+            ),
+          ],
+        )),
+        AnimatedSize(
+          duration: CustomerUi.motion(context, 220), curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: !expanded ? const SizedBox.shrink() : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (item['has_issue_photo'] == true || item['has_form_photos'] == true)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(13, 0, 13, 11),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (item['has_issue_photo'] == true)
-                        _cartPhotoPreview(itemId: id, fieldKey: null, issuePhoto: true),
-                      for (final key in (item['form_photo_keys'] as List? ?? const []))
-                        _cartPhotoPreview(
-                          itemId: id,
-                          fieldKey: key.toString(),
-                          issuePhoto: false,
+                      const Padding(
+                        padding: EdgeInsets.only(top: 5, right: 9),
+                        child: Icon(Icons.photo_library_outlined, color: accent, size: 17),
+                      ),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (item['has_issue_photo'] == true)
+                              _cartPhotoPreview(itemId: id, fieldKey: null, issuePhoto: true),
+                            for (final key in (item['form_photo_keys'] as List? ?? const []))
+                              _cartPhotoPreview(
+                                itemId: id,
+                                fieldKey: key.toString(),
+                                issuePhoto: false,
+                              ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(13, 0, 13, 13),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: busy ? null : () => chooseSchedule(id),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-              decoration: BoxDecoration(
-                color: scheduled ? AirwayColors.primarySoft : AirwayColors.warningSoft,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: scheduled ? AirwayColors.borderStrong : AirwayColors.borderStrong),
-              ),
-              child: Row(children: [
-                Icon(scheduled ? Icons.event_available_rounded : Icons.add_circle_outline_rounded, color: scheduled ? violet : AirwayColors.warning, size: 19),
-                const SizedBox(width: 9),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(scheduled ? DateFormat('EEE, dd MMM').format(date) + ' · ' + time.format(context) : 'Choose date & time',
-                    style: TextStyle(color: scheduled ? ink : AirwayColors.warning, fontWeight: FontWeight.w800, fontSize: 12)),
-                  Text(scheduled ? 'Tap to change your schedule' : 'Select a convenient service slot',
-                    style: TextStyle(color: scheduled ? sub : AirwayColors.textSecondary, fontSize: 10)),
-                ])),
-                Text(scheduled ? 'CHANGE' : 'SCHEDULE', style: const TextStyle(color: violet, fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: .5)),
-                const SizedBox(width: 3),
-                const Icon(Icons.chevron_right_rounded, color: violet, size: 18),
-              ]),
-            ),
-          ),
-        ),
-        AnimatedCrossFade(
-          duration: const Duration(milliseconds: 200),
-          crossFadeState: expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-          firstChild: const SizedBox(width: double.infinity),
-          secondChild: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Divider(color: line, height: 12),
-              if (item['category_answers'] is Map)
-                for (final entry in (item['category_answers'] as Map).entries)
-                  if (!entry.key.toString().endsWith('_id') && entry.key.toString() != 'vehicle_type' && entry.value != null && entry.value.toString().isNotEmpty)
-                    Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(entry.key.toString().replaceAll('_', ' ') + ': ' + entry.value.toString(), style: const TextStyle(fontSize: 11, color: sub))),
-              if (number(snapshot['visit_fee']) > 0)
-                Padding(padding: const EdgeInsets.only(top: 5), child: Text(airway_localization.AirwayText.tr('Inspection / visit charge: ₹${number(snapshot['visit_fee']).toStringAsFixed(2)} (included once)', 'निरीक्षण / विज़िट शुल्क: ₹${number(snapshot['visit_fee']).toStringAsFixed(2)} (एक बार शामिल)'), style: const TextStyle(fontSize: 11, color: sub, fontWeight: FontWeight.w700))),
-              if (item['notes']?.toString().trim().isNotEmpty == true)
-                Padding(padding: const EdgeInsets.only(top: 7), child: Text(airway_localization.AirwayText.tr('Issue description: ${item['notes']}', 'समस्या का विवरण: ${item['notes']}'), style: const TextStyle(fontSize: 11, color: sub))),
-              if (_scheduleMode == 'separate') ...[
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _messageControllerFor(id),
-                  maxLength: 500,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: airway_localization.AirwayText.tr(
-                      'Message for this appointment (optional)',
-                      'इस अपॉइंटमेंट के लिए संदेश (वैकल्पिक)',
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    counterText: '',
-                  ),
-                ),
-              ],
-
-              if (addons.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Text(airway_localization.AirwayText.tr('ADD-ONS', 'अतिरिक्त सेवाएँ'), style: TextStyle(fontWeight: FontWeight.w900, fontSize: 9, color: sub, letterSpacing: .8)),
-                for (final addon in addons)
-                  Padding(padding: const EdgeInsets.only(top: 4), child: Text('• ' + addon['title'].toString() + ' × ' + addon['quantity'].toString(), style: const TextStyle(fontSize: 11, color: ink))),
-              ],
-              if (item['booking_mode'] == 'pickup_drop' && scheduled)
-                Padding(padding: const EdgeInsets.only(top: 8), child: Text(airway_localization.AirwayText.tr('Drop-off time: ${(dropTimes[id] ?? const TimeOfDay(hour: 17, minute: 0)).format(context)}', 'ड्रॉप-ऑफ़ समय: ${(dropTimes[id] ?? const TimeOfDay(hour: 17, minute: 0)).format(context)}'), style: const TextStyle(color: sub, fontSize: 11))),
-              const SizedBox(height: 12),
-              SizedBox(width: double.infinity, child: OutlinedButton.icon(
-                onPressed: busy ? null : () => editPreferences(item),
-                icon: const Icon(Icons.tune_rounded, size: 17),
-                label: Text(airway_localization.AirwayText.tr('Edit service preferences', 'सेवा की पसंद बदलें')),
-                style: OutlinedButton.styleFrom(foregroundColor: violet, side: const BorderSide(color: AirwayColors.borderStrong), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+              Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 14), child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  if (item['category_answers'] is Map)
+                    for (final entry in (item['category_answers'] as Map).entries)
+                      if (!entry.key.toString().endsWith('_id') && entry.key.toString() != 'vehicle_type' && entry.value != null && entry.value.toString().isNotEmpty)
+                        Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(entry.key.toString().replaceAll('_', ' ') + ': ' + entry.value.toString(), style: const TextStyle(fontSize: 11, color: sub))),
+                  if (number(snapshot['visit_fee']) > 0)
+                    Padding(padding: const EdgeInsets.only(top: 5), child: Text(AirwayText.tr('Inspection / visit charge: ₹${number(snapshot['visit_fee']).toStringAsFixed(2)} (included once)', 'निरीक्षण / विज़िट शुल्क: ₹${number(snapshot['visit_fee']).toStringAsFixed(2)} (एक बार शामिल)'), style: const TextStyle(fontSize: 11, color: sub, fontWeight: FontWeight.w700))),
+                  if (item['notes']?.toString().trim().isNotEmpty == true)
+                    Padding(padding: const EdgeInsets.only(top: 7), child: Text(AirwayText.tr('Issue description: ${item['notes']}', 'समस्या का विवरण: ${item['notes']}'), style: const TextStyle(fontSize: 11, color: sub))),
+                  for (final addon in addons)
+                    Text('${addon['title']} × ${addon['quantity']}', style: CustomerUi.detail),
+                  if (_scheduleMode == 'separate') ...[
+                    const SizedBox(height: 8),
+                    _messageField(_messageControllerFor(id)),
+                  ] else
+                    Text(t('Use the shared instructions above for this visit.',
+                        'इस विज़िट के लिए ऊपर साझा निर्देश लिखें।'), style: CustomerUi.detail),
+                ],
               )),
-              if (scheduled &&
-                  items.length > 1 &&
-                  _scheduleMode == 'same_appointment')
-                Align(alignment: Alignment.centerLeft, child: TextButton.icon(
-                  onPressed: busy ? null : () => applyScheduleToAll(id),
-                  icon: const Icon(Icons.copy_all_rounded, size: 16),
-                  label: Text(airway_localization.AirwayText.tr('Apply this time to all services', 'यह समय सभी सेवाओं पर लागू करें')),
-                  style: TextButton.styleFrom(foregroundColor: violet, visualDensity: VisualDensity.compact),
-                )),
-            ]),
+            ],
           ),
         ),
       ]),
     );
   }
-
-  Widget priceRow(String label, String value) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Row(children: [
-      Expanded(child: Text(label, style: const TextStyle(color: sub))),
-      const SizedBox(width: 6),
-      Text(value, style: const TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12)),
-    ]),
-  );
-
-  Widget emptyState(String title, String message, IconData icon, VoidCallback action) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 58, color: violet),
-        const SizedBox(height: 16),
-        Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: ink)),
-        const SizedBox(height: 8),
-        Text(message, textAlign: TextAlign.center, style: const TextStyle(color: sub)),
-        const SizedBox(height: 18),
-        FilledButton(onPressed: action, child: Text(airway_localization.AirwayText.tr('Continue', 'जारी रखें'))),
-      ]),
-    ),
-  );
 }

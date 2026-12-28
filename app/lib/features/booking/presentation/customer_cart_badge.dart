@@ -1,3 +1,5 @@
+import 'package:airway/core/widgets/customer_ui.dart';
+import 'package:airway/core/localization/airway_text.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
 
@@ -7,14 +9,24 @@ class CustomerCartState {
 
   static final ValueNotifier<int> itemCount = ValueNotifier<int>(0);
 
+  static int _version = 0;
+
+  static void clear() {
+    _version++;
+    itemCount.value = 0;
+  }
+
   static void updateFromCart(Map<String, dynamic> cart) {
+    _version++;
     final items = cart['items'];
     itemCount.value = items is List ? items.length : 0;
   }
 
   static Future<void> refresh() async {
+    final version = ++_version;
     try {
-      updateFromCart(await BookingApi.getCart());
+      final value = await BookingApi.getCart();
+      if (version == _version) updateFromCart(value);
     } catch (_) {
       // Keep the last known count if a temporary refresh fails.
     }
@@ -39,49 +51,25 @@ class _CustomerCartBadgeState extends State<CustomerCartBadge> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: 'Your cart',
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: CustomerCartState.itemCount,
+    builder: (context, count, _) => IconButton(
+      tooltip: AirwayText.tr('My Cart ($count)', 'मेरी कार्ट ($count)'),
       onPressed: widget.onTap,
-      icon: ValueListenableBuilder<int>(
-        valueListenable: CustomerCartState.itemCount,
-        builder: (context, count, _) => Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Icon(Icons.shopping_bag_outlined, color: widget.color),
-            if (count > 0)
-              Positioned(
-                right: -9,
-                top: -7,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  transitionBuilder: (child, animation) => ScaleTransition(
-                    scale: CurvedAnimation(parent: animation, curve: Curves.elasticOut),
-                    child: child,
-                  ),
-                  child: Container(
-                    key: ValueKey<int>(count),
-                    constraints: const BoxConstraints(minWidth: 19, minHeight: 19),
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFE53935),
-                      shape: BoxShape.circle,
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      count > 99 ? '99+' : '+$count',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+      icon: Badge(
+        backgroundColor: CustomerUi.accent, textColor: Colors.white,
+        isLabelVisible: count > 0,
+        label: ExcludeSemantics(child: AnimatedSwitcher(
+          duration: CustomerUi.motion(context),
+          transitionBuilder: (child, animation) => ScaleTransition(
+            scale: CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+            child: child,
+          ),
+          child: Text(count > 99 ? '99+' : '$count', key: ValueKey(count),
+              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
+        )),
+        child: Icon(Icons.shopping_bag_outlined, color: widget.color),
       ),
-    );
-  }
+    ),
+  );
 }

@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/customer_ui.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -23,10 +24,10 @@ class BookingTrackingScreen extends StatefulWidget {
 }
 
 class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
-  static const _green = Color(0xFF075B43);
-  static const _ink = Color(0xFF1E2923);
-  static const _muted = Color(0xFF748078);
-  static const _line = Color(0xFFEAE6DE);
+  static const _green = CustomerUi.accent;
+  static const _ink = CustomerUi.ink;
+  static const _muted = CustomerUi.sub;
+  static const _line = CustomerUi.line;
 
   Timer? _poller;
   Map<String, dynamic> _tracking = {};
@@ -87,7 +88,8 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        _error = AirwayText.tr('Check your connection to see the latest status.',
+            'ताज़ा स्थिति के लिए कनेक्शन जाँचें।');
       });
     } finally {
       _refreshing = false;
@@ -132,10 +134,10 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
     final completed = _status == 'completed';
     final cancelled = _status == 'cancelled';
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAF8),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        title: Text(AirwayText.tr('Track Service', 'सेवा ट्रैक करें')),
+      backgroundColor: Colors.white,
+      appBar: CustomerUi.bar(
+        _terminal ? AirwayText.tr('Service details', 'सेवा का विवरण')
+            : AirwayText.tr('Track service', 'सेवा ट्रैक करें'),
         actions: [
           IconButton(
             onPressed: _loading ? null : () => _refresh(),
@@ -144,12 +146,13 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
           ),
         ],
       ),
-      body: _loading
+      body: SafeArea(top: false, child: CustomerUi.frame(_loading
           ? const Center(child: CircularProgressIndicator(color: _green))
           : RefreshIndicator(
               onRefresh: _refresh,
               child: ListView(
-                padding: const EdgeInsets.all(20),
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 22),
                 children: [
                   Container(
                     padding: const EdgeInsets.all(16),
@@ -187,6 +190,7 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
+                                _terminal && !completed ? _statusText :
                                 completed
                                     ? AirwayText.tr('Service completed', 'सेवा पूरी हो गई')
                                     : started
@@ -206,7 +210,10 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                completed
+                                _terminal && !completed
+                                    ? AirwayText.tr('Check your order for details and payment updates.',
+                                        'विवरण और भुगतान की जानकारी ऑर्डर में देखें।')
+                                    : completed
                                     ? AirwayText.tr('Thank you for choosing AIRway.', 'AIRway चुनने के लिए धन्यवाद।')
                                     : started
                                         ? AirwayText.tr('Your service is underway.', 'आपकी सेवा चल रही है।')
@@ -528,13 +535,12 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> {
                       ]),
                     ),
                   const SizedBox(height: 16),
-                  const SizedBox(height: 14),
                   if (!_terminal)
                     Center(child: Text(AirwayText.tr('Status refreshes automatically every 20 seconds', 'स्थिति हर 20 सेकंड में अपने आप अपडेट होती है'),
                         style: TextStyle(color: _muted, fontSize: 11))),
                 ],
               ),
-            ),
+            ))),
     );
   }
 

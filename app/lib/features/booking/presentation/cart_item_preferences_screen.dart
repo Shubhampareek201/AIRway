@@ -1,3 +1,5 @@
+import 'package:airway/core/widgets/customer_ui.dart';
+import 'package:airway/core/localization/airway_text.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -31,10 +33,10 @@ class CartItemPreferencesScreen extends StatefulWidget {
 }
 
 class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
-  static const green = Color(0xFF315C46);
-  static const ink = Color(0xFF1E2923);
-  static const muted = Color(0xFF748078);
-  static const line = Color(0xFFEAE6DE);
+  static const green = CustomerUi.accent;
+  static const ink = CustomerUi.ink;
+  static const muted = CustomerUi.sub;
+  static const line = CustomerUi.line;
 
   Service? service;
   bool loading = true;
@@ -69,6 +71,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
   }
 
   Future<void> _load() async {
+    if (!loading) setState(() { loading = true; error = null; });
     try {
       final value = await CatalogApi.getService(
         widget.serviceId,
@@ -160,6 +163,8 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
   }
 
   Future<void> _save() async {
+    if (saving) return;
+    FocusScope.of(context).unfocus();
     for (final field in visibleFields) {
       final value = answers[field.key];
       final hasSelectedPhoto = selectedFormPhotos.containsKey(field.key);
@@ -228,32 +233,33 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        title: const Text('Service preferences'),
+    final t = AirwayText.tr;
+    return PopScope(
+      canPop: !saving,
+      child: Scaffold(
         backgroundColor: Colors.white,
-      ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator(color: green))
-          : error != null
-              ? Center(child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(error!, textAlign: TextAlign.center),
-                ))
+        appBar: CustomerUi.bar(t('Service preferences', 'सेवा की पसंद')),
+        body: SafeArea(top: false, child: CustomerUi.frame(
+          loading ? const Center(child: CircularProgressIndicator(color: green))
+              : error != null ? ListView(children: [
+                  CustomerMessage(
+                    icon: Icons.cloud_off_outlined,
+                    title: t('Could not load preferences', 'सेवा की पसंद लोड नहीं हुई'),
+                    detail: t('Check your connection and try again.', 'कनेक्शन जाँचें और फिर कोशिश करें।'),
+                    action: t('Retry', 'फिर कोशिश करें'), onPressed: _load,
+                  ),
+                ])
               : Column(children: [
-                  Expanded(child: ListView(
-                    padding: const EdgeInsets.all(20),
+                  Expanded(child: AbsorbPointer(absorbing: saving, child: ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                     children: [
-                      Text(widget.serviceTitle, style: const TextStyle(
-                        fontSize: 19, fontWeight: FontWeight.w900, color: ink,
-                      )),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'You can complete these details now or return to them before checkout.',
-                        style: TextStyle(color: muted, fontSize: 13),
-                      ),
-                      const SizedBox(height: 22),
+                      CustomerPanel(color: CustomerUi.soft, child: Row(children: [
+                        const CustomerIcon(Icons.tune_rounded),
+                        const SizedBox(width: 10),
+                        Expanded(child: Text(widget.serviceTitle, style: CustomerUi.heading)),
+                      ])),
+                      const SizedBox(height: 18),
                       if (service?.categoryRootSlug.toLowerCase() == 'electrical') ...[
                       const Text('Issue photo (optional)', style: TextStyle(
                         fontSize: 14, fontWeight: FontWeight.w800, color: ink,
@@ -274,7 +280,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                           child: const Row(children: [
                             Icon(Icons.check_circle, color: green),
                             SizedBox(width: 8),
-                            Text('A photo is attached to this service'),
+                            Expanded(child: Text('A photo is attached to this service')),
                           ]),
                         ),
                       Wrap(
@@ -352,21 +358,23 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                         const Text('No additional preferences are required for this service.',
                           style: TextStyle(color: muted)),
                     ],
-                  )),
+                  ))),
                   SafeArea(top: false, child: Padding(
                     padding: const EdgeInsets.all(18),
                     child: SizedBox(
                       width: double.infinity,
                       child: FilledButton(
                         onPressed: saving ? null : _save,
-                        style: FilledButton.styleFrom(backgroundColor: green, padding: const EdgeInsets.symmetric(vertical: 15)),
+                        style: CustomerUi.primary,
                         child: saving
                             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : const Text('Save preferences'),
+                            : Text(t('Save preferences', 'पसंद सेव करें')),
                       ),
                     ),
                   )),
                 ]),
+        )),
+      ),
     );
   }
 

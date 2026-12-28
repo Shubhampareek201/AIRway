@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/customer_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
@@ -19,6 +20,7 @@ class BookingScheduleResult {
 /// the client never treats a locally generated slot as confirmed.
 class BookingScheduleScreen extends StatefulWidget {
   final int serviceId;
+  final String? serviceTitle;
   final int addressId;
   final int? variantId;
   final int quantity;
@@ -33,6 +35,7 @@ class BookingScheduleScreen extends StatefulWidget {
   const BookingScheduleScreen({
     super.key,
     required this.serviceId,
+    this.serviceTitle,
     required this.addressId,
     this.variantId,
     this.quantity = 1,
@@ -62,11 +65,7 @@ class _ScheduleSlotOption {
 }
 
 class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
-  static const _green = Color(0xFF075B43);
-  static const _ink = Color(0xFF1E2923);
-  static const _muted = Color(0xFF748078);
-  static const _line = Color(0xFFEAE6DE);
-  static const _pale = Color(0xFFEAF1EA);
+  int _slotRequest = 0;
 
   late DateTime _selectedDate;
   TimeOfDay? _selectedTime;
@@ -87,7 +86,10 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
     super.initState();
     final tomorrow = DateTime.now().add(const Duration(days: 1));
     final initial = widget.initialDate ?? tomorrow;
-    _selectedDate = DateTime(initial.year, initial.month, initial.day);
+    final today = DateUtils.dateOnly(DateTime.now());
+    final last = DateUtils.addDaysToDate(today, 90);
+    _selectedDate = initial.isBefore(today) ? today :
+        initial.isAfter(last) ? last : DateUtils.dateOnly(initial);
     _selectedTime = widget.initialTime;
     _dropTime = widget.initialDropTime ?? const TimeOfDay(hour: 17, minute: 0);
     _categoryAnswers = Map<String, dynamic>.from(widget.categoryAnswers);
@@ -102,15 +104,19 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
       );
 
   Future<void> _continueToTime() async {
+    final today = DateUtils.dateOnly(DateTime.now());
     setState(() {
+      if (_selectedDate.isBefore(today)) _selectedDate = today;
       _page = 1;
-      _selectedTime = null;
+      _selectedTime = DateUtils.isSameDay(_selectedDate, widget.initialDate)
+          ? widget.initialTime : null;
       _slotError = null;
     });
     await _loadSlots();
   }
 
   Future<void> _loadSlots() async {
+    final request = ++_slotRequest;
     setState(() {
       _checking = true;
       _slotError = null;
@@ -142,7 +148,7 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
           excludeBookingId: widget.excludeBookingId,
         );
       }));
-      if (!mounted) return;
+      if (!mounted || request != _slotRequest) return;
       final options = <_ScheduleSlotOption>[
         for (var i = 0; i < candidates.length; i++)
           _ScheduleSlotOption(
@@ -160,6 +166,7 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
         _availableSlots = available;
         _checking = false;
         if (available.isEmpty) {
+          _selectedTime = null;
           Map<String, dynamic>? preferenceFailure;
           for (final result in results) {
             if (result['reason'] == 'female_professional_unavailable') {
@@ -169,7 +176,7 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
           }
           _femalePreferenceUnavailable = preferenceFailure != null;
           _slotError = preferenceFailure?['message']?.toString() ??
-              'No available slots for this date. Choose another date.';
+              AirwayText.tr('No times available. Choose another date.', 'समय उपलब्ध नहीं है। दूसरी तारीख चुनें।');
         } else if (_selectedTime != null &&
             !available.any((slot) =>
                 slot.hour == _selectedTime!.hour &&
@@ -177,11 +184,12 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
           _selectedTime = null;
         }
       });
-    } catch (e) {
-      if (!mounted) return;
+    } catch (_) {
+      if (!mounted || request != _slotRequest) return;
       setState(() {
         _checking = false;
-        _slotError = 'Could not check availability. Please retry. $e';
+        _selectedTime = null;
+        _slotError = AirwayText.tr('Could not check availability. Please retry.', 'उपलब्धता नहीं मिली। फिर कोशिश करें।');
       });
     }
   }
@@ -229,7 +237,7 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
 
   void _confirm() {
     final time = _selectedTime;
-    if (time == null) return;
+    if (time == null || !_availableSlots.contains(time)) return;
     final start = _at(time);
     final drop = _isPickupDrop ? _at(_dropTime) : null;
     if (!start.isAfter(DateTime.now())) {
@@ -249,284 +257,183 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
     );
   }
 
+  void _backToDate() {
+    if (_updatingPreference) return;
+    _slotRequest++;
+    setState(() {
+      _page = 0;
+      _checking = false;
+      _slotError = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final dateLabel = DateFormat('EEEE, d MMMM yyyy').format(_selectedDate);
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
+    final t = AirwayText.tr;
+    final datePage = _page == 0;
+
+    final today = DateUtils.dateOnly(DateTime.now());
+    final selected = _selectedDate.isBefore(today) ? today : _selectedDate;
+    final day = DateFormat('EEE, d MMM yyyy').format(selected);
+    return PopScope(
+      canPop: datePage && !_updatingPreference,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && !datePage) _backToDate();
+      },
+      child: Scaffold(
         backgroundColor: Colors.white,
-        title: Text(_page == 0 ? 'Select Date' : 'Select Time Slot'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () {
-            if (_page == 1) {
-              setState(() {
-                _page = 0;
-                _slotError = null;
-              });
+        appBar: CustomerUi.bar(
+          datePage ? t('Choose date', 'तारीख चुनें') : t('Choose time', 'समय चुनें'),
+          leading: BackButton(onPressed: () {
+            if (datePage) {
+              Navigator.maybePop(context);
             } else {
-              Navigator.of(context).pop();
+              _backToDate();
             }
-          },
+          }),
         ),
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-                children: [
-                  Text(
-                    _page == 0
-                        ? 'When would you like us to come?'
-                        : 'What time works for you?',
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w900,
-                      color: _ink,
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    _page == 0
-                        ? 'Choose a date for your service.'
-                        : 'Only slots confirmed as available by AIRway are shown.',
-                    style: const TextStyle(color: _muted, height: 1.4),
-                  ),
-                  const SizedBox(height: 22),
-                  if (_page == 0) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: _line),
-                      ),
-                      child: CalendarDatePicker(
-                        initialDate: _selectedDate,
-                        firstDate: DateTime(
-                          DateTime.now().year,
-                          DateTime.now().month,
-                          DateTime.now().day,
-                        ),
-                        lastDate: DateTime.now().add(const Duration(days: 90)),
-                        onDateChanged: (date) => setState(() {
-                          _selectedDate = DateTime(date.year, date.month, date.day);
-                        }),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    _summaryTile(Icons.calendar_month_rounded, dateLabel),
-                  ] else ...[
-                    _summaryTile(Icons.calendar_month_rounded, dateLabel),
-                    if (_isPickupDrop) ...[
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        onPressed: _checking ? null : _changeDropTime,
-                        icon: const Icon(Icons.flag_outlined),
-                        label: Text(AirwayText.tr('Drop-off time: ${_dropTime.format(context)}', 'ड्रॉप-ऑफ़ समय: ${_dropTime.format(context)}')),
-                      ),
-                    ],
-                    const SizedBox(height: 22),
-                    const Text(
-                      'Available Time Slots',
-                      style: TextStyle(
-                        color: _ink,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (_checking)
-                      const Padding(
-                        padding: EdgeInsets.all(28),
-                        child: Center(
-                          child: CircularProgressIndicator(color: _green),
-                        ),
-                      ),
-                    if (!_checking && _availableSlots.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFF5E9),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _slotError ?? 'No available slots. Please choose another date.',
-                              style: const TextStyle(color: Color(0xFF80551D)),
-                            ),
-                            if (_femalePreferenceUnavailable) ...[
-                              const SizedBox(height: 12),
-                              const Text(
-                                'You can also allow any eligible Beauty professional and check availability again.',
-                                style: TextStyle(color: Color(0xFF80551D), fontSize: 12),
-                              ),
-                              const SizedBox(height: 8),
-                              OutlinedButton(
-                                onPressed: _updatingPreference ? null : _changeToNoPreference,
-                                child: Text(_updatingPreference
-                                    ? 'Updating…'
-                                    : 'Change to No preference'),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    if (!_checking && _slotOptions.isNotEmpty) ...[
-                      Row(
-                        children: [
-                          Container(width: 9, height: 9, decoration: const BoxDecoration(color: _green, shape: BoxShape.circle)),
-                          const SizedBox(width: 5),
-                          const Text('Available', style: TextStyle(color: _muted, fontSize: 11)),
-                          const SizedBox(width: 14),
-                          Container(width: 9, height: 9, decoration: const BoxDecoration(color: Color(0xFFD92D35), shape: BoxShape.circle)),
-                          const SizedBox(width: 5),
-                          const Text('Already booked / unavailable', style: TextStyle(color: _muted, fontSize: 11)),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _slotOptions.length,
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 3,
-                          mainAxisSpacing: 10,
-                          crossAxisSpacing: 10,
-                          childAspectRatio: 1.9,
-                        ),
-                        itemBuilder: (context, index) {
-                          final option = _slotOptions[index];
-                          final slot = option.time;
-                          final selected = option.available &&
-                              _selectedTime?.hour == slot.hour &&
-                              _selectedTime?.minute == slot.minute;
-                          final unavailable = !option.available;
-                          return Tooltip(
-                            message: unavailable && option.message.isNotEmpty
-                                ? option.message
-                                : unavailable ? 'This time is not available' : 'Available',
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: unavailable ? null : () => setState(() {
-                                _selectedTime = slot;
-                                _slotError = null;
-                              }),
-                              child: Container(
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: selected
-                                      ? _green
-                                      : unavailable ? const Color(0xFFFFF1F1) : Colors.white,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: selected
-                                        ? _green
-                                        : unavailable ? const Color(0xFFE7A0A3) : _line,
-                                    width: selected ? 2 : 1,
-                                  ),
-                                ),
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  children: [
-                                    Text(
-                                      slot.format(context),
-                                      style: TextStyle(
-                                        color: selected
-                                            ? Colors.white
-                                            : unavailable ? const Color(0xFFB4232C) : _ink,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 12,
-                                        decoration: unavailable ? TextDecoration.lineThrough : null,
-                                        decorationColor: const Color(0xFFD92D35),
-                                        decorationThickness: 2,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                    if (_slotError != null && _availableSlots.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Text(
-                          _slotError!,
-                          style: const TextStyle(color: Colors.redAccent),
-                        ),
-                      ),
-                    if (!_checking && _availableSlots.isEmpty)
-                      TextButton.icon(
-                        onPressed: () => setState(() {
-                          _page = 0;
-                          _slotError = null;
-                        }),
-                        icon: const Icon(Icons.edit_calendar_outlined),
-                        label: Text(AirwayText.tr('Choose another date', 'दूसरी तारीख चुनें')),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                border: Border(top: BorderSide(color: _line)),
-              ),
-              child: SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _green,
-                    disabledBackgroundColor: _green.withValues(alpha: .35),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(28),
-                    ),
-                  ),
-                  onPressed: _page == 0
-                      ? _continueToTime
-                      : (_checking || _selectedTime == null ? null : _confirm),
-                  child: Text(_page == 0 ? 'Continue' : 'Confirm Time'),
+        body: SafeArea(child: CustomerUi.frame(Column(children: [
+          Expanded(child: ListView(
+            key: ValueKey(_page), padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            children: [
+              TweenAnimationBuilder<double>(
+                duration: CustomerUi.motion(context, 240), curve: Curves.easeOutCubic,
+                tween: Tween(end: datePage ? .5 : 1.0),
+                builder: (_, value, _) => LinearProgressIndicator(
+                  value: value, backgroundColor: CustomerUi.wash, color: CustomerUi.accent,
+                  minHeight: 4, borderRadius: BorderRadius.circular(6),
                 ),
               ),
-            ),
-          ],
-        ),
+              const SizedBox(height: 18),
+              Text(widget.serviceTitle ?? t('Service appointment', 'सेवा का समय'),
+                  style: CustomerUi.heading),
+              const SizedBox(height: 5),
+              Text(datePage
+                  ? t('Select a date to see available times.', 'उपलब्ध समय देखने के लिए तारीख चुनें।')
+                  : t('Choose an available time below.', 'नीचे उपलब्ध समय चुनें।'),
+                  style: CustomerUi.detail),
+              const SizedBox(height: 14),
+              if (datePage) ...[
+                CustomerPanel(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: CalendarDatePicker(
+                    initialDate: selected, firstDate: today,
+                    lastDate: DateUtils.addDaysToDate(today, 90),
+                    onDateChanged: (date) => setState(() => _selectedDate = DateUtils.dateOnly(date)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              CustomerPanel(
+                color: CustomerUi.soft, onTap: datePage ? null : _backToDate,
+                child: Row(children: [
+                  const Icon(Icons.calendar_month_outlined, color: CustomerUi.accent, size: 19),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(day, style: CustomerUi.title)),
+                  if (!datePage) const Icon(Icons.edit_outlined, size: 17, color: CustomerUi.accent),
+                ]),
+              ),
+              if (!datePage) ...[
+                if (_isPickupDrop) ...[
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _checking || _updatingPreference ? null : _changeDropTime,
+                    icon: const Icon(Icons.flag_outlined, size: 18),
+                    label: Text(t('Drop-off · ${_dropTime.format(context)}',
+                        'ड्रॉप-ऑफ़ · ${_dropTime.format(context)}')),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                if (_checking)
+                  const Padding(padding: EdgeInsets.all(26), child: Center(
+                    child: CircularProgressIndicator(color: CustomerUi.accent),
+                  ))
+                else ...[
+                  if (_slotError != null)
+                    Padding(padding: const EdgeInsets.only(bottom: 10),
+                      child: CustomerPanel(color: CustomerUi.soft, child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(_slotError!, style: CustomerUi.detail),
+                          if (_femalePreferenceUnavailable && widget.cartItemId != null)
+                            TextButton(
+                              onPressed: _updatingPreference ? null : _changeToNoPreference,
+                              child: Text(_updatingPreference ? t('Updating…', 'अपडेट हो रहा है…')
+                                  : t('Allow any eligible professional', 'किसी भी योग्य प्रोफ़ेशनल को चुनें')),
+                            ),
+                          if (_availableSlots.isEmpty) Wrap(spacing: 8, children: [
+                            TextButton(onPressed: _updatingPreference ? null : _backToDate,
+                                child: Text(t('Change date', 'तारीख बदलें'))),
+                            TextButton(onPressed: _updatingPreference ? null : _loadSlots,
+                                child: Text(t('Retry', 'फिर कोशिश करें'))),
+                          ]),
+                        ],
+                      ))),
+                  if (_slotOptions.isNotEmpty) ...[
+                    Text(t('Crossed-out times are unavailable.', 'कटे हुए समय उपलब्ध नहीं हैं।'),
+                        style: CustomerUi.detail),
+                    const SizedBox(height: 10),
+                    _slots(),
+                  ],
+                ],
+              ],
+            ],
+          )),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+            child: SizedBox(width: double.infinity, child: FilledButton(
+              style: CustomerUi.primary,
+              onPressed: datePage ? _continueToTime
+                  : _checking || _selectedTime == null ? null : _confirm,
+              child: Text(datePage ? t('See available times', 'उपलब्ध समय देखें')
+                  : _selectedTime == null ? t('Confirm time', 'समय तय करें')
+                  : t('Confirm ${_selectedTime!.format(context)}', '${_selectedTime!.format(context)} तय करें'),
+                  textAlign: TextAlign.center),
+            )),
+          ),
+        ]))),
       ),
     );
   }
 
-  Widget _summaryTile(IconData icon, String text) => Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: _pale,
-          borderRadius: BorderRadius.circular(13),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: _green),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                text,
-                style: const TextStyle(
-                  color: _ink,
-                  fontWeight: FontWeight.w700,
+  Widget _slots() => LayoutBuilder(builder: (context, box) {
+    final font = MediaQuery.textScalerOf(context).scale(12);
+    final columns = (box.maxWidth / (font * 6.4 + 20)).floor().clamp(1, 4).toInt();
+    final t = AirwayText.tr;
+    return Wrap(spacing: 10, runSpacing: 10, children: [
+      for (final option in _slotOptions)
+        Semantics(
+          selected: _selectedTime == option.time, enabled: option.available, button: true,
+          child: Tooltip(
+            message: option.available ? t('Available', 'उपलब्ध')
+                : option.message.isEmpty ? t('Unavailable', 'अनुपलब्ध') : option.message,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(13),
+              onTap: !option.available ? null : () => setState(() {
+                _selectedTime = option.time;
+                _slotError = null;
+              }),
+              child: AnimatedContainer(
+                duration: CustomerUi.motion(context),
+                width: (box.maxWidth - 10 * (columns - 1)) / columns,
+                constraints: const BoxConstraints(minHeight: 48),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                decoration: BoxDecoration(
+                  color: _selectedTime == option.time ? CustomerUi.accent :
+                      option.available ? Colors.white : CustomerUi.soft,
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(color: _selectedTime == option.time
+                      ? CustomerUi.accent : CustomerUi.line),
                 ),
+                child: Text(option.time.format(context), textAlign: TextAlign.center,
+                  style: CustomerUi.action.copyWith(
+                    color: _selectedTime == option.time ? Colors.white :
+                        option.available ? CustomerUi.ink : CustomerUi.sub,
+                    decoration: option.available ? null : TextDecoration.lineThrough,
+                  )),
               ),
             ),
-          ],
+          ),
         ),
-      );
+    ]);
+  });
 }

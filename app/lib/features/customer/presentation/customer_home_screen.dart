@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/customer_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -46,6 +47,7 @@ import 'package:airway/features/catalog/presentation/service_list_screen.dart';
 import 'package:airway/features/catalog/presentation/service_detail_screen.dart'
     as catalog;
 
+part 'customer_profile.dart';
 part 'home_discovery.dart';
 part 'home_appointment.dart';
 
@@ -105,7 +107,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
   int? get _addressId => int.tryParse('${_active?['id']}');
 
-  Map<String, dynamic>? _workerProfile;
+  bool _switchingRole = false;
+  bool _profileUnavailable = false;
+  int _profileVersion = 0;
   String? _workerStatus;
   String? _workerRejectionReason;
 
@@ -728,9 +732,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Future<void> _loadCustomerName() async {
+    final version = ++_profileVersion;
     try {
       final response = await LocationApi.request('/api/v1/auth/me/');
-      if (!mounted || response is! Map) return;
+      if (!mounted || version != _profileVersion) return;
+      if (response is! Map) throw const FormatException('Invalid profile');
       final data = response['user'] is Map
           ? Map<String, dynamic>.from(response['user'] as Map)
           : Map<String, dynamic>.from(response);
@@ -758,7 +764,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           : null;
       if (mounted) {
         setState(() {
-          _workerProfile = profile;
+          _profileUnavailable = false;
           _workerStatus =
               profile?['status']?.toString() ??
               application?['status']?.toString();
@@ -768,7 +774,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         });
       }
     } catch (_) {
-      // The home screen remains usable if the profile endpoint is temporarily unavailable.
+      if (mounted && version == _profileVersion) setState(() => _profileUnavailable = true);
     }
   }
 
@@ -776,7 +782,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => const AccountProfileScreen()),
     );
-    if (changed == true && mounted) await _loadCustomerName();
+    if (changed != true || !mounted) return;
+    await _loadCustomerName();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+      AirwayText.tr('Profile saved', 'प्रोफ़ाइल सेव हो गई'),
+    )));
   }
 
   Future<void> _openNotificationPreferences() async {
@@ -786,7 +797,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Future<void> _switchToWorkerMode() async {
-    if (!mounted) return;
+    if (!mounted || _switchingRole) return;
+    setState(() => _switchingRole = true);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(AirwayText.tr('Switching to Worker mode...', 'वर्कर मोड पर जा रहे हैं...'))),
     );
@@ -805,6 +817,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       );
     } catch (e) {
       if (!mounted) return;
+      setState(() => _switchingRole = false);
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(AirwayText.tr('Failed to switch mode: $e', 'मोड बदलना विफल: $e'))));
     }
@@ -858,7 +871,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     }
     await SecureSessionStorage.clearSession();
     _recentViews.clear();
-    CustomerCartState.itemCount.value = 0;
+    CustomerCartState.clear();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const WelcomeScreen()),
@@ -1012,7 +1025,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   ),
                   if (_tab == 2) _bookings(),
                   if (_tab == 3) const WalletScreen(),
-                  if (_tab == 4) _profile(active),
+                  if (_tab == 4) this._profile(active),
                 ]),
         ),
       ),
@@ -1236,19 +1249,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           ),
           const SizedBox(width: 8),
           const NotificationBellButton(color: _Ui.ink),
-          CustomerCartBadge(
-            color: _Ui.ink,
-            onTap: () async {
-              _searchFocus.unfocus();
-              await Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => const CustomerCartScreen(),
-              ));
-              if (mounted) {
-                unawaited(CustomerCartState.refresh());
-                unawaited(_loadHomeOrders());
-              }
-            },
-          ),
+          CustomerCartBadge(color: _Ui.ink, onTap: _openCart),
         ]),
         const SizedBox(height: 10),
         if (!_searching) ...[
@@ -1739,127 +1740,21 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     return defaults[index % defaults.length];
   }
 
+  Future<void> _openCart() async {
+    _searchFocus.unfocus();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => const CustomerCartScreen(),
+    ));
+    if (mounted) {
+      unawaited(CustomerCartState.refresh());
+      unawaited(_loadHomeOrders());
+    }
+  }
+
   Widget _bookings() => BookingListScreen(
-    onBookNew: () => _selectTab(0),
+    onBookNew: _openAllServices,
     onBack: () => _selectTab(0),
   );
-
-  Widget _profile(Map<String, dynamic> address) {
-    final hi = AirwayLocale.current.languageCode == 'hi';
-    final account = _accountData ?? const <String, dynamic>{};
-    final name = account['name']?.toString().trim();
-    final email = account['email']?.toString().trim();
-    final phone = account['phone']?.toString().trim();
-    final photoUrl = account['photo_url']?.toString();
-    final displayName = name?.isNotEmpty == true ? name! : (hi ? 'आपका AIRway खाता' : 'Your AIRway account');
-
-    Widget item(IconData icon, String title, String subtitle, VoidCallback onTap) => Material(
-      color: Colors.white,
-      child: InkWell(onTap: onTap, child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(children: [
-          Container(width: 38, height: 38, alignment: Alignment.center,
-            decoration: BoxDecoration(color: const Color(0xFFE7F1EA), borderRadius: BorderRadius.circular(13)),
-            child: Icon(icon, color: _Ui.green, size: 20)),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: _Ui.ink)),
-            const SizedBox(height: 2),
-            Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: _Ui.sub)),
-          ])),
-          const Icon(Icons.chevron_right_rounded, size: 20, color: Color(0xFF89958E)),
-        ]),
-      )),
-    );
-    Widget group(List<Widget> children) => Container(
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(17),
-        border: Border.all(color: const Color(0xFFE7ECE8)),
-        boxShadow: const [BoxShadow(color: Color(0x080E2E1D), blurRadius: 12, offset: Offset(0, 3))]),
-      clipBehavior: Clip.antiAlias, child: Column(children: children));
-    const sep = Divider(height: 1, thickness: 1, indent: 64, endIndent: 12, color: Color(0xFFEDF1EE));
-
-    return ListView(padding: const EdgeInsets.fromLTRB(18, 12, 18, 24), children: [
-      Row(children: [
-        Expanded(child: Text(hi ? 'प्रोफ़ाइल' : 'Profile', style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: _Ui.ink))),
-        TextButton(onPressed: _editAccountProfile, style: TextButton.styleFrom(foregroundColor: _Ui.green),
-          child: Text(hi ? 'संपादित करें' : 'Edit', style: const TextStyle(fontWeight: FontWeight.w700))),
-      ]),
-      const SizedBox(height: 8),
-      Container(padding: const EdgeInsets.all(15),
-        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFE7ECE8)),
-          boxShadow: const [BoxShadow(color: Color(0x080E2E1D), blurRadius: 12, offset: Offset(0, 3))]),
-        child: Row(children: [
-          Stack(clipBehavior: Clip.none, children: [
-            CircleAvatar(radius: 37, backgroundColor: const Color(0xFFE7F1EA),
-              backgroundImage: photoUrl != null && photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
-              child: photoUrl == null || photoUrl.isEmpty ? const Icon(Icons.person_rounded, color: _Ui.green, size: 39) : null),
-            Positioned(right: -1, bottom: -1, child: Material(color: _Ui.green, shape: const CircleBorder(),
-              child: InkWell(customBorder: const CircleBorder(), onTap: _editAccountProfile,
-                child: const Padding(padding: EdgeInsets.all(6), child: Icon(Icons.camera_alt_rounded, color: Colors.white, size: 13))))),
-          ]),
-          const SizedBox(width: 14),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: _Ui.ink)),
-            if (email?.isNotEmpty == true) ...[const SizedBox(height: 3), Text(email!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: _Ui.sub))],
-            if (phone?.isNotEmpty == true) ...[const SizedBox(height: 2), Text(phone!, style: const TextStyle(fontSize: 11.5, color: _Ui.sub))],
-            const SizedBox(height: 6),
-            Text(_addresses.length.toString() + (hi ? ' सहेजे गए पते' : ' saved addresses'), style: const TextStyle(fontSize: 11, color: _Ui.sub)),
-          ])),
-        ])),
-      const SizedBox(height: 14),
-      Container(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFFE5F2E9), Color(0xFFF4F9F5)]),
-          borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFD7E9DC))),
-        child: Row(children: [
-          const Icon(Icons.spa_rounded, color: Color(0xFF347B50), size: 27), const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(hi ? 'आपके घर की देखभाल, आसान तरीके से' : 'Home care, made simple', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: Color(0xFF174B30))),
-            const SizedBox(height: 4),
-            Text(hi ? 'अपनी जानकारी और AIRway अनुभव प्रबंधित करें।' : 'Manage your details and AIRway experience.', style: const TextStyle(fontSize: 11.5, color: _Ui.sub)),
-          ])),
-          const Icon(Icons.home_work_outlined, color: Color(0xFF6A9B78), size: 42),
-        ])),
-      const SizedBox(height: 14),
-      if (_workerProfile != null) ...[_buildWorkerStatusCard(), const SizedBox(height: 12)],
-      if (_workerStatus == null || _workerStatus == 'no_profile') ...[
-        group([item(Icons.handyman_outlined, hi ? 'AIRway वर्कर बनें' : 'Become an AIRway Worker',
-          hi ? 'अपने क्षेत्र में सेवाएँ देने के लिए आवेदन करें' : 'Apply to provide services in your area', _goToWorkerApplication)]),
-        const SizedBox(height: 12),
-      ],
-      Text(hi ? 'आपका खाता' : 'YOUR ACCOUNT', style: const TextStyle(fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w800, color: _Ui.sub)),
-      const SizedBox(height: 8),
-      group([
-        item(Icons.person_outline_rounded, hi ? 'व्यक्तिगत जानकारी' : 'Personal information', hi ? 'नाम, ईमेल, प्रोफ़ाइल फोटो और फ़ोन' : 'Name, email, profile photo and phone', _editAccountProfile), sep,
-        item(Icons.location_on_outlined, hi ? 'पते प्रबंधित करें' : 'Manage addresses', address['full_address']?.toString() ?? (hi ? 'सहेजे गए पते' : 'Your saved addresses'), _selectAddress), sep,
-        item(Icons.calendar_month_outlined, hi ? 'मेरी बुकिंग' : 'My Bookings', hi ? 'आगामी, चालू और पूरी हुई सेवाएँ' : 'Upcoming, active and completed services', () => _selectTab(2)), sep,
-        item(Icons.favorite_border_rounded, hi ? 'पसंदीदा सेवाएँ' : 'Favorite services', hi ? 'बाद के लिए सेव की गई सेवाएँ' : 'Services you saved for later', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FavoriteServicesScreen(addressId: int.tryParse(address['id']?.toString() ?? ''))))), sep,
-        item(Icons.account_balance_wallet_outlined, hi ? 'वॉलेट' : 'Wallet', hi ? 'बैलेंस और लेन-देन देखें' : 'View balance and transactions', () => _selectTab(3)), sep,
-        item(Icons.rate_review_outlined, hi ? 'मेरी रेटिंग' : 'My Ratings', hi ? 'आपकी सेवा प्रतिक्रिया और रेटिंग' : 'Your service feedback and ratings', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RatingsScreen()))), sep,
-        item(Icons.payments_outlined, hi ? 'भुगतान और रिफ़ंड' : 'Payments & refunds', hi ? 'बकाया, ऑफ़र और ऑर्डर विवरण देखें' : 'Track dues, offers and order statements', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaymentOptionsScreen()))),
-      ]),
-      const SizedBox(height: 14),
-      Text(hi ? 'प्राथमिकताएँ और सहायता' : 'PREFERENCES & SUPPORT', style: const TextStyle(fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w800, color: _Ui.sub)),
-      const SizedBox(height: 8),
-      group([
-        item(Icons.notifications_outlined, hi ? 'सूचना प्राथमिकताएँ' : 'Notification preferences', hi ? 'इस डिवाइस पर पुश नोटिफिकेशन नियंत्रित करें' : 'Control push notifications on this device', _openNotificationPreferences), sep,
-            item(Icons.card_giftcard_outlined, hi ? 'शेयर करें और कमाएँ' : 'Share & earn',
-                hi ? '₹500 से अधिक की पहली योग्य सेवा पर आपको ₹200 और दोस्त को ₹100 वॉलेट क्रेडिट'
-                    : 'Earn ₹200 in wallet credit when your friend completes their first eligible service over ₹500. They get ₹100.',
-                () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountReferralsScreen()))), sep,
-        item(Icons.tune_rounded, hi ? 'ऐप प्राथमिकताएँ' : 'App preferences', hi ? 'भाषा सेटिंग' : 'Language settings', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountPreferencesScreen()))), sep,
-        item(Icons.security_outlined, hi ? 'पासवर्ड और सुरक्षा' : 'Password & security', hi ? 'अपने खाते का पासवर्ड बदलें या सेट करें' : 'Change or set your account password', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountSecurityScreen()))), sep,
-        item(Icons.description_outlined, hi ? 'नियम और गोपनीयता' : 'Terms & Privacy', hi ? 'AIRway के नियम और गोपनीयता जानकारी पढ़ें' : 'Read AIRway terms and privacy information', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LegalDocumentsScreen()))), sep,
-        item(Icons.person_off_outlined, hi ? 'खाता हटाने का अनुरोध' : 'Delete account', hi ? 'अपना AIRway खाता बंद करने का अनुरोध भेजें' : 'Submit a request to close your account', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountDeletionScreen()))), sep,
-        item(Icons.support_agent_outlined, hi ? 'मदद और सहायता' : 'Help & Support', hi ? 'बुकिंग, पते और भुगतान में सहायता' : 'Guidance for bookings, addresses and payments',
-          () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => HelpSupportScreen(
-            onPrimaryAction: () => _selectTab(2),
-            onSecondaryAction: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaymentOptionsScreen())))))), sep,
-        item(Icons.refresh_rounded, hi ? 'खाते की जानकारी रीफ़्रेश करें' : 'Refresh account data', hi ? 'प्रोफ़ाइल और खाते की जानकारी फिर से लोड करें' : 'Reload your profile and account information', _refresh), sep,
-        item(Icons.logout_rounded, hi ? 'लॉग आउट' : 'Log out', hi ? 'AIRway से सुरक्षित रूप से साइन आउट करें' : 'Sign out of AIRway securely', _logout),
-      ]),
-    ]);
-  }
 
   Widget _buildWorkerHomeStatusCard() {
     final t = AirwayText.tr;
@@ -1898,75 +1793,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     );
   }
 
-  Widget _buildWorkerStatusCard() {
-    final status = _workerStatus ?? 'no_profile';
-    final isApproved = status == 'approved';
-    final isPending = status == 'pending';
-    final isRejected = status == 'rejected';
-
-    Color cardColor;
-    Color iconColor;
-    IconData statusIcon;
-    String statusText;
-
-    if (isApproved) {
-      cardColor = Colors.green[50]!;
-      iconColor = Colors.green;
-      statusIcon = Icons.check_circle;
-      statusText = 'Approved Worker';
-    } else if (isPending) {
-      cardColor = Colors.orange[100]!;
-      iconColor = Colors.orange;
-      statusIcon = Icons.pending_actions;
-      statusText = 'Application Pending';
-    } else if (isRejected) {
-      cardColor = Colors.red[100]!;
-      iconColor = Colors.red;
-      statusIcon = Icons.cancel;
-      statusText = 'Application Rejected';
-    } else {
-      cardColor = _Ui.pale;
-      iconColor = _Ui.green;
-      statusIcon = Icons.work_outline;
-      statusText = 'Not registered as Worker';
-    }
-
-    return Card(
-      color: cardColor,
-      elevation: 2,
-      child: ListTile(
-        leading: Icon(statusIcon, color: iconColor, size: 28),
-        title: Text(
-          isApproved ? 'Switch to Worker Mode' : statusText,
-          style: TextStyle(fontWeight: FontWeight.w800, color: iconColor),
-        ),
-        subtitle: isApproved
-            ? Text(AirwayText.tr('You can accept jobs as a verified worker', 'वेरिफ़ाइड वर्कर के रूप में आप जॉब स्वीकार कर सकते हैं'))
-            : isPending
-            ? Text(AirwayText.tr('Awaiting admin verification', 'एडमिन वेरिफ़िकेशन की प्रतीक्षा है'))
-            : isRejected
-            ? Text(
-                _workerRejectionReason?.isNotEmpty == true
-                    ? 'Reason: $_workerRejectionReason'
-                    : 'Your application was not approved',
-              )
-            : Text(AirwayText.tr('Register to earn by providing services', 'सेवाएँ देकर कमाई करने के लिए रजिस्टर करें')),
-        trailing: isApproved
-            ? Switch(value: true, onChanged: (_) => _switchToWorkerMode())
-            : isPending
-            ? null
-            : isRejected
-            ? TextButton(
-                onPressed: _viewWorkerStatus,
-                child: Text(AirwayText.tr('Reapply', 'फिर से आवेदन करें')),
-              )
-            : IconButton(
-                icon: const Icon(Icons.chevron_right),
-                onPressed: _goToWorkerApplication,
-              ),
-      ),
-    );
-  }
 }
 
 class _PulseBlock extends StatefulWidget {

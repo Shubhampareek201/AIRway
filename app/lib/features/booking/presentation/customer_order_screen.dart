@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/customer_ui.dart';
 import 'dart:async';
 import 'order_statement.dart';
 import 'package:airway/core/theme/airway_colors.dart';
@@ -19,7 +20,8 @@ import 'package:airway/core/localization/airway_text.dart';
 
 class CustomerOrderScreen extends StatefulWidget {
   final int orderId;
-  const CustomerOrderScreen({super.key, required this.orderId});
+  final bool fromBookings;
+  const CustomerOrderScreen({super.key, required this.orderId, this.fromBookings = false});
 
   @override
   State<CustomerOrderScreen> createState() => _CustomerOrderScreenState();
@@ -27,11 +29,49 @@ class CustomerOrderScreen extends StatefulWidget {
 
 class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsBindingObserver {
   static const accent = AirwayColors.primary;
-  static const ink = Color(0xFF1E2923);
-  static const sub = AirwayColors.textSecondary;
+  static const ink = CustomerUi.ink;
+  static const sub = CustomerUi.sub;
   static const bg = Color(0xFFFFFFFF);
   static const pale = AirwayColors.primarySoft;
-  static const line = AirwayColors.border;
+  static const line = CustomerUi.line;
+  final _appointments = GlobalKey();
+  final _services = GlobalKey();
+  final _payments = GlobalKey();
+
+  void _jumpTo(GlobalKey anchor) {
+    final target = anchor.currentContext;
+    if (target == null) return;
+    Scrollable.ensureVisible(target, duration: CustomerUi.motion(context, 290),
+        curve: Curves.easeOutCubic);
+  }
+
+  Future<void> _bookings() async {
+    await Navigator.push<void>(context, MaterialPageRoute(builder: (_) => const BookingListScreen()));
+    if (mounted && !paying && _checking == null) await loadOrder(showLoader: false);
+  }
+
+  Widget _shortcuts() {
+    final t = AirwayText.tr;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: Row(children: [
+        for (final (key, title, icon) in [
+          (_payments, t('Payments', 'भुगतान'), Icons.receipt_long_outlined),
+          (_appointments, t('Appointments', 'अपॉइंटमेंट'), Icons.calendar_month_outlined),
+          (_services, t('Services', 'सेवाएँ'), Icons.home_repair_service_outlined),
+        ]) Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: ActionChip(
+            label: Text(title, style: CustomerUi.action),
+            avatar: Icon(icon, size: 16, color: accent),
+            side: BorderSide.none, backgroundColor: CustomerUi.soft,
+            onPressed: () => _jumpTo(key),
+          ),
+        ),
+      ]),
+    );
+  }
 
   final Razorpay razorpay = Razorpay();
   Map<String, dynamic>? order;
@@ -1135,20 +1175,34 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: bg,
-    appBar: AppBar(
-      title: Text('Order #' + widget.orderId.toString()),
-      backgroundColor: bg,
+    appBar: CustomerUi.bar(
+      AirwayText.tr('Order #${widget.orderId}', 'ऑर्डर #${widget.orderId}'),
       actions: [
         if (!loading && error == null && order != null)
-          IconButton(tooltip: 'View order statement', icon: const Icon(Icons.receipt_long),
-              onPressed: () => showOrderStatement(context, order!)),
-        IconButton(onPressed: loading ? null : () => loadOrder(), icon: const Icon(Icons.refresh_rounded))],
+          IconButton(
+            tooltip: AirwayText.tr('View order statement', 'ऑर्डर विवरण देखें'),
+            icon: const Icon(Icons.receipt_long_outlined, size: 21),
+            onPressed: () => showOrderStatement(context, order!),
+          ),
+        IconButton(
+          tooltip: AirwayText.tr('Refresh order', 'ऑर्डर रीफ़्रेश करें'),
+          onPressed: loading || paying || _checking != null ? null : () => loadOrder(),
+          icon: const Icon(Icons.refresh_rounded, size: 21),
+        ),
+      ],
     ),
-    body: loading
-      ? const Center(child: CircularProgressIndicator(color: accent))
-      : error != null
-        ? emptyState('Could not load order', error!, Icons.error_outline, () => loadOrder())
+    body: SafeArea(top: false, child: CustomerUi.frame(
+      loading ? const Center(child: CircularProgressIndicator(color: accent))
+        : error != null ? ListView(children: [
+            CustomerMessage(
+              icon: Icons.cloud_off_outlined,
+              title: AirwayText.tr('Could not load order', 'ऑर्डर लोड नहीं हुआ'),
+              detail: error!,
+              action: AirwayText.tr('Retry', 'फिर कोशिश करें'), onPressed: () => loadOrder(),
+            ),
+          ])
         : orderBody(),
+    )),
   );
 
   Future<void> cancelRecurringPlan(int planId) async {
@@ -1574,10 +1628,48 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final advancePercentage = double.tryParse(order?['advance_percentage']?.toString() ?? '30') ?? 30.0;
     final acceptedInspectionQuote = rows.any((row) =>
         row['quote'] is Map && row['quote']['status'] == 'accepted');
+    final showPayment = footerPaymentReady && !paymentOnHold(order?['payments'],
+              advanceReady ? 'advance' : balanceReady ? 'balance' : 'legacy') && !paid && !cancelled && !(advanceReady && checkoutExpiry != null && checkoutSeconds <= 0);
+    final groupReview = balanceReady && hasAppointmentGroups && !cancelled && !paid;
+    final inline = MediaQuery.sizeOf(context).height < 480 ||
+        MediaQuery.viewInsetsOf(context).bottom > 0 || MediaQuery.textScalerOf(context).scale(14) > 21;
+    final actions = !showPayment && !groupReview && widget.fromBookings
+        ? const SizedBox.shrink()
+        : Container(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+            decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: line))),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (showPayment)
+                SizedBox(width: double.infinity, child: FilledButton(
+                  style: CustomerUi.primary,
+                  onPressed: paying || _checking != null ? null : startPayment,
+                  child: paying
+                      ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : Text(AirwayText.tr('Review payment · ₹${dueNow.toStringAsFixed(2)}', 'भुगतान देखें · ₹${dueNow.toStringAsFixed(2)}')),
+                )),
+              if (groupReview)
+                TextButton(
+                  onPressed: () => _jumpTo(_appointments),
+                  child: Text(AirwayText.tr('Review appointment balances', 'अपॉइंटमेंट की शेष राशि देखें')),
+                ),
+              if (!widget.fromBookings)
+                TextButton(
+                  onPressed: paying || _checking != null ? null : _bookings,
+                  child: Text(AirwayText.tr('View My Bookings', 'मेरी बुकिंग देखें')),
+                ),
+            ]),
+          );
     return Column(children: [
-      Expanded(child: ListView(
-        padding: const EdgeInsets.all(18),
-        children: [
+      if (!inline) _shortcuts(),
+      Expanded(child: RefreshIndicator(
+        color: accent, onRefresh: () => loadOrder(showLoader: false),
+        notificationPredicate: (n) => n.depth == 0 && !paying && _checking == null,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (inline) _shortcuts(),
+          SizedBox(key: _payments, height: 2),
           for (final p in moneyRows(order?['payments']))
             if (p['can_check'] == true || needsPaymentCheck(p)) _paymentNotice(p),
           for (final receipt in moneyRows(order?['cash_reviews']))
@@ -1664,13 +1756,13 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           if (!cancelled && order?['checkout_expired'] != true)
             orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true, advancePercentage, acceptedInspectionQuote),
           const SizedBox(height: 14),
-          appointmentGroupsOverview(rows),
+          KeyedSubtree(key: _appointments, child: appointmentGroupsOverview(rows)),
           if (order?['recurring_wash_plan'] is Map) ...[
             const SizedBox(height: 14),
             recurringWashSection(Map<String, dynamic>.from(order!['recurring_wash_plan'] as Map)),
           ],
           const SizedBox(height: 18),
-          Text(AirwayText.tr('Your services', 'आपकी सेवाएँ'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: ink)),
+          Text(AirwayText.tr('Your services', 'आपकी सेवाएँ'), key: _services, style: CustomerUi.heading),
           const SizedBox(height: 10),
           if (serviceInProgress) ...[
             Container(
@@ -1684,28 +1776,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             const SizedBox(height: 10),
           ],
           for (final row in rows) serviceRow(row),
-        ],
+          if (inline) actions,
+          ]),
+        ),
       )),
-      Container(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
-        decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: line))),
-        child: SafeArea(top: false, child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (footerPaymentReady && !paymentOnHold(order?['payments'],
-              advanceReady ? 'advance' : balanceReady ? 'balance' : 'legacy') && !paid && !cancelled && !(advanceReady && checkoutExpiry != null && checkoutSeconds <= 0)) ...[
-            SizedBox(width: double.infinity, child: FilledButton(
-              onPressed: paying || _checking != null ? null : startPayment,
-              child: paying
-                  ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : Text(AirwayText.tr('Review payment · ₹${dueNow.toStringAsFixed(2)}', 'भुगतान देखें · ₹${dueNow.toStringAsFixed(2)}')),
-            )),
-            const SizedBox(height: 8),
-          ],
-          SizedBox(width: double.infinity, child: OutlinedButton(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BookingListScreen())),
-            child: Text(AirwayText.tr('View My Bookings', 'मेरी बुकिंग देखें')),
-          )),
-        ])),
-      ),
+      if (!inline) actions,
     ]);
   }
 
@@ -1731,8 +1806,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           Row(children: [
             Icon(Icons.calendar_month_rounded, color: accent, size: 19),
             const SizedBox(width: 8),
-            Text(AirwayText.tr('Your appointments', 'आपके अपॉइंटमेंट'),
-                style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
+            Expanded(child: Text(AirwayText.tr('Your appointments', 'आपके अपॉइंटमेंट'),
+                style: CustomerUi.heading)),
           ]),
           const SizedBox(height: 8),
           for (var index = 0; index < groups.length; index++) ...[
@@ -1935,12 +2010,24 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             ('Full payment', paid ? 'Payment verified successfully.' : 'Complete payment to confirm your order.', paid),
             ('Service completion', completed ? 'Services completed.' : 'Updates appear as work progresses.', completed),
           ];
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: line)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(AirwayText.tr('Order progress', 'ऑर्डर की प्रगति'), style: TextStyle(fontWeight: FontWeight.w900, color: ink)),
-        const SizedBox(height: 12),
+    final done = steps.where((step) => step.$3).length;
+    final next = steps.where((step) => !step.$3).firstOrNull;
+    return CustomerPanel(
+      padding: EdgeInsets.zero,
+      child: ExpansionTile(
+        shape: const Border(), collapsedShape: const Border(),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
+        title: Text(AirwayText.tr('Order progress · $done/${steps.length}',
+            'ऑर्डर की प्रगति · $done/${steps.length}'), style: CustomerUi.title),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const SizedBox(height: 6),
+          LinearProgressIndicator(value: done / steps.length, color: accent,
+              backgroundColor: pale, borderRadius: BorderRadius.circular(6)),
+          const SizedBox(height: 6),
+          Text(next?.$2 ?? AirwayText.tr('All steps complete', 'सभी चरण पूरे हुए'),
+              style: CustomerUi.detail),
+        ]),
+        children: [
         for (var i = 0; i < steps.length; i++) ...[
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Icon(steps[i].$3 ? Icons.check_circle : Icons.radio_button_unchecked,
@@ -2492,20 +2579,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
 
   Widget _refundRow(Map<String, dynamic> refund) => RefundRecord(refund);
 
-  Widget emptyState(String title, String message, IconData icon, VoidCallback action) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 58, color: accent),
-        const SizedBox(height: 16),
-        Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: ink)),
-        const SizedBox(height: 8),
-        Text(message, textAlign: TextAlign.center, style: const TextStyle(color: sub)),
-        const SizedBox(height: 18),
-        FilledButton(onPressed: action, child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें'))),
-      ]),
-    ),
-  );
 }
 
 class DateFormatForOrder {

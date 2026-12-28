@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/customer_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
@@ -17,21 +18,17 @@ class BookingListScreen extends StatefulWidget {
 }
 
 class _BookingListScreenState extends State<BookingListScreen> {
-  static const green = Color(0xFF0B5D3B);
-  static const greenDark = Color(0xFF064A2E);
-  static const greenSoft = Color(0xFFE3F2E9);
-  static const ink = Color(0xFF14211B);
-  static const sub = Color(0xFF6B7A72);
-  static const bg = Colors.white;
-  static const line = Color(0xFFE8EEEA);
-
-  List<Booking> bookings = [];
-  List<Map<String, dynamic>> orders = [];
-  bool loading = true;
-  bool _orderListUnavailable = false;
-  String? error;
-  int? trackingId;
-  String selectedFilter = 'all';
+  static const green = CustomerUi.accent;
+  static const sub = CustomerUi.sub;
+  static const line = CustomerUi.line;
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+  List<_Visit> _visits = [];
+  String _filter = 'all';
+  bool _loading = false;
+  bool _ordersUnavailable = false;
+  bool _bookingsUnavailable = false;
+  bool _opening = false;
 
   @override
   void initState() {
@@ -39,90 +36,43 @@ class _BookingListScreenState extends State<BookingListScreen> {
     loadBookings();
   }
 
+  @override
+  void dispose() {
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
   Future<void> loadBookings() async {
-    if (mounted) setState(() { loading = true; error = null; });
-    try {
-      final result = await BookingApi.listBookings();
-      List<Map<String, dynamic>> parentOrders = [];
-      var orderListUnavailable = false;
+    if (_loading) return;
+    setState(() => _loading = true);
+
+    // One endpoint may still work if the other is unavailable. Never turn
+    // child bookings into standalone cards, even during a partial outage.
+    Future<T?> read<T>(Future<T> Function() request) async {
       try {
-        parentOrders = await BookingApi.listOrders();
+        return await request();
       } catch (_) {
-        orderListUnavailable = true;
+        return null;
       }
-      if (mounted) setState(() {
-        bookings = result;
-        orders = parentOrders;
-        _orderListUnavailable = orderListUnavailable;
-        loading = false;
-      });
-    } catch (e) {
-      if (mounted) setState(() { error = e.toString(); loading = false; });
     }
-  }
-
-  bool _isHistoryStatus(String status) => const {
-    BookingStatus.completed, BookingStatus.cancelled, BookingStatus.disputed,
-    'refunded', 'failed', 'closed',
-  }.contains(status.toLowerCase());
-
-  String _bookingCategory(String status) {
-    final value = status.toLowerCase();
-    if (_isHistoryStatus(value)) return 'history';
-    if (value == BookingStatus.inProgress) return 'in_progress';
-    return 'upcoming';
-  }
-
-  bool _matchesSelectedCategory(String category) =>
-      selectedFilter == 'all' || selectedFilter == category;
-
-  // Never render child bookings as standalone cards when order loading fails.
-  List<Booking> get filteredBookings => bookings
-      .where((booking) =>
-          booking.orderId == null &&
-          _matchesSelectedCategory(_bookingCategory(booking.status)))
-      .toList()
-    ..sort((a, b) => b.scheduledAt.compareTo(a.scheduledAt));
-
-  String _orderCategory(Map<String, dynamic> order) {
-    final statuses = (order['items'] as List? ?? [])
-        .whereType<Map>()
-        .map((item) => item['status']?.toString().toLowerCase() ?? '')
-        .where((status) => status.isNotEmpty)
-        .toList();
-    if (statuses.isEmpty) {
-      return _bookingCategory(order['status']?.toString() ?? '');
-    }
-    if (statuses.any((status) => status == BookingStatus.inProgress)) {
-      return 'in_progress';
-    }
-    // A completed service order still needs attention while an advance,
-    // balance or legacy payment is due; keep it out of History until settled.
-    if (paise(moneySummary(order)['cash_pending']) > 0 ||
-        order['ready_for_advance'] == true ||
-        order['ready_for_balance'] == true ||
-        order['ready_for_payment'] == true) {
-      return 'upcoming';
-    }
-    if (statuses.every(_isHistoryStatus)) return 'history';
-    return 'upcoming';
-  }
-
-  List<Map<String, dynamic>> get filteredOrders => orders
-      .where((order) => _matchesSelectedCategory(_orderCategory(order)))
-      .toList()
-    ..sort((a, b) => _orderDate(b).compareTo(_orderDate(a)));
-
-  DateTime _orderDate(Map<String, dynamic> order) {
-    final scheduled = (order['items'] as List? ?? [])
-        .whereType<Map>()
-        .map((item) => DateTime.tryParse(item['scheduled_at']?.toString() ?? ''))
-        .whereType<DateTime>()
-        .toList()
-      ..sort();
-    if (scheduled.isNotEmpty) return scheduled.first;
-    return DateTime.tryParse(order['created_at']?.toString() ?? '') ??
-        DateTime.fromMillisecondsSinceEpoch(0);
+    final orderRead = read(() => BookingApi.listOrders());
+    final bookings = await read(() => BookingApi.listBookings());
+    final orders = await orderRead;
+    if (!mounted) return;
+    final visits = <_Visit>[
+      if (orders != null)
+        for (final order in orders) _Visit.order(order),
+      if (bookings != null)
+        for (final booking in bookings)
+          if (booking.orderId == null) _Visit.single(booking),
+    ]..sort(_Visit.compare);
+    setState(() {
+      _ordersUnavailable = orders == null;
+      _bookingsUnavailable = bookings == null;
+      _visits = visits;
+      _loading = false;
+    });
   }
 
   Color statusColor(String status) {
@@ -133,9 +83,9 @@ class _BookingListScreenState extends State<BookingListScreen> {
       case BookingStatus.disputed:
       case 'failed':
       case 'refunded': return const Color(0xFFB42318);
-      case BookingStatus.inProgress: return const Color(0xFFB7791F);
+      case BookingStatus.inProgress: return CustomerUi.amber;
       case 'partially_completed': return const Color(0xFF2E7D52);
-      case 'partially_cancelled': return const Color(0xFFB7791F);
+      case 'partially_cancelled': return CustomerUi.amber;
       default: return green;
     }
   }
@@ -158,480 +108,379 @@ class _BookingListScreenState extends State<BookingListScreen> {
     }
   }
 
-  Future<void> track(Booking booking) async {
-    setState(() => trackingId = booking.id);
-    try {
-      await Navigator.of(context).push<void>(MaterialPageRoute(
-        builder: (_) => BookingTrackingScreen(
-          bookingId: booking.id,
-          serviceTitle: booking.serviceTitle,
-          initialStatus: booking.status,
-        ),
-      ));
-    } finally {
-      if (mounted) {
-        setState(() => trackingId = null);
-        await loadBookings();
-      }
+  void _goBack() {
+    if (widget.onBack != null) {
+      widget.onBack!();
+    } else {
+      Navigator.maybePop(context);
     }
   }
 
-  void _goBack() {
-    if (widget.onBack != null) {
-      widget.onBack!.call();
-    } else {
-      Navigator.of(context).maybePop();
+  Future<void> _open(Widget screen) async {
+    if (_opening) return;
+    _opening = true;
+    FocusScope.of(context).unfocus();
+    try {
+      await Navigator.push<void>(context, MaterialPageRoute(builder: (_) => screen));
+    } finally {
+      _opening = false;
+      if (mounted) await loadBookings();
     }
+  }
+
+  void _update({String? filter, bool clear = false}) {
+    if (clear) _search.clear();
+    setState(() => _filter = filter ?? _filter);
+    if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: bg,
-    appBar: AppBar(
-      automaticallyImplyLeading: false,
-      centerTitle: true,
-      elevation: 0,
-      backgroundColor: bg,
-      foregroundColor: ink,
-      title: Text(AirwayText.tr('My Bookings', 'मेरी बुकिंग'),
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: ink)),
-      leading: IconButton(
-        tooltip: AirwayText.tr('Back', 'वापस'),
-        onPressed: _goBack,
-        icon: Container(width: 35, height: 35,
-          decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle, border: Border.all(color: line)),
-          child: const Icon(Icons.arrow_back_ios_new_rounded, size: 15, color: ink)),
-      ),
-        actions: [IconButton(
-          tooltip: AirwayText.tr('Payments & refunds', 'भुगतान और रिफ़ंड'),
-          onPressed: () async {
-            await Navigator.push(context, MaterialPageRoute(builder: (_) => const PaymentOptionsScreen()));
-            if (mounted) loadBookings();
-          },
-          icon: const Icon(Icons.receipt_long_outlined, color: green),
-        ), IconButton(
-        tooltip: AirwayText.tr('Refresh bookings', 'बुकिंग रीफ़्रेश करें'),
-        onPressed: loading ? null : loadBookings,
-        icon: const Icon(Icons.refresh_rounded, color: green),
-      )],
-    ),
-    body: Column(children: [
-      _filterTabs(),
-      Expanded(child: loading
-        ? const Center(child: CircularProgressIndicator(color: green))
-        : error != null
-          ? _emptyState(
-              AirwayText.tr('Unable to load bookings', 'बुकिंग लोड नहीं हो सकीं'),
-              AirwayText.tr('Please check your connection and try again.', 'कृपया कनेक्शन जाँचें और फिर कोशिश करें।'),
-              Icons.cloud_off_rounded, loadBookings)
-          : RefreshIndicator(
-              color: green,
-              onRefresh: loadBookings,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(18, 2, 18, 22),
-                children: [
-                  _summaryStrip(),
-                  if (_orderListUnavailable) _orderLoadWarning(),
-                  if (filteredOrders.isEmpty && filteredBookings.isEmpty && !_orderListUnavailable)
-                    _emptyState(
-                      selectedFilter == 'history'
-                        ? AirwayText.tr('No booking history', 'बुकिंग इतिहास नहीं है')
-                        : selectedFilter == 'in_progress'
-                          ? AirwayText.tr('No services in progress', 'अभी कोई सेवा जारी नहीं है')
-                          : selectedFilter == 'upcoming'
-                            ? AirwayText.tr('Nothing upcoming yet', 'अभी कोई आगामी बुकिंग नहीं है')
-                            : AirwayText.tr('No bookings yet', 'अभी कोई बुकिंग नहीं है'),
-                      AirwayText.tr('Your upcoming, active and completed services will appear here.', 'आपकी आने वाली, चालू और पूरी हो चुकी सेवाएँ यहाँ दिखाई देंगी।'),
-                      Icons.event_note_rounded, widget.onBookNew ?? _goBack,
-                      actionLabel: AirwayText.tr('Book a service', 'सेवा बुक करें'))
-                  else if (filteredOrders.isNotEmpty || filteredBookings.isNotEmpty) ...[
-                    _sectionLabel(AirwayText.tr('Your bookings', 'आपकी बुकिंग')),
-                    ..._bookingFeed(),
-                  ],
-                ],
-              ),
-            )),
-      SafeArea(
-        top: false,
-        minimum: const EdgeInsets.fromLTRB(18, 8, 18, 14),
-        child: SizedBox(width: double.infinity, child: FilledButton.icon(
-          onPressed: widget.onBookNew ?? _goBack,
-          icon: const Icon(Icons.calendar_month_rounded, size: 19),
-          label: Text(AirwayText.tr('Book a Service', 'सेवा बुक करें')),
-          style: FilledButton.styleFrom(
-            backgroundColor: green, foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
-            elevation: 2,
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final query = _search.text.trim().toLowerCase();
+    final matches = _visits.where((v) => v.matches(query)).toList();
+    final tabs = [
+      ('all', t('All', 'सभी')),
+      ('upcoming', t('Upcoming', 'आगामी')),
+      ('in_progress', t('In progress', 'जारी')),
+      ('history', t('History', 'इतिहास')),
+    ];
+    final visible = matches.where((v) => _filter == 'all' || v.category == _filter).toList();
+    final unavailable = _ordersUnavailable || _bookingsUnavailable;
+    final failed = _ordersUnavailable && _bookingsUnavailable;
+    final isFiltered = _filter != 'all' || query.isNotEmpty;
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: CustomerUi.bar(t('My Bookings', 'मेरी बुकिंग'),
+        leading: IconButton(
+          tooltip: t('Back', 'वापस'), icon: const Icon(Icons.arrow_back_rounded), onPressed: _goBack,
+        ),
+        actions: [
+          IconButton(
+            tooltip: t('Payments & refunds', 'भुगतान और रिफ़ंड'),
+            onPressed: () => _open(const PaymentOptionsScreen()),
+            icon: const Icon(Icons.receipt_long_outlined, size: 21),
           ),
+          IconButton(
+            tooltip: t('Refresh bookings', 'बुकिंग रीफ़्रेश करें'),
+            onPressed: _loading ? null : loadBookings,
+            icon: const Icon(Icons.refresh_rounded, size: 21),
+          ),
+        ],
+      ),
+      body: SafeArea(top: false, child: CustomerUi.frame(
+        _loading && _visits.isEmpty
+          ? const Center(child: CircularProgressIndicator(color: green))
+          : RefreshIndicator(
+              onRefresh: loadBookings, color: green,
+              child: ListView.builder(
+                controller: _scroll,
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                itemCount: 1 + visible.length,
+                itemBuilder: (context, index) {
+                  if (index > 0) return _card(visible[index - 1]);
+                  return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    if (_loading) const LinearProgressIndicator(minHeight: 2, color: green),
+                    if (!failed && (_visits.isNotEmpty || isFiltered)) ...[
+                      TextField(
+                        controller: _search, onChanged: (_) => _update(),
+                        textInputAction: TextInputAction.search,
+                        style: CustomerUi.title,
+                        decoration: InputDecoration(
+                          filled: true, fillColor: CustomerUi.soft,
+                          hintText: t('Search service or order ID', 'सेवा या ऑर्डर आईडी खोजें'),
+                          hintStyle: CustomerUi.detail,
+                          prefixIcon: const Icon(Icons.search_rounded, color: sub, size: 21),
+                          suffixIcon: _search.text.isEmpty ? null : IconButton(
+                            tooltip: t('Clear search', 'खोज हटाएँ'),
+                            onPressed: () => _update(clear: true),
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: const BorderSide(color: green),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal, child: Row(children: [
+                          for (final (key, label) in tabs)
+                            _chip(key, label, key == 'all' ? matches.length :
+                                matches.where((v) => v.category == key).length),
+                        ]),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (unavailable)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: CustomerPanel(color: CustomerUi.soft, child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(failed ? t('Unable to load bookings', 'बुकिंग लोड नहीं हुईं')
+                                : _ordersUnavailable
+                                    ? t('Grouped orders are unavailable.', 'संयुक्त ऑर्डर लोड नहीं हुए।')
+                                    : t('Individual bookings are unavailable.', 'अलग बुकिंग लोड नहीं हुईं।'),
+                                style: CustomerUi.title),
+                            TextButton.icon(
+                              onPressed: _loading ? null : loadBookings,
+                              icon: const Icon(Icons.refresh_rounded, size: 17),
+                              label: Text(t('Retry', 'फिर कोशिश करें')),
+                            ),
+                          ],
+                        )),
+                      ),
+                    if (visible.isEmpty && !unavailable)
+                      CustomerMessage(
+                        icon: isFiltered ? Icons.search_off_rounded : Icons.event_note_outlined,
+                        title: isFiltered ? t('No matching bookings', 'ऐसी कोई बुकिंग नहीं मिली')
+                            : t('No bookings yet', 'अभी कोई बुकिंग नहीं है'),
+                        detail: isFiltered ? t('Try a different service, ID or filter.',
+                            'दूसरी सेवा, आईडी या फ़िल्टर आज़माएँ।')
+                            : t('Your services and payment updates will appear here.',
+                                'आपकी सेवाएँ और भुगतान की जानकारी यहाँ दिखेगी।'),
+                        action: isFiltered ? t('Show all bookings', 'सभी बुकिंग देखें')
+                            : widget.onBookNew != null ? t('Book a service', 'सेवा बुक करें') : t('Go back', 'वापस जाएँ'),
+                        onPressed: isFiltered ? () => _update(filter: 'all', clear: true) :
+                            (widget.onBookNew ?? _goBack),
+                      )
+                    else if (visible.isNotEmpty)
+                      Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(t('Your bookings', 'आपकी बुकिंग'), style: CustomerUi.heading),
+                          if (widget.onBookNew != null)
+                            TextButton.icon(
+                              onPressed: widget.onBookNew, icon: const Icon(Icons.add_rounded, size: 17),
+                              label: Text(t('Book a service', 'सेवा बुक करें'), style: CustomerUi.action),
+                            ),
+                        ],
+                      ),
+                    const SizedBox(height: 6),
+                  ]);
+                },
+              ),
+            ),
+      )),
+    );
+  }
+
+  Widget _chip(String key, String label, int count) {
+    final selected = _filter == key;
+    return Padding(padding: const EdgeInsets.only(right: 7), child: Semantics(
+      selected: selected, button: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24), onTap: () => _update(filter: key),
+        child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: AnimatedContainer(
+          duration: CustomerUi.motion(context), curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+          decoration: BoxDecoration(color: selected ? green : CustomerUi.soft,
+              borderRadius: BorderRadius.circular(24)),
+          child: Text('$label  $count', style: CustomerUi.action.copyWith(
+              color: selected ? Colors.white : sub)),
         )),
       ),
-    ]),
-  );
-
-  Widget _filterTabs() {
-    final tabs = [
-      ('all', AirwayText.tr('All', 'सभी')),
-      ('upcoming', AirwayText.tr('Upcoming', 'आगामी')),
-      ('in_progress', AirwayText.tr('In progress', 'जारी')),
-      ('history', AirwayText.tr('History', 'इतिहास')),
-    ];
-    return Container(
-      margin: const EdgeInsets.fromLTRB(18, 4, 18, 13),
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(color: const Color(0xFFE8ECE9), borderRadius: BorderRadius.circular(12)),
-      child: Row(children: [
-        for (final tab in tabs)
-          Expanded(child: GestureDetector(
-            onTap: () => setState(() => selectedFilter = tab.$1),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              decoration: BoxDecoration(
-                color: selectedFilter == tab.$1 ? green : Colors.transparent,
-                borderRadius: BorderRadius.circular(10)),
-              alignment: Alignment.center,
-              child: Text(tab.$2, maxLines: 1, style: TextStyle(
-                color: selectedFilter == tab.$1 ? Colors.white : sub,
-                fontSize: 11.5,
-                fontWeight: selectedFilter == tab.$1 ? FontWeight.w700 : FontWeight.w500)),
-            ),
-          )),
-      ]),
-    );
+    ));
   }
 
-  Widget _summaryStrip() {
-    final individual = bookings.where((booking) => booking.orderId == null);
-    final allCount = orders.length + individual.length;
-    final upcomingCount = orders.where((order) => _orderCategory(order) == 'upcoming').length +
-        individual.where((booking) => _bookingCategory(booking.status) == 'upcoming').length;
-    final activeCount = orders.where((order) => _orderCategory(order) == 'in_progress').length +
-        individual.where((booking) => _bookingCategory(booking.status) == 'in_progress').length;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: line),
-      ),
-      child: Row(children: [
-        _summaryMetric(AirwayText.tr('TOTAL', 'कुल'), allCount.toString()),
-        const Spacer(),
-        _summaryMetric(AirwayText.tr('UPCOMING', 'आगामी'), upcomingCount.toString()),
-        const Spacer(),
-        _summaryMetric(AirwayText.tr('IN PROGRESS', 'जारी'), activeCount.toString()),
-      ]),
-    );
-  }
-
-  Widget _summaryMetric(String label, String value) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(value, style: const TextStyle(
-        color: ink, fontSize: 18, fontWeight: FontWeight.w900,
-      )),
-      const SizedBox(height: 2),
-      Text(label, style: const TextStyle(
-        color: sub, fontSize: 8, fontWeight: FontWeight.w800,
-        letterSpacing: .6,
-      )),
-    ],
-  );
-
-  Widget _orderLoadWarning() => Container(
-    margin: const EdgeInsets.only(bottom: 12),
-    padding: const EdgeInsets.all(12),
-    decoration: BoxDecoration(
-      color: const Color(0xFFFFF7E8),
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: const Color(0xFFF2D7A5)),
-    ),
-    child: Row(children: [
-      const Icon(Icons.info_outline_rounded, color: Color(0xFF9A6700), size: 19),
-      const SizedBox(width: 9),
-      Expanded(child: Text(
-        AirwayText.tr(
-          'Some grouped orders could not be loaded. Your services are not duplicated; tap refresh to try again.',
-          'कुछ संयुक्त ऑर्डर लोड नहीं हो सके। सेवाएँ दोबारा नहीं दिखाई गई हैं; फिर कोशिश करने के लिए रीफ़्रेश करें।',
-        ),
-        style: const TextStyle(fontSize: 11, height: 1.35, color: Color(0xFF795500)),
-      )),
-      TextButton(
-        onPressed: loading ? null : loadBookings,
-        child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें')),
-      ),
-    ]),
-  );
-
-  Widget _sectionLabel(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(1, 2, 1, 10),
-    child: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: ink)));
-
-  List<Widget> _bookingFeed() {
-    final entries = <({DateTime date, Widget child})>[];
-    for (final order in filteredOrders) {
-      entries.add((date: _orderDate(order), child: orderCard(order)));
-    }
-    for (final booking in filteredBookings) {
-      entries.add((date: booking.scheduledAt, child: bookingCard(booking)));
-    }
-    entries.sort((a, b) => b.date.compareTo(a.date));
-    return [
-      for (final entry in entries) ...[
-        entry.child,
-        const SizedBox(height: 12),
-      ],
-    ];
-  }
-
-  Widget orderCard(Map<String, dynamic> order) {
-    final id = int.tryParse(order['id']?.toString() ?? '');
-    final total = double.tryParse(order['total_amount']?.toString() ?? '') ?? 0;
-    final items = (order['items'] as List? ?? [])
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList();
-    final statuses = items
-        .map((item) => item['status']?.toString().toLowerCase() ?? '')
-        .where((status) => status.isNotEmpty)
-        .toList();
-
-    final completedCount = statuses.where((status) => status == BookingStatus.completed).length;
-    final cancelledCount = statuses.where((status) => status == BookingStatus.cancelled).length;
-    String serviceStatus;
-    if (statuses.isNotEmpty && statuses.every((status) => status == BookingStatus.completed)) {
-      serviceStatus = BookingStatus.completed;
-    } else if (statuses.isNotEmpty && statuses.every((status) => status == BookingStatus.cancelled)) {
-      serviceStatus = BookingStatus.cancelled;
-    } else if (statuses.any((status) => status == BookingStatus.inProgress)) {
-      serviceStatus = BookingStatus.inProgress;
-    } else if (completedCount > 0 || cancelledCount > 0) {
-      serviceStatus = completedCount > 0 ? 'partially_completed' : 'partially_cancelled';
-    } else if (statuses.any((status) => status == BookingStatus.assigned)) {
-      serviceStatus = BookingStatus.assigned;
-    } else if (statuses.any((status) => status == BookingStatus.confirmed)) {
-      serviceStatus = BookingStatus.confirmed;
-    } else {
-      serviceStatus = BookingStatus.pending;
-    }
-
-    final money = moneySummary(order);
-    final paymentStatus = paymentSummary(order);
-    final paymentColor = paise(money['due_now']) > 0 || paise(money['cash_pending']) > 0 ? const Color(0xFF986413)
-        : money['fully_paid'] == true ? green : sub;
-
-    final orderDate = _orderDate(order);
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(17),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(17),
-        onTap: id == null ? null : () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => CustomerOrderScreen(orderId: id)),
-        ),
-        child: Container(
-          padding: const EdgeInsets.all(15),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(17),
-            border: Border.all(color: line),
-            boxShadow: const [
-              BoxShadow(color: Color(0x0714211B), blurRadius: 10, offset: Offset(0, 3)),
+  Widget _card(_Visit visit) {
+    final t = AirwayText.tr;
+    final order = visit.parent;
+    final booking = visit.booking;
+    final date = visit.date?.toLocal();
+    final id = visit.id;
+    final worker = booking?.assignment;
+    final money = order == null ? <String, dynamic>{} : moneySummary(order);
+    final status = visit.status;
+    final tone = statusColor(status);
+    final total = order != null ? rupees(order['total_amount']) : '₹${booking!.totalAmount.toStringAsFixed(2)}';
+    final reference = order != null ? t('Order #$id', 'ऑर्डर #$id') : t('Booking #$id', 'बुकिंग #$id');
+    final history = visit.category == 'history';
+    return Padding(
+      key: ValueKey(reference), padding: const EdgeInsets.only(bottom: 12),
+      child: CustomerPanel(
+        onTap: id == null ? null : () {
+          if (booking != null) {
+            _open(BookingTrackingScreen(bookingId: booking.id, serviceTitle: booking.serviceTitle,
+                initialStatus: booking.status));
+          } else {
+            _open(CustomerOrderScreen(orderId: id, fromBookings: true));
+          }
+        },
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Wrap(spacing: 8, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(reference, style: CustomerUi.detail),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(color: tone.withValues(alpha: .09),
+                    borderRadius: BorderRadius.circular(8)),
+                child: Text(localizedStatus(status), style: CustomerUi.action.copyWith(color: tone)),
+              ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: const BoxDecoration(color: greenSoft, shape: BoxShape.circle),
-                  child: const Icon(Icons.home_repair_service_rounded, color: green, size: 21),
-                ),
-                const SizedBox(width: 11),
-                Expanded(child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(AirwayText.tr('Order #' + (id?.toString() ?? '—'), 'ऑर्डर #' + (id?.toString() ?? '—')),
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: ink)),
-                    if (orderDate.millisecondsSinceEpoch != 0)
-                      Text(DateFormat('EEE, dd MMM yyyy • hh:mm a').format(orderDate.toLocal()),
-                        style: const TextStyle(fontSize: 10.5, color: sub)),
-                  ],
-                )),
-                const Icon(Icons.chevron_right_rounded, color: sub),
-              ]),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 7,
-                runSpacing: 6,
-                children: [
-                  _statusPill(localizedStatus(serviceStatus), statusColor(serviceStatus)),
-                  _statusPill(paymentStatus, paymentColor),
-                ],
-              ),
-              if (hasRefund(money)) Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(refundSummary(money), style: const TextStyle(color: green, fontWeight: FontWeight.w600, fontSize: 12)),
-              ),
-              if (completedCount > 0 || cancelledCount > 0) ...[
-                const SizedBox(height: 7),
-                Text(
-                  [
-                    if (completedCount > 0) AirwayText.tr('$completedCount completed', '$completedCount पूरी'),
-                    if (cancelledCount > 0) AirwayText.tr('$cancelledCount cancelled', '$cancelledCount रद्द'),
-                  ].join(' • '),
-                  style: const TextStyle(fontSize: 10.5, color: sub, fontWeight: FontWeight.w600),
-                ),
-              ],
-              const SizedBox(height: 11),
-              for (final item in items.take(3)) Padding(
-                padding: const EdgeInsets.only(bottom: 7),
-                child: Row(children: [
-                  const Icon(Icons.circle, size: 5, color: green),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(
-                    item['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11.5, color: ink, fontWeight: FontWeight.w700),
-                  )),
-                  const SizedBox(width: 8),
-                  Text(
-                    localizedStatus(item['status']?.toString() ?? ''),
-                    style: TextStyle(fontSize: 10, color: statusColor(item['status']?.toString() ?? ''), fontWeight: FontWeight.w700),
-                  ),
+          const SizedBox(height: 10),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (date != null && !visit.createdOnly) ...[
+              Container(
+                constraints: const BoxConstraints(minWidth: 48),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(color: CustomerUi.wash, borderRadius: BorderRadius.circular(12)),
+                child: Column(children: [
+                  Text(DateFormat('MMM').format(date), style: CustomerUi.action),
+                  Text('${date.day}', style: CustomerUi.page.copyWith(color: green)),
                 ]),
               ),
-              if (items.length > 3)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    AirwayText.tr(
-                      '+ ' + (items.length - 3).toString() + ' more services',
-                      '+ ' + (items.length - 3).toString() + ' अन्य सेवाएँ',
-                    ),
-                    style: const TextStyle(fontSize: 10.5, color: sub),
-                  ),
-                ),
-              const Divider(height: 15, color: line),
-              Row(children: [
-                Expanded(child: Text(
-                  AirwayText.tr(
-                    items.length.toString() + ' services in this order',
-                    'इस ऑर्डर में ' + items.length.toString() + ' सेवाएँ',
-                  ),
-                  style: const TextStyle(fontSize: 10.5, color: sub),
-                )),
-                Text('₹' + total.toStringAsFixed(2),
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ink)),
-              ]),
+              const SizedBox(width: 12),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget bookingCard(Booking booking) {
-    final status = localizedStatus(booking.status);
-    final color = statusColor(booking.status);
-    final scheduled = booking.scheduledAt.toLocal();
-    final date = DateFormat('EEE, dd MMM yyyy').format(scheduled);
-    final time = DateFormat('hh:mm a').format(scheduled);
-    final worker = booking.assignment;
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: trackingId == booking.id ? null : () => track(booking),
-        child: Container(
-          padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16), border: Border.all(color: line),
-            boxShadow: const [BoxShadow(color: Color(0x0714211B), blurRadius: 8, offset: Offset(0, 2))]),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Container(width: 40, height: 40, margin: const EdgeInsets.only(top: 12),
-              decoration: const BoxDecoration(color: greenSoft, shape: BoxShape.circle),
-              child: const Icon(Icons.home_repair_service_rounded, color: green, size: 20)),
-            const SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                _statusPill(status, color),
-                const Spacer(),
-                Text('#${booking.id}', style: const TextStyle(fontSize: 10.5, color: sub)),
-              ]),
-              const SizedBox(height: 8),
-              Text(booking.serviceTitle, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: ink)),
-              if (booking.variantTitle?.isNotEmpty == true)
-                Padding(padding: const EdgeInsets.only(top: 2),
-                  child: Text(booking.variantTitle!, style: const TextStyle(fontSize: 11.5, color: sub))),
-              const SizedBox(height: 9),
-              Row(children: [
-                const Icon(Icons.calendar_today_outlined, size: 14, color: green),
-                const SizedBox(width: 7),
-                Expanded(child: Text(date, style: const TextStyle(fontSize: 11.5, color: sub))),
-              ]),
-              const SizedBox(height: 5),
-              Row(children: [
-                const Icon(Icons.schedule_rounded, size: 14, color: green),
-                const SizedBox(width: 7),
-                Expanded(child: Text(time, style: const TextStyle(fontSize: 11.5, color: sub))),
-                Text('₹${booking.totalAmount.toStringAsFixed(2)}',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ink)),
-              ]),
-              if (worker != null) ...[
-                const SizedBox(height: 9),
-                Row(children: [
-                  CircleAvatar(radius: 14, backgroundColor: greenSoft,
-                    backgroundImage: worker.workerPhoto?.isNotEmpty == true ? NetworkImage(worker.workerPhoto!) : null,
-                    child: worker.workerPhoto?.isNotEmpty == true ? null : const Icon(Icons.person_rounded, size: 16, color: green)),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(worker.workerName, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ink))),
-                  const Icon(Icons.chevron_right_rounded, size: 18, color: sub),
-                ]),
+              Text(visit.title, style: CustomerUi.heading),
+              if (date != null)
+                Text([
+                  if (visit.createdOnly) t('Ordered', 'ऑर्डर किया'),
+                  DateFormat('EEE, d MMM y').format(date),
+                  TimeOfDay.fromDateTime(date).format(context),
+                ].join(' · '), style: CustomerUi.detail),
+              if (booking?.variantTitle?.isNotEmpty == true)
+                Text(booking!.variantTitle!, style: CustomerUi.detail),
+              if (visit.items.length > 1) ...[
+                const SizedBox(height: 6),
+                for (final row in visit.items.take(3))
+                  Text("${row['service_title']} · ${localizedStatus('${row['status']}')}",
+                      style: CustomerUi.detail),
+                if (visit.items.length > 3)
+                  Text(t('+${visit.items.length - 3} more', '+${visit.items.length - 3} और'), style: CustomerUi.action),
               ],
-              const SizedBox(height: 10),
-              Align(alignment: Alignment.centerRight,
-                child: Text(AirwayText.tr('View tracking  ›', 'ट्रैकिंग देखें  ›'),
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: green))),
             ])),
           ]),
-        ),
+          if (worker != null) ...[
+            const SizedBox(height: 8),
+            Row(children: [
+              CircleAvatar(radius: 14, backgroundColor: CustomerUi.wash,
+                foregroundImage: worker.workerPhoto?.isNotEmpty == true ? NetworkImage(worker.workerPhoto!) : null,
+                child: const Icon(Icons.person_rounded, size: 16, color: green)),
+              const SizedBox(width: 8),
+              Expanded(child: Text(worker.workerName, style: CustomerUi.detail)),
+            ]),
+          ],
+          if (order != null) ...[
+            const SizedBox(height: 10),
+            Text(paymentSummary(order), style: CustomerUi.action.copyWith(
+                color: visit.needsReview ? CustomerUi.amber : green)),
+            if (hasRefund(money)) Text(refundSummary(money), style: CustomerUi.detail),
+          ],
+          const Divider(color: line, height: 22),
+          Wrap(alignment: WrapAlignment.spaceBetween, spacing: 10, runSpacing: 4, children: [
+            Text(total, style: CustomerUi.title),
+            Text(order != null
+                ? visit.needsReview ? t('Review payment  ›', 'भुगतान देखें  ›') : t('View order  ›', 'ऑर्डर देखें  ›')
+                : history ? t('View details  ›', 'विवरण देखें  ›') : t('Track service  ›', 'सेवा ट्रैक करें  ›'),
+                style: CustomerUi.action),
+          ]),
+        ]),
       ),
     );
   }
+}
 
-  Widget _statusPill(String text, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-    decoration: BoxDecoration(color: color.withValues(alpha: 0.11), borderRadius: BorderRadius.circular(8)),
-    child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
-      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color)));
+/// The list endpoint returns parent orders alongside older standalone bookings.
+/// Keep sorting, date selection, search and filter counts on the same snapshot.
+class _Visit {
+  _Visit.single(Booking value)
+      : booking = value, parent = null, id = value.id, status = value.status,
+        date = value.scheduledAt, items = const [], needsReview = false,
+        createdOnly = false;
 
-  Widget _emptyState(String title, String message, IconData icon, VoidCallback action, {String? actionLabel}) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 36, 16, 24),
-    child: Column(mainAxisSize: MainAxisSize.min, children: [
-      Container(width: 68, height: 68,
-        decoration: const BoxDecoration(color: greenSoft, shape: BoxShape.circle),
-        child: Icon(icon, size: 32, color: green)),
-      const SizedBox(height: 15),
-      Text(title, textAlign: TextAlign.center,
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: ink)),
-      const SizedBox(height: 7),
-      Text(message, textAlign: TextAlign.center,
-        style: const TextStyle(fontSize: 12, height: 1.4, color: sub)),
-      const SizedBox(height: 16),
-      TextButton(onPressed: action,
-        child: Text(actionLabel ?? AirwayText.tr('Try again', 'फिर कोशिश करें'),
-          style: const TextStyle(color: green, fontWeight: FontWeight.w700))),
-    ]),
-  );
+  _Visit.order(Map<String, dynamic> order)
+      : parent = order, booking = null,
+        id = int.tryParse('${order['id']}'), items = moneyRows(order['items']) {
+    final money = moneySummary(order);
+    needsReview = order['status'] != 'cancelled' && money['cancelled'] != true &&
+        (paise(money['due_now']) > 0 || paise(money['cash_pending']) > 0 ||
+          paise(money['checking']) > 0 || order['ready_for_advance'] == true ||
+          order['ready_for_payment'] == true || order['ready_for_balance'] == true ||
+          order['ready_for_legacy_payment'] == true);
+    final statuses = items.map((item) => item['status']?.toString() ?? '').toSet();
+    if (statuses.isEmpty) {
+      status = order['status']?.toString() ?? BookingStatus.pending;
+    } else if (statuses.length == 1) {
+      status = statuses.first;
+    } else {
+      status = [BookingStatus.inProgress, BookingStatus.completed, BookingStatus.cancelled,
+          BookingStatus.assigned, BookingStatus.confirmed, BookingStatus.disputed]
+          .firstWhere(statuses.contains, orElse: () => BookingStatus.pending);
+      if (status == BookingStatus.completed) {
+        status = 'partially_completed';
+      } else if (status == BookingStatus.cancelled) {
+        status = 'partially_cancelled';
+      }
+    }
+
+    final active = <DateTime>[];
+    final upcoming = <DateTime>[];
+    final all = <DateTime>[];
+    for (final item in items) {
+      final start = DateTime.tryParse('${item['scheduled_at']}');
+      if (start == null) continue;
+      all.add(start);
+      if (item['status'] == BookingStatus.inProgress) {
+        active.add(start);
+      } else if (!_closed.contains(item['status'])) {
+        upcoming.add(start);
+      }
+    }
+    active.sort();
+    upcoming.sort();
+    all.sort();
+    createdOnly = all.isEmpty;
+    date = active.firstOrNull ?? upcoming.firstOrNull ?? all.lastOrNull ??
+        DateTime.tryParse('${order['created_at']}');
+  }
+
+  static const _closed = {BookingStatus.completed, BookingStatus.cancelled,
+      BookingStatus.disputed, 'refunded', 'failed', 'closed', 'expired'};
+  final Map<String, dynamic>? parent;
+  final Booking? booking;
+  final List<Map<String, dynamic>> items;
+  final int? id;
+  late String status;
+  late final DateTime? date;
+  late final bool createdOnly;
+  late final bool needsReview;
+
+  String get title => booking?.serviceTitle ??
+      (items.length > 1
+          ? AirwayText.tr('${items.length} services', '${items.length} सेवाएँ')
+          : items.firstOrNull?['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा'));
+
+  String get category {
+    if (status == BookingStatus.inProgress) return 'in_progress';
+    if (needsReview) return 'upcoming';
+    if (items.isNotEmpty) return items.every((row) => _closed.contains(row['status'])) ? 'history' : 'upcoming';
+    return _closed.contains(status) ? 'history' : 'upcoming';
+  }
+
+  bool matches(String query) {
+    if (query.isEmpty) return true;
+    return [
+      '#$id', title, booking?.variantTitle, booking?.assignment?.workerName,
+      for (final item in items) ...[
+        item['service_title'], item['variant_title'], '#${item['booking_id']}',
+      ],
+    ].whereType<String>().any((value) => value.toLowerCase().contains(query));
+  }
+
+  int get rank => category == 'in_progress' ? 0 : needsReview ? 1 : category == 'history' ? 3 : 2;
+
+  static int compare(_Visit a, _Visit b) {
+    final byRank = a.rank.compareTo(b.rank);
+    if (byRank != 0) return byRank;
+    final byTime = (a.date?.millisecondsSinceEpoch ?? 0).compareTo(b.date?.millisecondsSinceEpoch ?? 0);
+    if (byTime == 0) return (b.id ?? 0).compareTo(a.id ?? 0);
+    return a.category == 'history' ? -byTime : byTime;
+  }
 }
