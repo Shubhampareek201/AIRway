@@ -159,7 +159,7 @@ class _StartupGateState extends State<StartupGate> {
                   const SizedBox(height: 16),
                 ],
                 const Text(
-                  'You can reapply once you\'ve addressed the concerns.\n\nOr continue using AIRway as a customer.',
+                  'View your application for details or continue using AIRway as a customer.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.grey),
                 ),
@@ -170,8 +170,8 @@ class _StartupGateState extends State<StartupGate> {
                       MaterialPageRoute(builder: (_) => const WorkerApplicationScreen()),
                     );
                   },
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Reapply'),
+                  icon: const Icon(Icons.assignment_outlined),
+                  label: const Text('View application'),
                 ),
                 const SizedBox(height: 12),
                 TextButton(

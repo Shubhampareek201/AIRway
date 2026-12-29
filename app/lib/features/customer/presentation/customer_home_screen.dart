@@ -110,8 +110,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   bool _switchingRole = false;
   bool _profileUnavailable = false;
   int _profileVersion = 0;
-  String? _workerStatus;
-  String? _workerRejectionReason;
+  WorkerApplicationInfo _application = const WorkerApplicationInfo();
+  String? get _workerStatus => _application.status;
+  String? get _workerRejectionReason => _application.reason;
 
   @override
   void initState() {
@@ -740,39 +741,16 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       final data = response['user'] is Map
           ? Map<String, dynamic>.from(response['user'] as Map)
           : Map<String, dynamic>.from(response);
-      if (mounted) setState(() => _accountData = data);
-      final fullName = '${data['full_name'] ?? data['name'] ?? ''}'.trim();
-      final firstName = '${data['first_name'] ?? ''}'.trim();
-      final username = '${data['username'] ?? ''}'.trim();
-      final name = fullName.isNotEmpty
-          ? fullName
-          : firstName.isNotEmpty
-          ? firstName
-          : username;
-      if (name.isNotEmpty) {
-        setState(() => _customerName = name.split(RegExp(r'\s+')).first);
-      }
-
-      // Worker application state is supplied by the authenticated /me/ API.
-      final workerProfile = response['worker_profile'];
-      final applicationStatus = response['worker_application_status'];
-      final profile = workerProfile is Map
-          ? Map<String, dynamic>.from(workerProfile)
-          : null;
-      final application = applicationStatus is Map
-          ? Map<String, dynamic>.from(applicationStatus)
-          : null;
-      if (mounted) {
-        setState(() {
-          _profileUnavailable = false;
-          _workerStatus =
-              profile?['status']?.toString() ??
-              application?['status']?.toString();
-          _workerRejectionReason =
-              profile?['rejection_reason']?.toString() ??
-              application?['rejection_reason']?.toString();
-        });
-      }
+      final application = await WorkerApplicationInfo.read(response);
+      if (!mounted || version != _profileVersion) return;
+      final name = [data['full_name'], data['name'], data['first_name'], data['username']]
+          .map((v) => v?.toString().trim() ?? '').where((v) => v.isNotEmpty).firstOrNull;
+      setState(() {
+        _accountData = data;
+        _application = application;
+        _profileUnavailable = false;
+        if (name != null) _customerName = name.split(RegExp(r'\s+')).first;
+      });
     } catch (_) {
       if (mounted && version == _profileVersion) setState(() => _profileUnavailable = true);
     }
@@ -827,14 +805,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => const WorkerApplicationScreen()),
     );
-    if (mounted) await _refresh();
-  }
-
-  Future<void> _viewWorkerStatus() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const WorkerApplicationScreen()),
-    );
-    if (mounted) await _refresh();
+    if (mounted) await _loadCustomerName();
   }
 
   Future<void> _selectAddress() async {
@@ -1762,17 +1733,21 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     final approved = _workerStatus == 'approved';
     final title = approved
         ? t('Continue as worker', 'वर्कर के रूप में जारी रखें')
-        : pending
-        ? t('Worker application under review', 'वर्कर आवेदन की समीक्षा जारी है')
-        : t('Review your worker application', 'वर्कर आवेदन की जानकारी देखें');
+        : _application.needsPhoto
+            ? t('Finish your profile photo', 'प्रोफ़ाइल फ़ोटो जोड़ें')
+            : _application.needsId
+                ? t('Complete ID upload', 'पहचान पत्र अपलोड करें')
+                : pending && _application.documentsKnown
+                    ? t('Worker application under review', 'वर्कर आवेदन की समीक्षा जारी है')
+                    : t('View worker application', 'वर्कर आवेदन देखें');
     const radius = BorderRadius.all(Radius.circular(12));
     return Material(
       color: _Ui.soft, borderRadius: radius,
       child: InkWell(
         borderRadius: radius,
-        onTap: pending ? null : approved ? _switchToWorkerMode : _viewWorkerStatus,
+        onTap: approved ? _switchToWorkerMode : _goToWorkerApplication,
         child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: pending ? 40 : 48),
+          constraints: BoxConstraints(minHeight: 48),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Row(children: [
@@ -1785,7 +1760,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 title,
                 style: const TextStyle(color: _Ui.ink, fontSize: 12, fontWeight: FontWeight.w600),
               )),
-              if (!pending) const Icon(Icons.chevron_right_rounded, size: 18, color: _Ui.green),
+              const Icon(Icons.chevron_right_rounded, size: 18, color: _Ui.green),
             ]),
           ),
         ),

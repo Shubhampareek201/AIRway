@@ -1,16 +1,21 @@
 import 'dart:io';
-import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
-import 'package:airway/features/worker/presentation/worker_ui.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
+
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
-import 'package:airway/features/worker/data/worker_app_api.dart';
+import 'package:airway/core/widgets/customer_ui.dart';
+import 'package:airway/features/account/presentation/help_support_screen.dart';
 import 'package:airway/features/catalog/data/catalog_models.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:airway/features/location/data/location_api.dart';
-import 'package:airway/features/worker/presentation/widgets/worker_service_picker.dart';
-import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
+import 'package:airway/features/worker/data/worker_app_api.dart';
+import 'widgets/application_fields.dart';
+import 'widgets/worker_payout_account.dart';
+import 'worker_ui.dart';
+
+part 'worker_application_steps.dart';
 
 enum WorkerApplicationStep { photo, services, zones, schedule, idDocument, review }
 
@@ -22,913 +27,386 @@ class WorkerApplicationScreen extends StatefulWidget {
 }
 
 class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
-  WorkerApplicationStep _currentStep = WorkerApplicationStep.photo;
+  static const _steps = WorkerApplicationStep.values;
+  final _scroll = ScrollController();
+  final _anchors = <String, GlobalKey>{};
+  final _errors = <String, String>{};
+  final _inputs = {
+    for (final key in ['name', 'email', 'address', 'landmark', 'qualification',
+      'equipment', 'bio', 'referral', 'zoneSearch']) key: TextEditingController(),
+  };
+  final _selected = <int>{};
+  final _skills = <int, Set<String>>{};
+  final _areas = <int>{};
+  final _hours = <int, Map<String, String>>{};
+  final _previousHours = <int, Map<String, String>>{};
 
+  WorkerApplicationStep _step = WorkerApplicationStep.photo;
+  WorkerApplicationInfo _info = const WorkerApplicationInfo();
   List<Service> _services = [];
-  List<dynamic> _zones = [];
-  final List<int> _selectedServiceIds = [];
-  final Map<int, Set<String>> _selectedServiceCapabilities = {};
-  final Map<String, String> _fieldErrors = {};
-  final _photoKey = GlobalKey();
-  final _nameKey = GlobalKey();
-  final _emailKey = GlobalKey();
-  final _genderKey = GlobalKey();
-  final _addressKey = GlobalKey();
-  final _servicesKey = GlobalKey();
-  final _zonesKey = GlobalKey();
-  final _scheduleKey = GlobalKey();
-  final _idDocumentKey = GlobalKey();
-  final List<int> _selectedZoneIds = [];
-  final TextEditingController _bioController = TextEditingController();
-  final TextEditingController _nameController = TextEditingController();
-  final TextEditingController _emailController = TextEditingController();
-  final TextEditingController _qualificationController = TextEditingController();
-  final TextEditingController _equipmentController = TextEditingController();
-  final TextEditingController _addressController = TextEditingController();
-  final TextEditingController _landmarkController = TextEditingController();
-  final TextEditingController _upiController = TextEditingController();
-  final TextEditingController _workerReferralCodeController = TextEditingController();
-  String? _selectedGender;
-  final Map<int, Map<String, String>> _weeklySchedule = {};
+  List<Map<String, dynamic>> _zones = [];
+  String? _gender;
+  String _upi = '';
+  String _idType = 'aadhaar';
+  String _ownReferral = '';
+  File? _photo, _id;
+  double? _latitude, _longitude;
+  int? _suggested;
+  String? _locationMessage;
+  String? _fatal, _message;
+  bool _loading = true;
+  bool _saving = false;
+  bool _uploading = false;
+  bool _locating = false;
+  int _locationVersion = 0;
+  bool _picking = false;
+  bool _editing = false;
+  bool _replacing = false;
+  bool _dirty = false;
+  bool _submitted = false;
+  bool _prefilled = false;
+  bool _catalogueReady = false;
+  bool _backDialog = false;
 
-  File? _profilePhoto;
-  File? _idDocument;
-  String _selectedIdType = 'aadhaar';
-  double? _latitude;
-  double? _longitude;
-
-  String? _existingBio;
-  List<int> _existingServiceIds = [];
-  List<int> _existingZoneIds = [];
-  bool _idDocumentUploaded = false;
-  bool _hasExistingPhoto = false;
-
-  bool _loading = false;
-  String? _error;
+  String _value(String key) => _inputs[key]!.text.trim();
+  GlobalKey _anchor(String key) => _anchors.putIfAbsent(key, () => GlobalKey());
+  bool get _busy => _saving || _picking || _locating;
+  bool get _existing => _info.status != null;
+  bool get _documentOnly => _existing && (_info.incomplete || _replacing);
+  bool get _statusOnly => _existing && !_documentOnly;
+  bool get _atReview => _step == WorkerApplicationStep.review;
+  bool get _atStart => _step == WorkerApplicationStep.photo || _documentOnly;
+  String get _idLabel => _idType == 'aadhaar' ? AirwayText.tr('Aadhaar', 'आधार')
+      : AirwayText.tr('Other government ID', 'अन्य सरकारी पहचान पत्र');
 
   @override
   void initState() {
     super.initState();
-    _loadExistingApplication();
-    _loadServicesAndZones();
-    _bioController.text = _existingBio ?? '';
+    _load();
   }
 
   @override
   void dispose() {
-    _bioController.dispose();
-    _nameController.dispose();
-    _emailController.dispose();
-    _qualificationController.dispose();
-    _equipmentController.dispose();
-    _addressController.dispose();
-    _landmarkController.dispose();
-    _upiController.dispose();
-    _workerReferralCodeController.dispose();
+    _scroll.dispose();
+    for (final controller in _inputs.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
-  Future<void> _loadExistingApplication() async {
+  void _refreshFields() => setState(() {});
+
+  void _support() {
+    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const HelpSupportScreen()));
+  }
+
+  void _replaceId() {
+    if (!_info.canReplaceId) return;
+    _replacing = true;
+    _idType = _info.idType!;
+    _move(WorkerApplicationStep.idDocument);
+  }
+
+  void _change(VoidCallback update) {
+    setState(() {
+      _dirty = true;
+      _message = null;
+      update();
+    });
+  }
+
+  Future<void> _load() async {
+    final t = AirwayText.tr;
+    setState(() { _loading = true; _fatal = null; });
     try {
-      final statusData = await WorkerAppApi.fetchWorkerApplicationStatus();
-      if (statusData == null) return;
-
-      _nameController.text = statusData['name']?.toString() ?? '';
-      _emailController.text = statusData['email']?.toString() ?? '';
-
-      final workerProfile = statusData['worker_profile'];
-      if (workerProfile == null) {
-        if (mounted) setState(() {});
+      final account = await WorkerAppApi.getUserInfo();
+      final info = await WorkerApplicationInfo.read(account);
+      if (!mounted) return;
+      if (!info.documentsKnown) {
+        setState(() => _fatal = t('Could not check your uploads. Retry to see the latest status.',
+            'अपलोड की स्थिति नहीं मिली। फिर कोशिश करें।'));
         return;
       }
-
-      // Check if there's already a PENDING application
-      final status = workerProfile['status'];
-      if (status != 'pending' && status != 'approved' && status != 'rejected') {
-        return; // No existing application, user can start fresh
-      }
-
-      // Check if ID document was already uploaded (SECURITY: do NOT expose the document path)
-      final idType = workerProfile['id_type'];
-      _idDocumentUploaded = idType != null;
-
-      // Mark that profile exists to show "Continue Application" in UI
-      setState(() {
-        _existingBio = workerProfile['bio'];
-        _selectedIdType = idType ?? 'aadhaar';
-        final savedGender = workerProfile['gender']?.toString();
-        if (savedGender == 'male' || savedGender == 'female' || savedGender == 'other') {
-          _selectedGender = savedGender!;
-        }
-        _hasExistingPhoto = workerProfile['has_photo'] == true || workerProfile['photo_url'] != null;
-        _qualificationController.text = workerProfile['qualification']?.toString() ?? '';
-        _equipmentController.text = workerProfile['equipment_details']?.toString() ?? '';
-        _addressController.text = workerProfile['residential_address']?.toString() ?? '';
-        _landmarkController.text = workerProfile['landmark']?.toString() ?? '';
-        _upiController.text = workerProfile['upi_id']?.toString() ?? '';
-        _bioController.text = _existingBio ?? '';
-        final savedSchedule = workerProfile['schedule'];
-        if (savedSchedule is Map) {
-          for (final entry in savedSchedule.entries) {
-            final day = int.tryParse(entry.key.toString());
-            if (day != null && entry.value is Map) {
-              final times = Map<String, dynamic>.from(entry.value as Map);
-              _weeklySchedule[day] = {
-                'start': times['start']?.toString() ?? '09:00',
-                'end': times['end']?.toString() ?? '18:00',
-              };
-            }
-          }
-        }
-
-        // Load existing services and zones
-        final serviceIds = workerProfile['service_ids'] as List?;
-        final zoneIds = workerProfile['zone_ids'] as List?;
-        if (serviceIds != null) {
-          _existingServiceIds = serviceIds.cast<int>();
-          _selectedServiceIds.addAll(_existingServiceIds);
-        }
-        if (zoneIds != null) {
-          _existingZoneIds = zoneIds.cast<int>();
-          _selectedZoneIds.addAll(_existingZoneIds);
-        }
-      });
-
-      // Navigate to appropriate step based on what's missing
-      if (!_idDocumentUploaded) {
-        // ID document missing - go to ID document step
-        if (_selectedServiceIds.isNotEmpty && _selectedZoneIds.isNotEmpty) {
-          // Services and zones already done, go to ID document
-          if (mounted) {
-            setState(() {
-              _currentStep = WorkerApplicationStep.idDocument;
-            });
-          }
-        }
-      }
-      // If ID document is already uploaded and profile is PENDING, user needs to wait for admin review
-      // They can switch to Worker mode when profile is APPROVED
-    } catch (e) {
-      // Silent fail - user can start fresh
-    }
-  }
-
-  Future<void> _loadServicesAndZones() async {
-    if (!mounted) return;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final servicesResult = await WorkerAppApi.fetchServicesForWorkerApplication();
-      final zonesResult = await WorkerAppApi.fetchZones();
-
-      if (!mounted) return;
-      setState(() {
-        _services = List<Service>.from(servicesResult);
-        _zones = zonesResult;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = AirwayText.tr('Failed to load services/zones: $e', 'सेवाएँ / क्षेत्र लोड नहीं हो सके: $e'));
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _pickPhoto() async {
-    try {
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: ImageSource.camera,
-        imageQuality: 80,
-        maxWidth: 800,
-        maxHeight: 800,
-      );
-      if (picked != null && mounted) {
+      if (info.status != null) {
         setState(() {
-          _profilePhoto = File(picked.path);
-          _fieldErrors.remove('photo');
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Failed to pick photo: $e', 'फ़ोटो नहीं चुनी जा सकी: $e'))),
-      );
-    }
-  }
-
-  Future<void> _pickIdDocument() async {
-    try {
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 80,
-        maxWidth: 2000,
-        maxHeight: 2000,
-      );
-      if (picked != null && mounted) {
-        setState(() => _idDocument = File(picked.path));
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Failed to pick document: $e', 'दस्तावेज़ नहीं चुना जा सका: $e'))),
-      );
-    }
-  }
-
-  void _clearValidationError(String field) {
-    if (!_fieldErrors.containsKey(field) || !mounted) return;
-    setState(() => _fieldErrors.remove(field));
-  }
-
-  Future<void> _showStepErrors(Map<String, String> errors) async {
-    if (!mounted) return;
-    setState(() {
-      _fieldErrors
-        ..clear()
-        ..addAll(errors);
-    });
-    final firstField = errors.keys.first;
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    if (!mounted) return;
-    final target = <String, GlobalKey>{
-      'photo': _photoKey,
-      'name': _nameKey,
-      'email': _emailKey,
-      'gender': _genderKey,
-      'address': _addressKey,
-      'services': _servicesKey,
-      'zones': _zonesKey,
-      'schedule': _scheduleKey,
-      'id_document': _idDocumentKey,
-    }[firstField]?.currentContext;
-    if (target != null) {
-      await Scrollable.ensureVisible(
-        target,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
-        alignment: 0.18,
-      );
-    }
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(errors.values.first)),
-      );
-    }
-  }
-
-  Map<int, List<String>> _buildServiceCapabilities() {
-    return {
-      for (final serviceId in _selectedServiceIds)
-        serviceId: (_selectedServiceCapabilities[serviceId] ?? <String>{}).toList(),
-    };
-  }
-
-  void _toggleZone(int zoneId) {
-    setState(() {
-      if (_selectedZoneIds.contains(zoneId)) {
-        _selectedZoneIds.remove(zoneId);
-      } else {
-        _selectedZoneIds.add(zoneId);
-      }
-      _fieldErrors.remove('zones');
-    });
-  }
-
-  double _distanceMeters(double lat1, double lon1, double lat2, double lon2) {
-    const earthRadius = 6371000.0;
-    final dLat = (lat2 - lat1) * math.pi / 180;
-    final dLon = (lon2 - lon1) * math.pi / 180;
-    final a = math.pow(math.sin(dLat / 2), 2) +
-        math.cos(lat1 * math.pi / 180) * math.cos(lat2 * math.pi / 180) *
-        math.pow(math.sin(dLon / 2), 2);
-    return earthRadius * 2 * math.asin(math.sqrt(a));
-  }
-
-  Future<void> _fetchCurrentLocation() async {
-    if (_loading) return;
-    setState(() { _loading = true; _error = null; });
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw Exception('Please turn on Location/GPS on your phone, then try again.');
-      }
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.deniedForever) {
-        throw Exception('Location permission is blocked. Allow it in phone Settings, or enter your address manually.');
-      }
-      if (permission == LocationPermission.denied) {
-        throw Exception('Location permission was not granted. You can enter your address manually.');
-      }
-
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      ).timeout(const Duration(seconds: 25));
-
-      // Keep GPS even when the reverse-geocoding provider is temporarily unavailable.
-      String formatted = '';
-      try {
-        final address = await LocationApi.reverse(position.latitude, position.longitude);
-        formatted = (address['formatted'] ?? '').toString().trim();
-      } catch (_) {
-        // The worker can enter the address manually.
-      }
-
-      final matches = <Map<String, dynamic>>[];
-      for (final raw in _zones) {
-        if (raw is! Map) continue;
-        final zone = Map<String, dynamic>.from(raw);
-        final lat = double.tryParse(zone['latitude']?.toString() ?? '');
-        final lon = double.tryParse(zone['longitude']?.toString() ?? '');
-        final radius = int.tryParse(zone['coverage_radius_meters']?.toString() ?? '') ?? 0;
-        if (lat == null || lon == null || radius <= 0) continue;
-        final distance = _distanceMeters(position.latitude, position.longitude, lat, lon);
-        if (distance <= radius) {
-          zone['_distance'] = distance;
-          matches.add(zone);
-        }
-      }
-      matches.sort((a, b) =>
-          (a['_distance'] as double).compareTo(b['_distance'] as double));
-
-      if (!mounted) return;
-      setState(() {
-        _latitude = position.latitude;
-        _longitude = position.longitude;
-        if (formatted.isNotEmpty) _addressController.text = formatted;
-        // GPS only suggests a nearby work area; it never restricts the worker.
-        if (matches.isNotEmpty) {
-          final nearestId = matches.first['id'];
-          if (nearestId is int && !_selectedZoneIds.contains(nearestId)) {
-            _selectedZoneIds.add(nearestId);
+          _info = info;
+          _editing = false;
+          _replacing = false;
+          _message = null;
+          _errors.clear();
+          if (info.needsPhoto) {
+            _step = WorkerApplicationStep.photo;
+          } else if (info.needsId) {
+            _step = WorkerApplicationStep.idDocument;
           }
-        }
-      });
-
-      final message = formatted.isEmpty
-          ? 'GPS captured. Enter your residential address manually and choose your working areas below.'
-          : matches.isEmpty
-              ? 'Address detected. Choose the AIRway areas where you are willing to work.'
-              : 'Address detected. Nearby area suggested; you can select multiple working areas.';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-    } catch (e) {
-      if (mounted) {
-        final message = e.toString().replaceFirst('Exception: ', '');
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+          if (_id == null) _idType = info.idType == 'id' ? 'id' : 'aadhaar';
+          if (!info.incomplete) {
+            _photo = null;
+            _id = null;
+            _dirty = false;
+          }
+        });
+        return;
       }
+      if (_existing) {
+        setState(() => _fatal = t('Your application status changed. Close this page and open it again.',
+            'आवेदन की स्थिति बदल गई। पेज बंद करके फिर खोलें।'));
+        return;
+      }
+      if (!_prefilled) {
+        _inputs['name']!.text = account['name']?.toString() ?? '';
+        _inputs['email']!.text = account['email']?.toString() ?? '';
+        _ownReferral = account['referral_code']?.toString().toUpperCase() ?? '';
+        final gender = account['gender']?.toString();
+        if (const ['male', 'female', 'other'].contains(gender)) _gender = gender;
+        _prefilled = true;
+      }
+      if (!_catalogueReady) {
+        final services = await WorkerAppApi.fetchServicesForWorkerApplication();
+        if (!mounted) return;
+        final zones = await WorkerAppApi.fetchZones();
+        if (!mounted) return;
+        _services = services;
+        _zones = zones.whereType<Map>().where((z) => z['id'] is int)
+            .map((z) => Map<String, dynamic>.from(z)).toList();
+        _catalogueReady = services.isNotEmpty && _zones.isNotEmpty;
+        if (!_catalogueReady) {
+          _fatal = t('There are no active services or work areas available. Try again or contact AIRway support.',
+              'अभी सक्रिय सेवाएँ या क्षेत्र उपलब्ध नहीं हैं। फिर कोशिश करें या AIRway से संपर्क करें।');
+        }
+      }
+    } catch (_) {
+      if (mounted) setState(() => _fatal = t('Check your connection and try again. Your entries on this page are kept.',
+          'कनेक्शन जाँचकर फिर कोशिश करें। इस पेज पर भरी जानकारी बनी रहेगी।'));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _submitApplication() async {
-    if (!mounted) return;
-    if (_profilePhoto == null && !_hasExistingPhoto) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Profile photo is required. Please take a photo first.', 'प्रोफ़ाइल फ़ोटो ज़रूरी है। पहले फ़ोटो लें।'))),
-      );
-      return;
-    }
-    if (_nameController.text.trim().isEmpty || _addressController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Please enter your full name and residential address.', 'अपना पूरा नाम और आवासीय पता दर्ज करें।'))),
-      );
-      return;
-    }
-    if (_weeklySchedule.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Please select at least one working day and its hours.', 'कम से कम एक कार्य दिवस और उसके घंटे चुनें।'))),
-      );
-      return;
-    }
-
-    if (_selectedServiceIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Please select at least one service.', 'कम से कम एक सेवा चुनें।'))),
-      );
-      return;
-    }
-
-    if (_selectedZoneIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Please select at least one service zone.', 'कम से कम एक सेवा क्षेत्र चुनें।'))),
-      );
-      return;
-    }
-
-    if (_idDocument == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Please upload an ID document.', 'कृपया पहचान दस्तावेज़ अपलोड करें।'))),
-      );
-      return;
-    }
-
-    setState(() { _loading = true; _error = null; });
-
-    // First, try to submit the worker application
-    try {
-      await WorkerAppApi.submitWorkerApplication(
-        serviceIds: _selectedServiceIds,
-        serviceCapabilities: _buildServiceCapabilities(),
-        zoneIds: _selectedZoneIds,
-        experienceYears: null,
-        bio: _bioController.text.isEmpty ? null : _bioController.text,
-        name: _nameController.text.trim(),
-        email: _emailController.text.trim(),
-        gender: _selectedGender ?? '',
-        qualification: _qualificationController.text,
-        equipmentDetails: _equipmentController.text,
-        residentialAddress: _addressController.text.trim(),
-        latitude: _latitude,
-        longitude: _longitude,
-        landmark: _landmarkController.text,
-        upiId: _upiController.text,
-        schedule: _weeklySchedule,
-        profilePhoto: _profilePhoto,
-        referralCode: _workerReferralCodeController.text,
-      );
-
-      if (!mounted) return;
-      setState(() { _idDocumentUploaded = false; });
-
-      // Application created successfully, now upload ID document
-      await _uploadIdDocumentAndComplete();
-    } catch (e) {
-      if (!mounted) return;
-      final errorStr = e.toString();
-
-      if (errorStr.toLowerCase().contains('already exists')) {
-        // Profile exists - check if ID document was uploaded
-        if (_idDocumentUploaded) {
-          setState(() => _error = AirwayText.tr('Your worker application is already complete. You can switch to Worker mode from settings.', 'आपका वर्कर आवेदन पहले से पूरा है। सेटिंग्स से वर्कर मोड पर जा सकते हैं।'));
-        } else {
-          setState(() {
-            _error = AirwayText.tr('A worker profile already exists. Uploading ID document to complete your application...', 'वर्कर प्रोफ़ाइल पहले से मौजूद है। आवेदन पूरा करने के लिए पहचान दस्तावेज़ अपलोड हो रहा है...');
-            _currentStep = WorkerApplicationStep.idDocument;
-          });
-          // Profile exists, just need to upload ID document
-          await _uploadIdDocumentAndComplete(isRetry: true);
-        }
-      } else if (errorStr.contains('Document upload') || errorStr.contains('Invalid document')) {
-        setState(() => _error = AirwayText.tr('ID document upload failed. Please verify your file and try again.', 'पहचान दस्तावेज़ अपलोड नहीं हुआ। फ़ाइल जाँचकर फिर कोशिश करें।'));
-        if (!mounted) return;
-        setState(() => _currentStep = WorkerApplicationStep.idDocument);
-      } else {
-        setState(() => _error = errorStr);
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _uploadIdDocumentAndComplete({bool isRetry = false}) async {
-    try {
-      await WorkerAppApi.uploadIdDocument(
-        docType: _selectedIdType,
-        file: _idDocument!,
-      );
-
-      if (!mounted) return;
-
-      // Check if document was successfully uploaded
-      setState(() {
-        _idDocumentUploaded = true;
-        _error = null;
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(AirwayText.tr('Application submitted! Your profile is under review. Please allow 24-48 hours for admin verification.', 'आवेदन भेज दिया गया है! आपकी प्रोफ़ाइल समीक्षा में है। एडमिन वेरिफ़िकेशन के लिए 24-48 घंटे दें।')),
-          backgroundColor: WorkerLook.green,
-        ),
-      );
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (!mounted) return;
-      final errorStr = e.toString();
-
-      if (errorStr.contains('Document upload failed') || errorStr.contains('Invalid document') || errorStr.contains('doc_type') || errorStr.contains('file')) {
-        setState(() => _error = AirwayText.tr('ID document upload failed. Please verify your file and try again.', 'पहचान दस्तावेज़ अपलोड नहीं हुआ। फ़ाइल जाँचकर फिर कोशिश करें।'));
-        if (!mounted) return;
-        setState(() {
-          _idDocumentUploaded = false;
-          _idDocument = null;
-          _currentStep = WorkerApplicationStep.idDocument;
-        });
-      } else {
-        setState(() => _error = errorStr);
-      }
-    }
-  }
-
-  void _goBack() {
-    if (_loading) return;
+  void _move(WorkerApplicationStep step, {bool editing = false}) {
     FocusScope.of(context).unfocus();
-    switch (_currentStep) {
-      case WorkerApplicationStep.photo:
-        Navigator.of(context).pop();
-        break;
-      case WorkerApplicationStep.services:
-        setState(() => _currentStep = WorkerApplicationStep.photo);
-        break;
-      case WorkerApplicationStep.zones:
-        setState(() => _currentStep = WorkerApplicationStep.services);
-        break;
-      case WorkerApplicationStep.schedule:
-        setState(() => _currentStep = WorkerApplicationStep.zones);
-        break;
-      case WorkerApplicationStep.idDocument:
-        setState(() => _currentStep = WorkerApplicationStep.schedule);
-        break;
-      case WorkerApplicationStep.review:
-        setState(() => _currentStep = WorkerApplicationStep.idDocument);
-        break;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _step = step;
+      _editing = editing;
+      _errors.clear();
+      _message = null;
+    });
+  }
+
+  Future<void> _back() async {
+    if (_saving || _picking || _backDialog) return;
+    if (_locating) {
+      _locationVersion++;
+      setState(() => _locating = false);
     }
-  }
-
-  void _nextStep() {
-    FocusScope.of(context).unfocus();
-    _fieldErrors.clear();
-    switch (_currentStep) {
-      case WorkerApplicationStep.photo:
-        final errors = <String, String>{};
-        if (_profilePhoto == null && !_hasExistingPhoto) {
-          errors['photo'] = AirwayText.tr('Take a clear profile photo to continue.', 'आगे बढ़ने के लिए साफ़ प्रोफ़ाइल फ़ोटो लें।');
-        }
-        if (_nameController.text.trim().isEmpty) {
-          errors['name'] = AirwayText.tr('Enter your full legal name.', 'अपना पूरा नाम दर्ज करें।');
-        }
-        final email = _emailController.text.trim();
-        if (email.isEmpty || !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
-          errors['email'] = AirwayText.tr('Enter a valid email address.', 'सही ईमेल पता दर्ज करें।');
-        }
-        if (_selectedGender == null) {
-          errors['gender'] = AirwayText.tr('Select your gender.', 'अपना लिंग चुनें।');
-        }
-        if (_addressController.text.trim().isEmpty) {
-          errors['address'] = AirwayText.tr('Enter your residential address or use GPS.', 'अपना पता दर्ज करें या GPS का उपयोग करें।');
-        }
-        if (errors.isNotEmpty) {
-          _showStepErrors(errors);
-          return;
-        }
-        setState(() => _currentStep = WorkerApplicationStep.services);
-        break;
-      case WorkerApplicationStep.services:
-        if (_selectedServiceIds.isEmpty) {
-          _showStepErrors({'services': AirwayText.tr('Select at least one service you can provide.', 'कम से कम एक सेवा चुनें जो आप दे सकते हैं।')});
-          return;
-        }
-        setState(() => _currentStep = WorkerApplicationStep.zones);
-        break;
-      case WorkerApplicationStep.zones:
-        if (_selectedZoneIds.isEmpty) {
-          _showStepErrors({'zones': AirwayText.tr('Select at least one area where you are willing to work.', 'कम से कम एक कार्य क्षेत्र चुनें।')});
-          return;
-        }
-        setState(() => _currentStep = WorkerApplicationStep.schedule);
-        break;
-      case WorkerApplicationStep.schedule:
-        final invalidDays = _weeklySchedule.entries.any((entry) {
-          final start = entry.value['start'];
-          final end = entry.value['end'];
-          if (start == null || end == null) return true;
-          final startParts = start.split(':').map(int.tryParse).toList();
-          final endParts = end.split(':').map(int.tryParse).toList();
-          if (startParts.length != 2 || endParts.length != 2 ||
-              startParts.any((part) => part == null) || endParts.any((part) => part == null)) return true;
-          return endParts[0]! * 60 + endParts[1]! <= startParts[0]! * 60 + startParts[1]!;
-        });
-        if (_weeklySchedule.isEmpty || invalidDays) {
-          _showStepErrors({
-            'schedule': _weeklySchedule.isEmpty
-                ? AirwayText.tr('Select at least one working day.', 'काम के लिए कम से कम एक दिन चुनें।')
-                : AirwayText.tr('For every selected day, the end time must be later than the start time.', 'हर दिन समाप्ति का समय शुरू होने के बाद का होना चाहिए।'),
-          });
-          return;
-        }
-        setState(() => _currentStep = WorkerApplicationStep.idDocument);
-        break;
-      case WorkerApplicationStep.idDocument:
-        if (_idDocument == null && !_idDocumentUploaded) {
-          _showStepErrors({'id_document': AirwayText.tr('Upload a clear government ID document to continue.', 'आगे बढ़ने के लिए सरकारी पहचान पत्र की साफ़ फ़ोटो अपलोड करें।')});
-          return;
-        }
-        setState(() => _currentStep = WorkerApplicationStep.review);
-        break;
-      case WorkerApplicationStep.review:
-        break;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final failedToLoad = _error != null && _services.isEmpty && _zones.isEmpty;
-    final first = _currentStep == WorkerApplicationStep.photo;
-    return PopScope(
-      canPop: !_loading && first,
-      onPopInvokedWithResult: (popped, _) {
-        if (!popped && !_loading && !first) _goBack();
-      },
-      child: WorkerPage(
-        appBar: AppBar(
-          leading: IconButton(
-            tooltip: AirwayText.tr('Go back', 'वापस जाएँ'),
-            icon: const Icon(Icons.arrow_back),
-            onPressed: _loading ? null : _goBack,
-          ),
-          title: Text(AirwayText.tr('Become a Worker', 'वर्कर बनें')),
-        ),
-        bottomNavigationBar: _loading || failedToLoad
-            ? null : WorkerActionBar(child: _buildNavigationButtons()),
-        body: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : failedToLoad
-                ? _buildErrorState()
-                : _buildStepContent(),
-      ),
-    );
-  }
-
-  Widget _buildErrorState() => WorkerRetry(title: _error!, onRetry: _loadServicesAndZones);
-
-  Widget _buildStepContent() {
-    return ListView(
-      key: ValueKey(_currentStep),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-      children: [
-        _buildStepIndicator(),
-        if (_error != null)
-          Card(color: AirwayColors.errorSoft, child: ListTile(
-            leading: const Icon(Icons.error_outline, color: AirwayColors.error),
-            title: Text(_error!, style: WorkerLook.small),
-            trailing: IconButton(icon: const Icon(Icons.close_rounded),
-              tooltip: AirwayText.tr('Dismiss', 'बंद करें'), onPressed: () => setState(() => _error = null)),
-          )),
-        _buildStepContentByStep(),
-      ],
-    );
-  }
-
-  Widget _buildStepIndicator() {
     final t = AirwayText.tr;
-    final titles = [
-      t('Your details', 'आपकी जानकारी'), t('Services & skills', 'सेवाएँ और कौशल'),
-      t('Service areas', 'सेवा क्षेत्र'), t('Availability', 'उपलब्धता'),
-      t('Identity verification', 'पहचान की पुष्टि'), t('Review application', 'आवेदन की समीक्षा'),
-    ];
-    final index = _currentStep.index;
-    final count = WorkerApplicationStep.values.length;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: Column(children: [
-        Row(children: [
-          Expanded(child: Text(titles[index], style: WorkerLook.heading)),
-          const SizedBox(width: 8),
-          WorkerTag(t('Step ${index + 1} of $count', 'चरण ${index + 1} / $count')),
-        ]),
-        const SizedBox(height: 10),
-        WorkerProgress((index + 1) / count, label: titles[index]),
-      ]),
-    );
-  }
-
-  Widget _buildStepContentByStep() {
-    switch (_currentStep) {
-      case WorkerApplicationStep.photo:
-        return _buildPhotoSection();
-      case WorkerApplicationStep.services:
-        return _buildServicesSection();
-      case WorkerApplicationStep.zones:
-        return _buildZonesSection();
-      case WorkerApplicationStep.schedule:
-        return _buildScheduleSection();
-      case WorkerApplicationStep.idDocument:
-        return _buildIdDocumentSection();
-      case WorkerApplicationStep.review:
-        return _buildReviewSection();
+    if (_replacing) {
+      setState(() { _replacing = false; _id = null; _dirty = false; });
+      return;
     }
-  }
-
-  Widget _buildPhotoSection() {
-    final hasExistingPhoto = _hasExistingPhoto;
-    final isTakingNewPhoto = _profilePhoto != null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Card(
-          key: _photoKey,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: _fieldErrors.containsKey('photo') ? AirwayColors.error : WorkerLook.line,
-              width: 1.5,
-            ),
-          ),
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: CircleAvatar(
-              radius: 28,
-              backgroundColor: AirwayColors.primarySoft,
-              child: isTakingNewPhoto
-                  ? ClipOval(child: Image.file(_profilePhoto!, width: 48, height: 48, fit: BoxFit.cover))
-                  : hasExistingPhoto
-                      ? Icon(Icons.check_circle, size: 32, color: WorkerLook.green)
-                      : const Icon(Icons.person, size: 32, color: AirwayColors.primary),
-            ),
-            title: Text(AirwayText.tr('Profile Photo *', 'प्रोफ़ाइल फ़ोटो *'), style: TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text(
-              _fieldErrors['photo'] ??
-                  (isTakingNewPhoto || hasExistingPhoto
-                      ? AirwayText.tr('Photo added', 'फ़ोटो जुड़ गई')
-                      : AirwayText.tr('Tap to take a clear photo', 'साफ़ फ़ोटो लेने के लिए टैप करें')),
-              style: TextStyle(
-                color: _fieldErrors.containsKey('photo') ? Colors.red : WorkerLook.muted,
-              ),
-            ),
-            trailing: const WorkerIcon(Icons.photo_camera_outlined),
-            onTap: _pickPhoto,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(AirwayText.tr('Personal & Professional Details', 'व्यक्तिगत और पेशेवर जानकारी'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AirwayColors.text)),
-        const SizedBox(height: 10),
-        TextField(
-          key: _nameKey,
-          controller: _nameController,
-          onChanged: (_) => _clearValidationError('name'),
-          decoration: InputDecoration(
-            labelText: AirwayText.tr('Full legal name *', 'पूरा कानूनी नाम *'),
-            border: const OutlineInputBorder(),
-            errorText: _fieldErrors['name'],
-          ),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          key: _emailKey,
-          controller: _emailController,
-          keyboardType: TextInputType.emailAddress,
-          onChanged: (_) => _clearValidationError('email'),
-          decoration: InputDecoration(
-            labelText: AirwayText.tr('Email address *', 'ईमेल पता *'),
-            border: const OutlineInputBorder(),
-            errorText: _fieldErrors['email'],
-          ),
-        ),
-        const SizedBox(height: 10),
-        DropdownButtonFormField<String>(
-          key: _genderKey,
-          initialValue: _selectedGender,
-          decoration: InputDecoration(
-            labelText: AirwayText.tr('Gender * (used for service matching)', 'लिंग * (सेवा मिलान के लिए)'),
-            border: const OutlineInputBorder(),
-            errorText: _fieldErrors['gender'],
-          ),
-          items: [
-            DropdownMenuItem(value: 'male', child: Text(AirwayText.tr('Male', 'पुरुष'))),
-            DropdownMenuItem(value: 'female', child: Text(AirwayText.tr('Female', 'महिला'))),
-            DropdownMenuItem(value: 'other', child: Text(AirwayText.tr('Other', 'अन्य'))),
-          ],
-          onChanged: (value) {
-            if (value != null) {
-              setState(() {
-                _selectedGender = value;
-                _fieldErrors.remove('gender');
-              });
-            }
-          },
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          key: _addressKey,
-          controller: _addressController,
-          maxLines: 2,
-          onChanged: (_) => _clearValidationError('address'),
-          decoration: InputDecoration(
-            labelText: AirwayText.tr('Residential address *', 'आवासीय पता *'),
-            hintText: AirwayText.tr('Use GPS or type your complete address', 'GPS इस्तेमाल करें या पूरा पता लिखें'),
-            border: const OutlineInputBorder(),
-            errorText: _fieldErrors['address'],
-          ),
-        ),
-        const SizedBox(height: 6),
-        SizedBox(width: double.infinity, child: OutlinedButton.icon(
-          onPressed: _loading ? null : _fetchCurrentLocation,
-          icon: const Icon(Icons.my_location),
-          label: Text(AirwayText.tr('Use my current location', 'मेरी वर्तमान लोकेशन इस्तेमाल करें')),
-        )),
-        if (_latitude != null && _longitude != null)
-          Padding(padding: const EdgeInsets.only(top: 4), child: Text(AirwayText.tr('GPS location attached. Service area selected automatically.', 'GPS लोकेशन जुड़ गई। सेवा क्षेत्र अपने आप चुना गया।'), style: TextStyle(color: WorkerLook.green, fontSize: 12))),
-        const SizedBox(height: 10),
-        TextField(controller: _landmarkController, decoration: InputDecoration(labelText: AirwayText.tr('Nearby landmark', 'नज़दीकी लैंडमार्क'), border: OutlineInputBorder())),
-        const SizedBox(height: 10),
-        WorkerPayoutAccount(
-          upi: _upiController.text.trim(), enabled: !_loading, draft: true,
-          onApply: (value) async {
-            if (mounted) setState(() => _upiController.text = value);
-          },
-        ),
-        const SizedBox(height: 10),
-        TextField(controller: _qualificationController, decoration: InputDecoration(labelText: AirwayText.tr('Qualification / training', 'योग्यता / प्रशिक्षण'), border: OutlineInputBorder())),
-        const SizedBox(height: 10),
-
-        TextField(controller: _equipmentController, maxLines: 2, decoration: InputDecoration(labelText: AirwayText.tr('Tools, equipment or products you can bring', 'आप कौन-से औज़ार, उपकरण या उत्पाद ला सकते हैं'), border: OutlineInputBorder())),
-        const SizedBox(height: 10),
-        TextField(controller: _bioController, maxLines: 3, decoration: InputDecoration(labelText: AirwayText.tr('About your work / skills', 'आपके काम / कौशल के बारे में'), border: OutlineInputBorder())),
-      ],
-    );
-  }
-
-  Widget _buildServicesSection() {
-    if (_services.isEmpty) {
-      return Text(AirwayText.tr('No active launch services are available for worker registration. Please contact AIRway support.', 'वर्कर रजिस्ट्रेशन के लिए अभी कोई सक्रिय सेवा उपलब्ध नहीं है। AIRway सपोर्ट से संपर्क करें।'));
+    if (!_statusOnly && _fatal == null && !_loading) {
+      if (_editing) {
+        _move(WorkerApplicationStep.review);
+        return;
+      }
+      if (!_atStart) {
+        _move(_steps[_step.index - 1]);
+        return;
+      }
     }
-    return WorkerServicePicker(
-      key: _servicesKey,
-      services: _services,
-      selectedIds: _selectedServiceIds.toSet(),
-      capabilities: _selectedServiceCapabilities,
-      errorText: _fieldErrors['services'],
-      onServiceAdded: (id) => setState(() {
-        if (!_selectedServiceIds.contains(id)) _selectedServiceIds.add(id);
-        _selectedServiceCapabilities.putIfAbsent(id, () => <String>{});
-        _fieldErrors.remove('services');
-      }),
-      onServiceRemoved: (id) => setState(() {
-        _selectedServiceIds.remove(id);
-        _selectedServiceCapabilities.remove(id);
-      }),
-      onCapabilityChanged: (id, task, selected) => setState(() {
-        final values = _selectedServiceCapabilities.putIfAbsent(id, () => <String>{});
-        if (selected) { values.add(task); } else { values.remove(task); }
-      }),
-    );
-  }
-
-  Widget _buildZonesSection() => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            AirwayText.tr('Where can you travel for work? *', 'आप काम के लिए कहाँ जा सकते हैं? *'),
-            key: _zonesKey,
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: _fieldErrors.containsKey('zones') ? Colors.red : AirwayColors.text),
-          ),
-          if (_fieldErrors['zones'] != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(_fieldErrors['zones']!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-            ),
-          const SizedBox(height: 8),
-          Text(
-            AirwayText.tr('Choose every area you serve. GPS suggests a nearby area and you can change it.', 'सभी सेवा क्षेत्र चुनें। GPS से सुझाए गए क्षेत्र को आप बदल सकते हैं।'),
-            style: WorkerLook.small,
-          ),
-          const SizedBox(height: 12),
-          if (_zones.isEmpty)
-            Text(AirwayText.tr('No active service areas are configured yet. Please contact AIRway support.', 'अभी कोई सक्रिय सेवा क्षेत्र कॉन्फ़िगर नहीं है। AIRway सपोर्ट से संपर्क करें।'))
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: _zones.map<Widget>((rawZone) {
-                final zoneMap = Map<String, dynamic>.from(rawZone as Map);
-                final zoneId = int.tryParse(zoneMap['id'].toString());
-                if (zoneId == null) return const SizedBox.shrink();
-                final isSelected = _selectedZoneIds.contains(zoneId);
-                final cityName = zoneMap['city_name']?.toString();
-                return FilterChip(
-                  selected: isSelected,
-                  label: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(zoneMap['name']?.toString() ?? 'Service area',
-                          style: const TextStyle(fontWeight: FontWeight.w600)),
-                      if (cityName != null && cityName.isNotEmpty)
-                        Text(cityName, style: const TextStyle(fontSize: 10)),
-                    ],
-                  ),
-                  onSelected: (_) => _toggleZone(zoneId),
-                  selectedColor: AirwayColors.primary.withAlpha(30),
-                );
-              }).toList(),
-            ),
-          if (_selectedZoneIds.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(AirwayText.tr('Areas selected · ${_selectedZoneIds.length}', 'चुने हुए क्षेत्र · ${_selectedZoneIds.length}'),
-                style: TextStyle(color: AirwayColors.primary, fontWeight: FontWeight.w700)),
-          ],
+    if (_dirty && !_statusOnly) {
+      _backDialog = true;
+      final leave = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(t('Leave this application?', 'आवेदन से बाहर जाएँ?')),
+        content: Text(_existing
+            ? t('Your profile is saved. You will need to choose the photo again.',
+                'प्रोफ़ाइल सेव है। फ़ोटो फिर से चुननी होगी।')
+            : t('Details you have not submitted will be lost.', 'जो जानकारी जमा नहीं हुई है वह हट जाएगी।')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: Text(t('Leave', 'बाहर जाएँ'))),
+          FilledButton(onPressed: () => Navigator.pop(dialog, false), child: Text(t('Keep editing', 'जारी रखें'))),
         ],
+      ));
+      _backDialog = false;
+      if (!mounted || leave != true) return;
+    }
+    if (mounted) Navigator.of(context).pop(_submitted);
+  }
+
+  void _showErrors(Map<String, String> errors) {
+    FocusScope.of(context).unfocus();
+    setState(() { _errors..clear()..addAll(errors); });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || errors.isEmpty) return;
+      final target = _anchors[errors.keys.first]?.currentContext;
+      if (target == null) return;
+      Scrollable.ensureVisible(target, alignment: 0,
+        curve: Curves.easeOutCubic, duration: CustomerUi.motion(context, 260));
+    });
+  }
+
+  Map<String, String> _validate(WorkerApplicationStep step) {
+    final t = AirwayText.tr;
+    final errors = <String, String>{};
+    switch (step) {
+      case WorkerApplicationStep.photo:
+        if (_photo == null) errors['photo'] = t('Take a clear profile photo.', 'साफ़ प्रोफ़ाइल फ़ोटो लें।');
+        if (_existing) break;
+        if (_value('name').isEmpty) errors['name'] = t('Enter your full name.', 'पूरा नाम लिखें।');
+        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_value('email'))) {
+          errors['email'] = t('Enter a valid email address.', 'सही ईमेल पता लिखें।');
+        }
+        if (_gender == null) errors['gender'] = t('Choose a gender.', 'लिंग चुनें।');
+        break;
+      case WorkerApplicationStep.services:
+        if (_selected.isEmpty) errors['services'] = t('Choose at least one service.', 'कम से कम एक सेवा चुनें।');
+        break;
+      case WorkerApplicationStep.zones:
+        if (_value('address').isEmpty) errors['address'] = t('Enter your home address.', 'अपने घर का पता लिखें।');
+        if (_areas.isEmpty) errors['zones'] = t('Choose at least one work area.', 'कम से कम एक कार्य क्षेत्र चुनें।');
+        break;
+      case WorkerApplicationStep.schedule:
+        if (_hours.isEmpty) errors['schedule'] = t('Choose at least one working day.', 'कम से कम एक दिन चुनें।');
+        for (final day in _hours.keys.toList()..sort()) {
+          final slot = _hours[day]!;
+          if (slot['start']!.compareTo(slot['end']!) >= 0) {
+            errors['schedule'] = t('${WorkerWeek.weekday(day)} must end after the start time.',
+                '${WorkerWeek.weekday(day)} को समाप्ति समय शुरू होने के बाद होना चाहिए।');
+            break;
+          }
+        }
+        break;
+      case WorkerApplicationStep.idDocument:
+        if (_id == null) errors['id'] = t('Choose a clear photo of your ID.', 'पहचान पत्र की साफ़ फ़ोटो चुनें।');
+        break;
+      case WorkerApplicationStep.review:
+        if (_ownReferral.isNotEmpty && _value('referral').toUpperCase() == _ownReferral) {
+          errors['referral'] = t('Use another worker’s code or leave blank.', 'दूसरे वर्कर का कोड डालें या खाली छोड़ें।');
+        }
+        break;
+    }
+    return errors;
+  }
+
+  void _continue() {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    final check = _atReview ? _steps : [_step];
+    for (final step in check) {
+      final errors = _validate(step);
+      if (errors.isNotEmpty) {
+        if (_step != step) _move(step, editing: _atReview);
+        _showErrors(errors);
+        return;
+      }
+    }
+    if (_atReview || _documentOnly) {
+      _submit();
+    } else {
+      _move(_editing ? WorkerApplicationStep.review : _steps[_step.index + 1]);
+    }
+  }
+  Future<void> _pick({required bool profile, required ImageSource source}) async {
+    if (_busy) return;
+    final t = AirwayText.tr;
+    final field = profile ? 'photo' : 'id';
+    setState(() => _picking = true);
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source, imageQuality: 85, maxWidth: profile ? 900 : 2000,
+        maxHeight: profile ? 900 : 2000, requestFullMetadata: false,
       );
+      if (!mounted || picked == null) return;
+      final length = await picked.length();
+      if (!mounted) return;
+      if (length <= 0 || length > 5 * 1024 * 1024) {
+        _showErrors({field: t('Choose a valid image up to 5 MB.', '5 MB तक की सही फ़ोटो चुनें।')});
+        return;
+      }
+      _change(() {
+        if (profile) {
+          _photo = File(picked.path);
+        } else {
+          _id = File(picked.path);
+        }
+        _errors.remove(field);
+      });
+    } catch (_) {
+      if (mounted) _showErrors({field: t('Could not open the photo. Check permissions and try again.',
+          'फ़ोटो नहीं खुली। अनुमति जाँचें और फिर कोशिश करें।')});
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  Future<void> _locate() async {
+    if (_busy) return;
+    final t = AirwayText.tr;
+    final previous = _inputs['address']!.text;
+    final version = ++_locationVersion;
+    setState(() { _locating = true; _locationMessage = null; });
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!mounted || version != _locationVersion) return;
+      if (!enabled) {
+        _locationMessage = t('Turn on location or enter your address below.', 'लोकेशन चालू करें या नीचे पता लिखें।');
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (!mounted || version != _locationVersion) return;
+      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
+      if (!mounted || version != _locationVersion) return;
+      if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) {
+        _locationMessage = t('Type your address or allow location access in Settings.',
+            'पता लिखें या सेटिंग में लोकेशन की अनुमति दें।');
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      ).timeout(const Duration(seconds: 20));
+      if (!mounted || version != _locationVersion) return;
+      String address = '';
+      try {
+        final match = await LocationApi.reverse(pos.latitude, pos.longitude).timeout(const Duration(seconds: 8));
+        address = match['formatted']?.toString().trim() ?? '';
+      } catch (_) {
+        // The GPS point is useful even when address lookup is offline.
+      }
+      if (!mounted || version != _locationVersion || _inputs['address']!.text != previous) return;
+      int? nearest;
+      double best = double.infinity;
+      for (final zone in _zones) {
+        final lat = double.tryParse(zone['latitude'].toString());
+        final lng = double.tryParse(zone['longitude'].toString());
+        final radius = double.tryParse(zone['coverage_radius_meters'].toString()) ?? 0;
+        if (lat == null || lng == null || radius <= 0) continue;
+        final distance = Geolocator.distanceBetween(pos.latitude, pos.longitude, lat, lng);
+        if (distance <= radius && distance < best) {
+          nearest = zone['id'] as int;
+          best = distance;
+        }
+      }
+      _change(() {
+        _latitude = pos.latitude;
+        _longitude = pos.longitude;
+        _suggested = nearest;
+        if (address.isNotEmpty) _inputs['address']!.text = address;
+        if (_value('address').isNotEmpty) _errors.remove('address');
+        _locationMessage = address.isEmpty
+            ? t('Location attached. Check your written address.', 'लोकेशन जुड़ गई। अपना पता जाँचें।')
+            : t('Location attached. Check your address before continuing.',
+                'लोकेशन जुड़ गई। आगे बढ़ने से पहले पता जाँचें।');
+      });
+    } catch (_) {
+      if (mounted && version == _locationVersion) _locationMessage = t('Location unavailable. You can type your address.',
+          'लोकेशन नहीं मिली। आप अपना पता लिख सकते हैं।');
+    } finally {
+      if (mounted && version == _locationVersion) setState(() => _locating = false);
+    }
+  }
 
   String _timeText(String value) {
     final parts = value.split(':');
@@ -939,262 +417,217 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   }
 
   Future<void> _pickScheduleTime(int weekday, String key) async {
-    final current = _weeklySchedule[weekday]!;
+    final current = _hours[weekday]!;
     final parts = current[key]!.split(':');
     final initial = TimeOfDay(hour: int.parse(parts[0]), minute: int.parse(parts[1]));
     final picked = await showTimePicker(context: context, initialTime: initial);
     if (picked == null || !mounted) return;
     final value = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
-    setState(() => current[key] = value);
+    _change(() {
+      current[key] = value;
+      _errors.remove('schedule');
+    });
   }
 
-  Widget _buildScheduleSection() {
+  Future<void> _submit() async {
+    if (_saving || _statusOnly) return;
     final t = AirwayText.tr;
-    return Column(
-      key: _scheduleKey,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        WorkerIntro(Icons.calendar_month_outlined,
-          t('Working days · ${_weeklySchedule.length} of 7', 'काम के दिन · 7 में से ${_weeklySchedule.length}'),
-          t('Choose when you can accept jobs each week.', 'हर सप्ताह काम लेने का समय चुनें।')),
-        if (_fieldErrors['schedule'] != null)
-          Text(_fieldErrors['schedule']!, style: const TextStyle(color: AirwayColors.error, fontSize: 12)),
-        WorkerWeek(
-          hours: _weeklySchedule, format: _timeText, onTime: _pickScheduleTime,
-          onToggle: (day, selected) => setState(() {
-            if (selected) {
-              _weeklySchedule[day] = {'start': '09:00', 'end': '18:00'};
-            } else {
-              _weeklySchedule.remove(day);
-            }
-            _fieldErrors.remove('schedule');
-          }),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildIdDocumentSection() {
-    final hasExistingIdDoc = _idDocumentUploaded;
-    final isReplacingDoc = _idDocument != null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          AirwayText.tr('ID document *', 'पहचान पत्र *'),
-          key: _idDocumentKey,
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: _fieldErrors.containsKey('id_document') ? Colors.red : AirwayColors.text),
-        ),
-        if (_fieldErrors['id_document'] != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(_fieldErrors['id_document']!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-          ),
-        const SizedBox(height: 8),
-        Text(
-          AirwayText.tr('Please upload a valid government ID for verification. Aadhaar or any government-issued photo ID is accepted.', 'वेरिफ़िकेशन के लिए वैध सरकारी पहचान पत्र अपलोड करें। आधार या सरकार द्वारा जारी कोई भी फ़ोटो ID स्वीकार है।'),
-          style: const TextStyle(color: WorkerLook.muted),
-        ),
-        const SizedBox(height: 16),
-        DropdownButtonFormField<String>(
-          initialValue: _selectedIdType,
-          items: [
-            DropdownMenuItem(value: 'aadhaar', child: Text(AirwayText.tr('Aadhaar (Recommended)', 'आधार (अनुशंसित)'))),
-            DropdownMenuItem(value: 'id', child: Text(AirwayText.tr('Other ID', 'अन्य पहचान पत्र'))),
-          ],
-          onChanged: (value) {
-            if (value != null) {
-              setState(() => _selectedIdType = value);
-            }
-          },
-          decoration: InputDecoration(
-            labelText: AirwayText.tr('ID Type', 'पहचान पत्र का प्रकार'),
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  // Show dialog to explain behavior for existing PENDING docs
-                  if (hasExistingIdDoc && !isReplacingDoc) {
-                    _showIdDocDialog();
-                  } else {
-                    _pickIdDocument();
-                  }
-                },
-                icon: const Icon(Icons.upload_file),
-                label: Text(isReplacingDoc
-                    ? AirwayText.tr('Change document', 'दस्तावेज़ बदलें')
-                    : hasExistingIdDoc
-                        ? AirwayText.tr('Review uploaded ID', 'अपलोड किया पहचान पत्र देखें')
-                        : AirwayText.tr('Upload ID document', 'पहचान पत्र अपलोड करें')),
-              ),
-            ),
-          ],
-        ),
-        if (hasExistingIdDoc && !isReplacingDoc) ...[
-          const SizedBox(height: 16),
-          Card(
-              elevation: 0, color: WorkerLook.soft,
-            child: ListTile(
-              leading: const Icon(Icons.check_circle, color: WorkerLook.green),
-              title: Text(AirwayText.tr('Document Submitted', 'दस्तावेज़ जमा हो गया'), style: TextStyle(color: WorkerLook.green)),
-              subtitle: Text(AirwayText.tr('Type: ${_selectedIdType.toUpperCase()}', 'प्रकार: ${_selectedIdType.toUpperCase()}')),
-              trailing: const Icon(Icons.pending_actions, color: WorkerLook.amber),
-            ),
-          ),
-        ],
-        if (isReplacingDoc) ...[
-          const SizedBox(height: 16),
-          Card(
-              elevation: 0,
-            child: ListTile(
-              leading: const Icon(Icons.description, color: AirwayColors.primary),
-              title: Text(
-                _idDocument!.path.split('/').last,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(AirwayText.tr('Type: ${_selectedIdType.toUpperCase()}', 'प्रकार: ${_selectedIdType.toUpperCase()}')),
-            ),
-          ),
-        ],
-        const SizedBox(height: 24),
-        Text(
-          AirwayText.tr('Note: Your application will be reviewed by our team. You will receive a notification once approved.', 'नोट: हमारी टीम आपके आवेदन की समीक्षा करेगी। स्वीकृति मिलने पर आपको नोटिफ़िकेशन मिलेगा।'),
-          style: const TextStyle(color: WorkerLook.muted, fontSize: 12),
-        ),
-      ],
-    );
-  }
-
-  void _showIdDocDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(AirwayText.tr('ID Document Already Uploaded', 'पहचान दस्तावेज़ पहले से अपलोड है')),
-        content: Text(AirwayText.tr(
-          'Your ID document has already been submitted and is pending review. You can replace it with a new document if needed. Your existing document will be updated.',
-          'आपका पहचान दस्तावेज़ पहले ही जमा हो चुका है और समीक्षा में है। ज़रूरत पड़ने पर आप नया दस्तावेज़ अपलोड कर सकते हैं। मौजूदा दस्तावेज़ अपडेट हो जाएगा।',
-        )),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(AirwayText.tr('Keep Document', 'मौजूदा दस्तावेज़ रखें')),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _pickIdDocument();
-            },
-            child: Text(AirwayText.tr('Upload New Document', 'नया दस्तावेज़ अपलोड करें')),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReviewSection() {
-    final hasPhoto = _profilePhoto != null || _hasExistingPhoto;
-    final hasIdDoc = _idDocument != null || _idDocumentUploaded;
-    final t = AirwayText.tr;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(t('Tap a row to edit your details before submitting.',
-            'जमा करने से पहले जानकारी बदलने के लिए उस पर टैप करें।'), style: WorkerLook.small),
-        const SizedBox(height: 10),
-        Card(child: Column(children: [
-          _buildReviewItem(WorkerApplicationStep.photo, t('Profile photo', 'प्रोफ़ाइल फ़ोटो'), hasPhoto, _nameController.text.trim()),
-          _buildReviewItem(WorkerApplicationStep.photo, t('Email', 'ईमेल'),
-              _emailController.text.trim().isNotEmpty, _emailController.text.trim()),
-          _buildReviewItem(WorkerApplicationStep.photo, t('Residential address', 'निवास का पता'),
-              _addressController.text.trim().isNotEmpty, _addressController.text.trim()),
-          if (_upiController.text.trim().isNotEmpty)
-            _buildReviewItem(WorkerApplicationStep.photo, t('Payout account', 'भुगतान खाता'),
-                true, maskedWorkerUpi(_upiController.text)),
-          _buildReviewItem(WorkerApplicationStep.services, t('Services', 'सेवाएँ'), _selectedServiceIds.isNotEmpty,
-              _services.where((s) => _selectedServiceIds.contains(s.id)).map((s) => s.title).join(', ')),
-          _buildReviewItem(WorkerApplicationStep.zones, t('Service areas', 'सेवा क्षेत्र'), _selectedZoneIds.isNotEmpty,
-              _zones.where((z) => _selectedZoneIds.contains(int.tryParse(z['id'].toString())))
-                  .map((z) => z['name']).join(', ')),
-          _buildReviewItem(WorkerApplicationStep.schedule, t('Weekly hours', 'साप्ताहिक समय'), _weeklySchedule.isNotEmpty,
-              (_weeklySchedule.keys.toList()..sort()).map((day) {
-                final slot = _weeklySchedule[day]!;
-                return '${WorkerWeek.weekday(day)} · ${_timeText(slot['start']!)} – ${_timeText(slot['end']!)}';
-              }).join('\n')),
-          _buildReviewItem(WorkerApplicationStep.idDocument, t('ID document', 'पहचान पत्र'), hasIdDoc, hasIdDoc ? _selectedIdType.toUpperCase() : null),
-          for (final field in {
-            t('Qualification', 'योग्यता'): _qualificationController,
-            t('Equipment', 'उपकरण'): _equipmentController,
-            t('About your work', 'आपका काम'): _bioController,
-          }.entries)
-            _buildReviewItem(WorkerApplicationStep.photo, field.key, field.value.text.trim().isNotEmpty,
-                field.value.text.trim().isEmpty ? t('Optional', 'वैकल्पिक') : field.value.text.trim()),
-        ])),
-        const SizedBox(height: 12),
-        Text(AirwayText.tr('Worker referral code (optional)', 'वर्कर रेफरल कोड (वैकल्पिक)'), style: const TextStyle(fontWeight: FontWeight.w700)),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _workerReferralCodeController,
-          textCapitalization: TextCapitalization.characters,
-          decoration: InputDecoration(
-            hintText: t('Enter worker code', 'वर्कर कोड दर्ज करें'),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            helperText: t('Applied after successful submission.', 'आवेदन जमा होने पर कोड लागू होगा।'),
-          ),
-        ),
-        const SizedBox(height: 24),
-        Card(
-          color: WorkerLook.soft,
-          child: ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: Text(t('AIRway will review your application.', 'AIRway आपके आवेदन की समीक्षा करेगा।')),
-            subtitle: Text(AirwayText.tr('You will be notified via in-app notification once approved.', 'स्वीकृति मिलने पर ऐप में नोटिफ़िकेशन भेजा जाएगा।')),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildReviewItem(WorkerApplicationStep step, String label, bool hasItem, String? detail) {
-    return ListTile(
-      onTap: _loading ? null : () {
-        FocusScope.of(context).unfocus();
+    final resume = _documentOnly;
+    final photoOnly = resume && _info.needsPhoto;
+    setState(() { _saving = true; _uploading = resume; _message = null; });
+    try {
+      if (!resume) {
+        await WorkerAppApi.submitWorkerApplication(
+          serviceIds: _selected.toList(),
+          serviceCapabilities: {for (final id in _selected) id: _skills[id]?.toList() ?? <String>[]},
+          zoneIds: _areas.toList(), name: _value('name'), email: _value('email'),
+          gender: _gender!, residentialAddress: _value('address'), landmark: _value('landmark'),
+          latitude: _latitude, longitude: _longitude, qualification: _value('qualification'),
+          equipmentDetails: _value('equipment'), bio: _value('bio'), upiId: _upi,
+          schedule: _hours, profilePhoto: _photo, referralCode: _value('referral'),
+        );
+        if (!mounted) return;
+        // The first write has committed. Never resend an application to retry its ID.
         setState(() {
-          _error = null;
-          _fieldErrors.clear();
-          _currentStep = step;
+          _info = const WorkerApplicationInfo(status: 'pending', photoStatus: 'pending');
+          _uploading = true;
+          _photo = null;
+          _step = WorkerApplicationStep.idDocument;
         });
-      },
-      trailing: const Icon(Icons.edit_outlined, size: 18),
-      leading: Icon(
-        hasItem ? Icons.check_circle : Icons.radio_button_unchecked,
-        color: hasItem ? WorkerLook.green : WorkerLook.muted,
+      }
+      await WorkerAppApi.uploadIdDocument(
+        docType: photoOnly ? 'photo' : _idType, file: photoOnly ? _photo! : _id!,
+      );
+      if (!mounted) return;
+      setState(() {
+        _submitted = true;
+        _dirty = false;
+        _photo = null;
+        _id = null;
+        _replacing = false;
+      });
+      await _load();
+    } on WorkerApplicationError catch (e) {
+      if (!mounted) return;
+      if (!_uploading && e.status == 400 && _fieldFailure(e.field)) return;
+      if (e.status == 401) {
+        setState(() => _message = t('Sign in again to continue.', 'जारी रखने के लिए फिर लॉगिन करें।'));
+        return;
+      }
+      if (_uploading && e.field == 'file') {
+        _showErrors({photoOnly ? 'photo' : 'id': t('Choose a readable image up to 5 MB and try again.',
+            '5 MB तक की साफ़ फ़ोटो चुनकर फिर कोशिश करें।')});
+        return;
+      }
+      await _reconcile();
+    } catch (_) {
+      if (mounted) await _reconcile();
+    } finally {
+      if (mounted) setState(() { _saving = false; _uploading = false; });
+    }
+  }
+
+  // A timeout or conflict can occur after the server has accepted a write.
+  // Re-read the authoritative state before offering another action.
+  Future<void> _reconcile() async {
+    final t = AirwayText.tr;
+    await _load();
+    if (!mounted || _fatal != null) return;
+    if (_statusOnly && _info.canReplaceId && _uploading) {
+      setState(() => _message = t('An ID is on file. We could not confirm the latest upload.',
+          'पहचान पत्र मौजूद है। नए अपलोड की पुष्टि नहीं हुई।'));
+    } else if (!_statusOnly) {
+      setState(() => _message = _existing
+          ? t('Your details are saved. Check the image and retry the upload.',
+              'जानकारी सेव है। फ़ोटो जाँचकर फिर अपलोड करें।')
+          : t('Submission could not be confirmed. Review your entries and try again.',
+              'आवेदन जमा होने की पुष्टि नहीं हुई। जानकारी जाँचकर फिर कोशिश करें।'));
+    }
+  }
+
+  bool _fieldFailure(String? field) {
+    final t = AirwayText.tr;
+    final problem = switch (field) {
+      'profile_photo' => (WorkerApplicationStep.photo, 'photo', t('Take another clear photo.', 'फिर से साफ़ फ़ोटो लें।')),
+      'name' || 'email' || 'gender' => (WorkerApplicationStep.photo, field!, t('Check this detail.', 'जानकारी जाँचें।')),
+      'residential_address' || 'location' => (WorkerApplicationStep.zones, 'address',
+          t('Check your address and location.', 'पता और लोकेशन जाँचें।')),
+      'services' || 'service_capabilities' => (WorkerApplicationStep.services, 'services',
+          t('Check your selected services and skills.', 'चुनी हुई सेवाएँ और कौशल जाँचें।')),
+      'zones' => (WorkerApplicationStep.zones, 'zones', t('Check your work areas.', 'अपने कार्य क्षेत्र जाँचें।')),
+      'schedule' => (WorkerApplicationStep.schedule, 'schedule', t('Check your working hours.', 'काम का समय जाँचें।')),
+      'referral_code' => (WorkerApplicationStep.review, 'referral',
+          t('This code could not be applied. Check it or leave the field blank.',
+              'यह कोड लागू नहीं हुआ। जाँचें या खाली छोड़ें।')),
+      _ => null,
+    };
+    if (problem == null) return false;
+    _move(problem.$1, editing: problem.$1 != WorkerApplicationStep.review);
+    _showErrors({problem.$2: problem.$3});
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final inline = MediaQuery.sizeOf(context).height < 490 ||
+        MediaQuery.viewInsetsOf(context).bottom > 0 ||
+        MediaQuery.textScalerOf(context).scale(14) > 21;
+    final content = _loading || _saving
+        ? ApplicationWait(
+            label: _loading ? t('Checking your application…', 'आवेदन की जाँच हो रही है…')
+                : _uploading ? t('Uploading your photo…', 'फ़ोटो अपलोड हो रही है…')
+                    : t('Saving your application…', 'आवेदन सेव हो रहा है…'))
+        : _fatal != null
+            ? ListView(children: [CustomerMessage(
+                icon: Icons.cloud_off_outlined, title: t('Application unavailable', 'आवेदन उपलब्ध नहीं है'),
+                detail: _fatal!, action: t('Retry', 'फिर कोशिश करें'), onPressed: _load,
+              )])
+            : _statusOnly ? this._statusView() : _form(inline);
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) { if (!popped) _back(); },
+      child: WorkerPage(
+        appBar: CustomerUi.bar(
+          _statusOnly ? t('Application status', 'आवेदन की स्थिति')
+              : t('Become a Worker', 'वर्कर बनें'),
+          leading: BackButton(onPressed: _back),
+          actions: [
+            if (_existing && !_loading && !_busy && !_dirty)
+              IconButton(tooltip: t('Refresh status', 'स्थिति अपडेट करें'),
+                  onPressed: _load, icon: const Icon(Icons.refresh_rounded, size: 21)),
+          ],
+        ),
+        body: content,
       ),
-      title: Text(label),
-      subtitle: detail != null ? Text(detail) : null,
     );
   }
 
-  Widget _buildNavigationButtons() {
-    final isFirstStep = _currentStep == WorkerApplicationStep.photo;
-    final isLastStep = _currentStep == WorkerApplicationStep.review;
-
+  Widget _form(bool inline) {
     final t = AirwayText.tr;
-    return WorkerActions(
-      secondary: isFirstStep ? null : OutlinedButton(
-        onPressed: _loading ? null : _goBack, child: Text(t('Back', 'वापस')),
-      ),
-      primary: FilledButton.icon(
-        onPressed: _loading ? null : isLastStep ? _submitApplication : _nextStep,
-        icon: Icon(isLastStep ? Icons.check_rounded : Icons.arrow_forward_rounded, size: 19),
-        label: Text(isLastStep ? t('Submit application', 'आवेदन भेजें') : t('Next', 'आगे')),
-      ),
+    final last = _atReview || _documentOnly;
+    final button = _documentOnly
+        ? _info.needsPhoto ? t('Upload profile photo', 'प्रोफ़ाइल फ़ोटो अपलोड करें')
+            : _replacing ? t('Replace ID', 'पहचान पत्र बदलें') : t('Submit ID', 'पहचान पत्र भेजें')
+        : _atReview ? t('Submit application', 'आवेदन जमा करें')
+        : _editing ? t('Back to review', 'समीक्षा पर लौटें')
+        : switch (_step) {
+            WorkerApplicationStep.photo => t('Choose services', 'सेवाएँ चुनें'),
+            WorkerApplicationStep.services => t('Choose work areas', 'कार्य क्षेत्र चुनें'),
+            WorkerApplicationStep.zones => t('Set weekly hours', 'समय चुनें'),
+            WorkerApplicationStep.schedule => t('Add ID document', 'पहचान पत्र जोड़ें'),
+            _ => t('Review application', 'आवेदन जाँचें'),
+          };
+    final controls = Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: CustomerUi.line))),
+      child: Row(children: [
+        if (!_atStart && !_editing) ...[
+          IconButton.outlined(tooltip: t('Previous step', 'पिछला चरण'), onPressed: _busy ? null : _back,
+              icon: const Icon(Icons.arrow_back_rounded, size: 19)),
+          const SizedBox(width: 10),
+        ],
+        Expanded(child: FilledButton.icon(
+          onPressed: _busy ? null : _continue, style: CustomerUi.primary,
+          icon: Icon(last ? Icons.check_rounded : Icons.arrow_forward_rounded, size: 18),
+          label: Text(button, textAlign: TextAlign.center),
+        )),
+      ]),
     );
+    final header = ApplicationProgress(
+      index: _step.index, count: _steps.length, title: this._title, hint: this._hint, icon: this._icon,
+      resume: _documentOnly, editing: _editing,
+    );
+    return Column(children: [
+      if (!inline) header,
+      Expanded(key: const ValueKey('application-body'), child: SingleChildScrollView(
+        controller: _scroll, keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (inline) header,
+          Padding(key: const ValueKey('application-fields'),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(_step), tween: Tween<double>(begin: 0, end: 1),
+              duration: CustomerUi.motion(context, 220), curve: Curves.easeOutCubic,
+              builder: (_, value, child) => Opacity(opacity: value,
+                  child: Transform.translate(offset: Offset(0, 10 * (1 - value)), child: child)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (_message != null) ApplicationNote(_message!, warning: true),
+                ...(switch (_step) {
+                  WorkerApplicationStep.photo => this._profileFields(),
+                  WorkerApplicationStep.services => this._serviceFields(),
+                  WorkerApplicationStep.zones => this._areaFields(),
+                  WorkerApplicationStep.schedule => this._scheduleFields(),
+                  WorkerApplicationStep.idDocument => this._idFields(),
+                  WorkerApplicationStep.review => this._reviewFields(),
+                }),
+              ]),
+            ),
+          ),
+          if (inline) controls,
+        ]),
+      )),
+      if (!inline) controls,
+    ]);
   }
 }

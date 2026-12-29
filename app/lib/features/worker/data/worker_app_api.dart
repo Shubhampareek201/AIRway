@@ -4,6 +4,80 @@ import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/catalog/data/catalog_models.dart';
 
+/// A field name lets the form highlight the input without showing raw responses.
+class WorkerApplicationError implements Exception {
+  const WorkerApplicationError(this.status, this.field);
+  final int status;
+  final String? field;
+
+  factory WorkerApplicationError.fromResponse(Map<String, dynamic> response) {
+    final body = response['body'];
+    return WorkerApplicationError(response['status'] as int,
+        body is Map ? body.keys.whereType<String>().firstOrNull : null);
+  }
+
+  @override
+  String toString() => 'Worker application request failed ($status)';
+}
+
+/// Submission is two separate writes. A pending profile alone does not mean
+/// the applicant's ID has reached the review queue.
+class WorkerApplicationInfo {
+  const WorkerApplicationInfo({
+    this.status, this.reason, this.idType, this.idStatus, this.photoStatus,
+    this.documentsKnown = true,
+  });
+  final String? status, reason, idType, idStatus, photoStatus;
+  final bool documentsKnown;
+
+  bool get pending => status == 'pending';
+  bool get needsPhoto => pending && documentsKnown &&
+      (photoStatus == null || photoStatus == 'rejected');
+  bool get needsId => pending && documentsKnown && (idStatus == null || idStatus == 'rejected');
+  bool get incomplete => needsPhoto || needsId;
+  bool get canReplaceId => pending && documentsKnown && idStatus == 'pending' &&
+      (idType == 'aadhaar' || idType == 'id');
+
+  static Future<WorkerApplicationInfo> read(Map account) async {
+    final profile = account['worker_profile'];
+    final application = account['worker_application_status'];
+    final source = profile is Map ? profile : application is Map ? application : const {};
+    final status = source['status']?.toString();
+    final reason = source['rejection_reason']?.toString().trim();
+    if (status != 'pending') {
+      return WorkerApplicationInfo(status: status == 'no_profile' ? null : status, reason: reason);
+    }
+    try {
+      final docs = (await WorkerAppApi.fetchWorkerDocuments()).whereType<Map>().toList()
+        ..sort((a, b) => (int.tryParse(b['id'].toString()) ?? 0)
+            .compareTo(int.tryParse(a['id'].toString()) ?? 0));
+      // An existing verification takes priority over an older rejected upload.
+      String? state(String type) {
+        final matches = docs.where((d) => d['doc_type'] == type);
+        if (matches.any((d) => d['status'] == 'verified')) return 'verified';
+        return matches.firstOrNull?['status']?.toString();
+      }
+      final types = ['aadhaar', 'id'];
+      final front = state('aadhaar_front');
+      final back = state('aadhaar_back');
+      final both = front == 'verified' && back == 'verified';
+      final type = types.where((key) => state(key) == 'verified').firstOrNull ??
+          types.where((key) => state(key) == 'pending').firstOrNull ??
+          types.where((key) => state(key) == 'rejected').firstOrNull;
+      final pair = [front, back].every((s) => s == 'pending' || s == 'verified');
+      return WorkerApplicationInfo(
+        status: status, reason: reason, idType: both || pair ? 'pair' : type,
+        idStatus: both || (type != null && state(type) == 'verified')
+            ? 'verified' : pair ? 'pending' : type == null ? null : state(type),
+        photoStatus: state('photo'),
+      );
+    } catch (_) {
+      // A failed read is not permission to overwrite a document.
+      return WorkerApplicationInfo(status: status, reason: reason, documentsKnown: false);
+    }
+  }
+}
+
 class WorkerAppApi {
   WorkerAppApi._();
 
@@ -187,21 +261,13 @@ class WorkerAppApi {
     final result = await _authenticatedRequest(
       '/api/v1/workers/apply/',
       method: 'POST',
-      // Send application fields even when reusing an already-uploaded photo.
-      // Existing applications are detected by the backend before it validates a new photo.
       data: data,
       file: profilePhoto,
       fileFieldName: profilePhoto != null ? 'profile_photo' : null,
     );
 
-    if (result['status'] == 401) {
-      throw Exception('Session expired. Please sign in again.');
-    }
-
     if (result['status'] < 200 || result['status'] >= 300) {
-      throw Exception(
-        'Application failed (${result['status']}): ${result['body']}',
-      );
+      throw WorkerApplicationError.fromResponse(result);
     }
 
     if (result['body'] is! Map<String, dynamic>) {
@@ -227,14 +293,8 @@ class WorkerAppApi {
       fileFieldName: 'file',
     );
 
-    if (result['status'] == 401) {
-      throw Exception('Session expired. Please sign in again.');
-    }
-
     if (result['status'] < 200 || result['status'] >= 300) {
-      throw Exception(
-        'Document upload failed (${result['status']}): ${result['body']}',
-      );
+      throw WorkerApplicationError.fromResponse(result);
     }
 
     if (result['body'] is! Map<String, dynamic>) {

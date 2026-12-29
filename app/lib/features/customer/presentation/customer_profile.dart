@@ -173,13 +173,25 @@ extension _CustomerProfile on _CustomerHomeScreenState {
                     : t('Switch to worker mode', 'वर्कर मोड चुनें'),
                     _switchingRole ? null : _switchToWorkerMode)
               else if (pending)
-                row(Icons.assignment_outlined, t('Application under review', 'आवेदन की समीक्षा जारी है'), null)
+                row(_application.incomplete ? Icons.add_a_photo_outlined : Icons.assignment_outlined,
+                    _application.needsPhoto ? t('Add your profile photo', 'प्रोफ़ाइल फ़ोटो जोड़ें')
+                    : _application.needsId ? t('Complete ID upload', 'पहचान पत्र अपलोड करें')
+                    : _application.documentsKnown ? t('Application under review', 'आवेदन की समीक्षा जारी है')
+                    : t('Check application status', 'आवेदन की स्थिति देखें'),
+                    _goToWorkerApplication,
+                    subtitle: _application.incomplete
+                        ? t('Your details are saved. Continue where you left off.',
+                            'आपकी जानकारी सेव है। यहीं से आगे बढ़ें।')
+                        : t('View verification progress', 'वेरिफ़िकेशन की स्थिति देखें'))
               else if (knownWorker)
-                row(Icons.assignment_outlined, rejected ? t('Review and reapply', 'देखें और फिर आवेदन करें')
-                    : t('Worker application', 'वर्कर आवेदन'), _viewWorkerStatus,
+                row(Icons.assignment_outlined, rejected ? t('View application decision', 'आवेदन का निर्णय देखें')
+                    : t('Worker application', 'वर्कर आवेदन'), _goToWorkerApplication,
                     subtitle: rejected ? _workerRejectionReason : null)
               else
-                row(Icons.handyman_outlined, t('Become an AIRway worker', 'AIRway वर्कर बनें'), _goToWorkerApplication),
+                row(Icons.handyman_outlined, t('Become an AIRway worker', 'AIRway वर्कर बनें'),
+                    _goToWorkerApplication,
+                    subtitle: t('Choose your services, work areas and weekly hours.',
+                        'अपनी सेवाएँ, कार्य क्षेत्र और साप्ताहिक समय चुनें।')),
             ]),
           const SizedBox(height: 22),
           OutlinedButton.icon(
