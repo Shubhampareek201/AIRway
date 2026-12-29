@@ -3,7 +3,7 @@ part of 'customer_home_screen.dart';
 typedef _PastService = ({int id, String title});
 
 /// One summary above the navigation bar, regardless of the number of visits.
-/// Keep the appointment details and start codes behind an explicit tap.
+/// The current code is visible here. Tap to see all visits and refresh options.
 class _BookingPopup extends StatelessWidget {
   const _BookingPopup({required this.booking, required this.count, required this.open});
 
@@ -14,7 +14,8 @@ class _BookingPopup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
-    final hasOtp = booking['can_refresh'] == true;
+    final hasOtp = booking['can_refresh'] == true || booking['completion'] == true;
+    if (hasOtp) return _VisitPass(data: booking, count: count, open: open);
     final status = switch (booking['status']) {
       'in_progress' => t('In progress', 'सेवा जारी है'),
       'assigned' => t('Assigned', 'प्रोफ़ेशनल तय हुआ'),
@@ -24,14 +25,14 @@ class _BookingPopup extends StatelessWidget {
     final title = booking['service_title']?.toString().trim() ?? '';
     final when = DateTime.tryParse('${booking['scheduled_at']}')?.toLocal();
     final subtitle = [
-      if (hasOtp) t('Service start OTP', 'सेवा शुरू करने का OTP') else status,
-      if (when != null && !hasOtp) ...[
+      status,
+      if (when != null) ...[
         DateUtils.isSameDay(when, DateTime.now())
             ? t('Today', 'आज') : MaterialLocalizations.of(context).formatMediumDate(when),
         TimeOfDay.fromDateTime(when).format(context),
       ],
     ].join(' · ');
-    final opensSheet = hasOtp || count > 1;
+    final opensSheet = count > 1;
     const radius = BorderRadius.all(Radius.circular(15));
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 480),
@@ -60,7 +61,7 @@ class _BookingPopup extends StatelessWidget {
                     CircleAvatar(
                       radius: 15, backgroundColor: _Ui.pale,
                       child: Icon(
-                        hasOtp ? Icons.lock_outline_rounded : Icons.event_note_rounded,
+                        Icons.event_note_rounded,
                         color: _Ui.green, size: 17,
                       ),
                     ),
@@ -103,6 +104,102 @@ class _BookingPopup extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+String? _currentCode(Map<String, dynamic> data) {
+  final code = data['code']?.toString() ?? '';
+  final expiry = DateTime.tryParse('${data['expires_at']}');
+  if (expiry?.isAfter(DateTime.now()) != true || !RegExp(r'^[0-9]{4}$').hasMatch(code)) return null;
+  return code;
+}
+
+class _VisitPass extends StatefulWidget {
+  const _VisitPass({required this.data, required this.count, required this.open});
+  final Map<String, dynamic> data;
+  final int count;
+  final VoidCallback open;
+  @override
+  State<_VisitPass> createState() => _VisitPassState();
+}
+
+class _VisitPassState extends State<_VisitPass> {
+  Timer? _expiry;
+
+  void _schedule() {
+    _expiry?.cancel();
+    final time = DateTime.tryParse('${widget.data['expires_at']}');
+    final left = time?.difference(DateTime.now());
+    if (left != null && left > Duration.zero) {
+      _expiry = Timer(left + const Duration(milliseconds: 10), () {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void initState() { super.initState(); _schedule(); }
+  @override
+  void didUpdateWidget(_VisitPass oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.data['expires_at'] != oldWidget.data['expires_at']) _schedule();
+  }
+  @override
+  void dispose() { _expiry?.cancel(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final data = widget.data;
+    final finish = data['completion'] == true;
+    final code = _currentCode(data);
+    final purpose = finish ? t('Completion OTP', 'काम पूरा होने का OTP') : t('Start OTP', 'शुरुआत का OTP');
+    final help = data['offline'] == true ? t('Reconnect to check your code', 'कोड देखने के लिए फिर कनेक्ट करें')
+        : code == null ? finish ? t('Ask for a new code', 'नया कोड माँगें') : t('Tap to refresh', 'नए कोड के लिए टैप करें')
+        : finish ? t('Share after checking the work', 'काम जाँचने के बाद ही बताएँ')
+        : t('Share only when ready to start', 'काम शुरू करते समय ही बताएँ');
+    final title = data['service_title']?.toString() ?? t('Your visit', 'आपकी सेवा');
+    final digits = code == null ? const Icon(Icons.chevron_right_rounded, color: Colors.white) :
+        Semantics(label: '$purpose ${code.split('').join(' ')}', excludeSemantics: true,
+          child: Directionality(textDirection: TextDirection.ltr, child: Row(mainAxisSize: MainAxisSize.min, children: [
+            for (final digit in code.split(''))
+              Container(margin: const EdgeInsets.only(left: 3), alignment: Alignment.center,
+                width: 25, height: 35,
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(7)),
+                child: Text(digit, textScaler: TextScaler.noScaling, style: const TextStyle(
+                  fontSize: 21, fontWeight: FontWeight.w800, color: _Ui.green))),
+          ])));
+    final label = Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(purpose, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800)),
+      Text('#${data['booking_id']} · $title', maxLines: 2, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Color(0xFFDBEFDE), fontSize: 12)),
+    ]);
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 520),
+      margin: const EdgeInsets.fromLTRB(14, 5, 14, 8),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(18), boxShadow: const [
+        BoxShadow(color: Color(0x362B8557), blurRadius: 16, offset: Offset(0, 4)),
+      ]),
+      child: Material(color: LocationLook.forest, borderRadius: BorderRadius.circular(18), clipBehavior: Clip.antiAlias,
+        child: InkWell(onTap: widget.open, child: Padding(padding: const EdgeInsets.fromLTRB(14, 11, 14, 10),
+          child: LayoutBuilder(builder: (context, box) {
+            final stacked = box.maxWidth < 265 || MediaQuery.textScalerOf(context).scale(14) > 20;
+            return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (stacked) ...[label, const SizedBox(height: 7), digits]
+              else Row(children: [Expanded(child: label), const SizedBox(width: 6), digits]),
+              const SizedBox(height: 6),
+              Row(children: [
+                const Icon(Icons.lock_outline_rounded, size: 13, color: Color(0xFFC9ECB9)),
+                const SizedBox(width: 5),
+                Expanded(child: Text(help, style: const TextStyle(color: Colors.white, fontSize: 11.5, height: 1.3))),
+                if (widget.count > 1) Text(' +${widget.count - 1}', style: const TextStyle(color: Colors.white)),
+                const Icon(Icons.keyboard_arrow_up_rounded, size: 16, color: Colors.white),
+              ]),
+            ]);
+          }),
+        )),
       ),
     );
   }
@@ -187,7 +284,8 @@ class _AppointmentState extends State<_Appointment> {
       if (when != null) TimeOfDay.fromDateTime(when).format(context),
       if (worker.isNotEmpty) worker,
     ].join(' · ');
-    final code = _expires?.isAfter(DateTime.now()) == true ? data['code']?.toString() : null;
+    final code = _currentCode(data);
+    final finish = data['completion'] == true;
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
@@ -212,15 +310,21 @@ class _AppointmentState extends State<_Appointment> {
             padding: const EdgeInsets.only(top: 4),
             child: Text(subtitle, style: const TextStyle(fontSize: 12, color: _Ui.sub)),
           ),
-        if (data['can_refresh'] == true) ...[
+        if (data['can_refresh'] == true || finish) ...[
           const Divider(height: 22, color: LocationLook.outline),
           if (code != null && code.isNotEmpty) ...[
-            Text(t('Start OTP  $code', 'शुरुआत का OTP  $code'), style: const TextStyle(
+            Text(finish ? t('Completion OTP  $code', 'काम पूरा होने का OTP  $code')
+                : t('Start OTP  $code', 'शुरुआत का OTP  $code'), style: const TextStyle(
               color: LocationLook.forest, fontWeight: FontWeight.w700, fontSize: 16,
             )),
-            Text(t('Share only when the professional is ready to start.',
+            Text(finish ? t('Share only after checking the finished work.', 'काम पूरा होने पर जाँचकर ही कोड बताएँ।')
+                : t('Share only when the professional is ready to start.',
               'काम शुरू होने पर ही प्रोफ़ेशनल को कोड बताएँ।'),
               style: const TextStyle(color: LocationLook.muted, fontSize: 12)),
+          ] else if (data['offline'] == true) ...[
+            Text(t('Reconnect to see the current code.', 'कोड के लिए इंटरनेट कनेक्शन जाँचें।')),
+          ] else if (finish) ...[
+            Text(t('Ask the professional to request another code.', 'प्रोफ़ेशनल से नया कोड माँगने को कहें।')),
           ] else ...[
             OutlinedButton(
               onPressed: _refreshing ? null : _refresh,

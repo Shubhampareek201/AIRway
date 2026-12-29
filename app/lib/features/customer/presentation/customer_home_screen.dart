@@ -1,3 +1,5 @@
+import 'package:airway/features/catalog/data/service_search.dart';
+import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/core/widgets/customer_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -72,9 +74,14 @@ class CustomerHomeScreen extends StatefulWidget {
   State<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
 }
 
-class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
+class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBindingObserver {
   StreamSubscription<RemoteMessage>? _pushOpenSubscription;
+  StreamSubscription<RemoteMessage>? _visitMessages;
   Timer? _serviceOtpRefreshTimer;
+  int _visitGeneration = 0;
+  int? _preferredVisit;
+  bool _reloadRecent = true;
+  bool _resumed = true;
   final _appointmentsOnHome = ValueNotifier<List<Map<String, dynamic>>>(const []);
   bool _showingAppointments = false;
   List<Map<String, dynamic>> _addresses = [];
@@ -124,29 +131,55 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       if (message != null) _handlePushOpen(message);
     });
     _refresh();
-    _serviceOtpRefreshTimer = Timer.periodic(
-      const Duration(seconds: 20),
-      (_) {
-        if (mounted && _tab == 0 && !_searching && _addressId != null &&
-            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
-            (_showingAppointments || ModalRoute.of(context)?.isCurrent == true)) {
-          unawaited(_loadHomeOrders());
-        }
-      },
-    );
+    WidgetsBinding.instance.addObserver(this);
+    _visitMessages = FirebaseMessaging.onMessage.listen((message) {
+      if (mounted && _visitEvent(message)) unawaited(_loadHomeOrders());
+    });
+    _scheduleVisits();
+  }
+
+  bool _visitEvent(RemoteMessage message) => const {
+    'customer_completion_otp', 'customer_worker_arrived',
+    'customer_visit_started', 'customer_visit_completed',
+  }.contains(message.data['notification_kind']);
+
+  void _scheduleVisits() {
+    _serviceOtpRefreshTimer?.cancel();
+    if (!mounted || !_resumed) return;
+    final seconds = _appointmentsOnHome.value.isEmpty ? 30 : 5;
+    _serviceOtpRefreshTimer = Timer(Duration(seconds: seconds), () async {
+      if (!mounted) return;
+      if (_tab == 0 && !_searching && _addressId != null &&
+          (_showingAppointments || ModalRoute.of(context)?.isCurrent == true)) {
+        await _loadHomeOrders();
+      }
+      _scheduleVisits();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resumed = state == AppLifecycleState.resumed;
+    if (!_resumed) {
+      _visitGeneration++;
+      _appointmentsOnHome.value = const [];
+      _serviceOtpRefreshTimer?.cancel();
+    } else {
+      unawaited(_loadHomeOrders());
+      _scheduleVisits();
+    }
   }
 
   void _handlePushOpen(RemoteMessage message) {
-    if (!mounted || message.data['notification_kind'] != 'customer_completion_otp') return;
-    final orderId = int.tryParse(message.data['order_id']?.toString() ?? '');
-    if (orderId == null) return;
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => CustomerOrderScreen(orderId: orderId),
-    ));
+    if (!mounted || !_visitEvent(message)) return;
+    _preferredVisit = int.tryParse('${message.data['booking_id']}');
+    _selectTab(0);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _visitMessages?.cancel();
     _pushOpenSubscription?.cancel();
     _serviceOtpRefreshTimer?.cancel();
     _appointmentsOnHome.dispose();
@@ -340,100 +373,88 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Future<void> _loadHomeOrders() async {
-    if (!mounted) return;
+    if (!mounted || !_resumed) return;
     if (_readingOrders) {
       _repeatOrderRefresh = true;
       return;
     }
     _readingOrders = true;
+    final generation = _visitGeneration;
     try {
-      final orders = await BookingApi.listOrders();
-      if (!mounted) return;
-      final past = <int, _PastService>{};
-      final active = <int, Map<String, dynamic>>{};
-      final details = <int>{};
-      for (final order in orders) {
-        final orderId = int.tryParse('${order['id']}');
-        if (orderId == null) continue;
-        for (final item in (order['items'] as List? ?? []).whereType<Map>()) {
-          final title = item['service_title']?.toString().trim() ?? '';
-          final status = item['status'];
-          if (status == 'completed') {
-            final serviceId = int.tryParse('${item['service_id']}');
-            if (serviceId != null && title.isNotEmpty && past.length < 5) {
-              past.putIfAbsent(serviceId, () => (id: serviceId, title: title));
+      final data = await BookingApi.request(
+        '/api/v1/bookings/home-visits/?recent=${_reloadRecent ? 1 : 0}',
+      );
+      if (!mounted || generation != _visitGeneration) return;
+      if (data['recent'] is List) {
+        _reloadRecent = false;
+        setState(() => _pastServices = [
+          for (final row in (data['recent'] as List).whereType<Map>())
+            if (row['service_id'] is int)
+              (id: row['service_id'] as int, title: row['service__title'].toString()),
+        ]);
+      }
+      final cards = [
+        for (final item in (data['visits'] as List).whereType<Map>())
+          Map<String, dynamic>.from(item),
+      ];
+      final seen = <int>{};
+      for (final card in cards) {
+        final finish = card['completion_otp'];
+        final start = card['service_start_otp'];
+        if (finish is Map && card['status'] == 'in_progress') {
+          card['completion'] = true;
+          card['code'] = finish['code'];
+          card['expires_at'] = finish['expires_at'];
+        } else if (start is Map) {
+          final group = card['appointment_group_id'] as int?;
+          if (group != null && !seen.add(group)) continue;
+          card['can_refresh'] = true;
+          card['code'] = start['code'];
+          card['expires_at'] = start['expires_at'];
+          // Issue once for the whole appointment. Renewals are customer-initiated.
+          if (start['available'] == false && mounted && _resumed) {
+            try {
+              final issued = await BookingApi.request(
+                '/api/v1/bookings/${card['booking_id']}/service-start-otp/',
+                method: 'POST', data: const {},
+              );
+              card['code'] = issued['code'];
+              card['expires_at'] = issued['expires_at'];
+            } catch (_) {
+              // A second device may have just issued it. Reconcile on refresh.
             }
-            continue;
-          }
-          final bookingId = int.tryParse('${item['booking_id']}');
-          if (bookingId == null ||
-              !const {'pending', 'confirmed', 'assigned', 'in_progress'}.contains(status)) {
-            continue;
-          }
-          active[bookingId] = {
-            'order_id': orderId, 'booking_id': bookingId,
-            'service_title': title, 'scheduled_at': item['scheduled_at'],
-            'status': status,
-          };
-          if (status == 'assigned' || status == 'confirmed' || status == 'in_progress') {
-            details.add(orderId);
           }
         }
       }
-      if (mounted) setState(() => _pastServices = past.values.toList());
-      final seenGroups = <int>{};
-      // Only the authenticated order detail can authorize a service-start code.
-      for (final id in details.take(8)) {
-        if (!mounted) return;
-        try {
-          final detail = await BookingApi.request('/api/v1/bookings/orders/$id/');
-          for (final item in (detail['items'] as List? ?? []).whereType<Map>()) {
-            final bookingId = int.tryParse('${item['booking_id']}');
-            final card = active[bookingId];
-            if (card == null || bookingId == null) continue;
-            final status = item['booking_status'];
-            if (status != 'confirmed' && status != 'assigned' && status != 'in_progress') {
-              active.remove(bookingId);
-              continue;
-            }
-            card['status'] = status;
-            if (item['worker'] is Map) card['worker'] = item['worker']['name'];
-            final otp = item['service_start_otp'];
-            if (otp is! Map || status == 'in_progress') continue;
-            // Grouped visits share one code. Show and issue it only once.
-            final groupId = int.tryParse('${item['appointment_group_id']}');
-            if (groupId != null && !seenGroups.add(groupId)) continue;
-            card['can_refresh'] = true;
-            card['code'] = otp['expired'] == true ? null : otp['code'];
-            card['expires_at'] = otp['expires_at'];
-            if (otp['available'] == false && otp['code'] == null && mounted) {
-              try {
-                final issued = await BookingApi.request(
-                  '/api/v1/bookings/$bookingId/service-start-otp/',
-                  method: 'POST', data: const {},
-                );
-                card['code'] = issued['code'];
-                card['expires_at'] = issued['expires_at'];
-              } catch (_) {
-                // Keep manual refresh available for this booking.
-              }
-            }
-          }
-        } catch (_) {
-          // One unavailable detail must not hide other appointments.
-        }
-      }
-      final cards = active.values.toList();
-      int priority(Map item) => item['can_refresh'] == true ? 0 :
-          item['status'] == 'in_progress' ? 1 : 2;
+      if (!mounted || generation != _visitGeneration) return;
+      int priority(Map row) => row['code'] != null ? 0 :
+          row['can_refresh'] == true ? 1 : row['status'] == 'in_progress' ? 2 : 3;
       cards.sort((a, b) {
         final byStatus = priority(a).compareTo(priority(b));
         if (byStatus != 0) return byStatus;
-        return '${a['scheduled_at']}'.compareTo('${b['scheduled_at']}');
+        if (a['booking_id'] != b['booking_id']) {
+          if (a['booking_id'] == _preferredVisit) return -1;
+          if (b['booking_id'] == _preferredVisit) return 1;
+        }
+        final byTime = '${a['scheduled_at']}'.compareTo('${b['scheduled_at']}');
+        return byTime != 0 ? byTime : (a['booking_id'] as int).compareTo(b['booking_id'] as int);
       });
-      if (mounted) _appointmentsOnHome.value = cards;
+      if (_appointmentsOnHome.value.length > cards.length && data['recent'] == null) {
+        _reloadRecent = true;
+      }
+      if (_preferredVisit != null && !cards.any((card) => card['booking_id'] == _preferredVisit)) {
+        _preferredVisit = null;
+      }
+      _appointmentsOnHome.value = cards;
+      _scheduleVisits();
     } catch (_) {
-      // Existing codes still expire locally if order refresh fails.
+      // Never keep displaying an unconfirmed code while offline.
+      if (mounted && generation == _visitGeneration) {
+        _appointmentsOnHome.value = [
+          for (final row in _appointmentsOnHome.value)
+            {...row, 'code': null, 'offline': true},
+        ];
+      }
     } finally {
       _readingOrders = false;
       if (_repeatOrderRefresh && mounted) {
@@ -729,6 +750,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     if (!mounted) return;
     unawaited(_loadFavorites());
     unawaited(CustomerCartState.refresh());
+    _reloadRecent = true;
     unawaited(_loadHomeOrders());
   }
 
@@ -870,7 +892,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       _query = '';
       _searching = false;
     });
-    if (returning) _syncHomeAfterNavigation();
+    if (returning) {
+      _appointmentsOnHome.value = const [];
+      _syncHomeAfterNavigation();
+    }
+    if (index == 0 && !returning) unawaited(_loadHomeOrders());
   }
 
   void _remember(String text) {
@@ -983,10 +1009,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     offstage: _tab != 0,
                     child: TickerMode(
                       enabled: _tab == 0,
-                      child: Column(children: [
+                      child: LayoutBuilder(builder: (_, box) => Column(children: [
                         Expanded(child: _home(active)),
-                        if (!_searching) _bookingPopup(),
-                      ]),
+                        if (!_searching) ConstrainedBox(
+                          constraints: BoxConstraints(maxHeight: box.maxHeight * .50),
+                          child: SingleChildScrollView(primary: false, child: _bookingPopup()),
+                        ),
+                      ])),
                     ),
                   ),
                   if (_tab == 1) ServiceCategoriesScreen(
@@ -1111,7 +1140,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   const SizedBox(height: 18),
                   _ServiceMatches(
                     key: ValueKey(addressId), addressId: addressId,
-                    query: query, hasCategories: related.isNotEmpty,
+                    query: query, hasCategories: related.isNotEmpty, onBrowse: _openAllServices,
                     onPick: (service) {
                       _remember(_query);
                       _openCatalogService(service, addressId);
@@ -1219,7 +1248,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          const NotificationBellButton(color: _Ui.ink),
+          NotificationBellButton(color: _Ui.ink, onVisit: (id) {
+            _preferredVisit = id;
+            _selectTab(0);
+          }),
           CustomerCartBadge(color: _Ui.ink, onTap: _openCart),
         ]),
         const SizedBox(height: 10),
@@ -1380,13 +1412,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     if (_showingAppointments) return;
     final current = _appointmentsOnHome.value;
     if (current.isEmpty) return;
-    int? orderId;
-    if (current.length == 1 && current.first['can_refresh'] != true) {
-      orderId = current.first['order_id'] as int;
+    Map<String, dynamic>? selection;
+    if (current.length == 1 && current.first['can_refresh'] != true && current.first['completion'] != true) {
+      selection = current.first;
     } else {
       _showingAppointments = true;
       try {
-        orderId = await showModalBottomSheet<int>(
+        selection = await showModalBottomSheet<Map<String, dynamic>>(
           context: context,
           isScrollControlled: true,
           useSafeArea: true,
@@ -1417,7 +1449,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                       key: ValueKey(card['booking_id']),
                       data: card,
                       refresh: () => _refreshServiceStartOtp(card['booking_id'] as int),
-                      open: () => Navigator.of(sheetContext).pop(card['order_id'] as int),
+                      open: () => Navigator.of(sheetContext).pop(card),
                     ),
                 ],
               ),
@@ -1428,10 +1460,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         _showingAppointments = false;
       }
     }
-    if (!mounted || orderId == null) return;
-    final selectedId = orderId;
+    final chosen = selection;
+    if (!mounted || chosen == null) return;
+    final orderId = chosen['order_id'] as int?;
     await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => CustomerOrderScreen(orderId: selectedId),
+      builder: (_) => orderId != null ? CustomerOrderScreen(orderId: orderId)
+          : BookingTrackingScreen(bookingId: chosen['booking_id'] as int,
+              serviceTitle: chosen['service_title'].toString(), initialStatus: chosen['status'].toString()),
     ));
     if (mounted) await _loadHomeOrders();
   }
@@ -1832,11 +1867,12 @@ class _PulseBlockState extends State<_PulseBlock>
 class _ServiceMatches extends StatefulWidget {
   const _ServiceMatches({
     super.key, required this.addressId, required this.query,
-    required this.hasCategories, required this.onPick,
+    required this.hasCategories, required this.onPick, required this.onBrowse,
   });
   final int? addressId;
   final String query;
   final bool hasCategories;
+  final VoidCallback onBrowse;
   final ValueChanged<Service> onPick;
 
   @override
@@ -1844,74 +1880,89 @@ class _ServiceMatches extends StatefulWidget {
 }
 
 class _ServiceMatchesState extends State<_ServiceMatches> {
-  late Future<List<Service>> _services = CatalogApi.listServices(addressId: widget.addressId);
+  static const _page = 6;
+  int _limit = _page;
+  late Future<List<ServiceSearchEntry>> _services = _index();
+
+  Future<List<ServiceSearchEntry>> _index() async {
+    final items = await CatalogApi.listServices(addressId: widget.addressId);
+    return [for (final item in items) if (item.isAvailable) ServiceSearchEntry(item)];
+  }
+
+  @override
+  void didUpdateWidget(_ServiceMatches oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) _limit = _page;
+    if (oldWidget.addressId != widget.addressId) _services = _index();
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: FutureBuilder<List<Service>>(
+      child: FutureBuilder<List<ServiceSearchEntry>>(
         future: _services,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return LinearProgressIndicator(semanticsLabel: t('Searching services', 'सेवाएँ खोज रहे हैं'));
           }
           if (snapshot.hasError) {
-            return ListTile(
-              title: Text(t('Could not load services.', 'सेवाएँ नहीं मिल पाईं।'), style: _Ui.small),
-              trailing: TextButton(
-                onPressed: () => setState(() {
-                  _services = CatalogApi.listServices(addressId: widget.addressId);
-                }),
-                child: Text(t('Retry', 'फिर कोशिश करें')),
-              ),
-            );
+            return CustomerMessage(icon: Icons.cloud_off_outlined,
+              title: t('Could not load services', 'सेवाएँ नहीं मिल पाईं'),
+              detail: t('Check your connection and try again.', 'कनेक्शन जाँचकर फिर कोशिश करें।'),
+              action: t('Retry', 'फिर कोशिश करें'), onPressed: () => setState(() => _services = _index()));
           }
-          final words = widget.query.split(RegExp(r'\s+'));
-          final matches = (snapshot.data ?? const <Service>[]).where((service) {
-            if (!service.isAvailable) return false;
-            final text = [service.title, service.titleHi ?? '', service.categoryName,
-                service.categoryRootName].join(' ').toLowerCase();
-            return words.every((word) => text.contains(word));
-          }).toList();
+          final matches = searchServices(snapshot.data ?? const <ServiceSearchEntry>[], widget.query);
           if (matches.isEmpty) {
-            return widget.hasCategories ? const SizedBox.shrink() : Padding(
-              padding: const EdgeInsets.symmetric(vertical: 22),
-              child: Text(t('No matching services. Try a shorter name or browse all services.',
-                  'सेवा नहीं मिली। छोटा नाम लिखें या सभी सेवाएँ देखें।'),
-                  style: _Ui.small),
-            );
+            return widget.hasCategories ? const SizedBox.shrink() : CustomerMessage(
+              icon: Icons.search_off_rounded,
+              title: t('No matching services', 'ऐसी कोई सेवा नहीं मिली'),
+              detail: t('Try a shorter name or explore another category.', 'छोटा नाम लिखें या दूसरी श्रेणी चुनें।'),
+              action: t('Browse all services', 'सभी सेवाएँ देखें'), onPressed: widget.onBrowse);
           }
-          matches.sort((a, b) {
-            final aFirst = a.displayTitle.toLowerCase().startsWith(widget.query);
-            final bFirst = b.displayTitle.toLowerCase().startsWith(widget.query);
-            if (aFirst != bFirst) return aFirst ? -1 : 1;
-            return a.displayTitle.compareTo(b.displayTitle);
-          });
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(t('Services (${matches.length})', 'सेवाएँ (${matches.length})'), style: _Ui.section),
-            const SizedBox(height: 8),
-            for (final service in matches)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox.square(
-                    dimension: 42,
-                    child: _HomeImage(url: _serviceImage(service), title: service.categoryRootName),
-                  ),
-                ),
-                title: Text(service.displayTitle, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _Ui.ink)),
-                subtitleTextStyle: _Ui.small,
-                subtitle: Text([service.categoryName, _servicePrice(service)]
-                    .where((text) => text.isNotEmpty).join(' · ')),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => widget.onPick(service),
-              ),
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Semantics(liveRegion: true, child: Text(t('Services · ${matches.length}', 'सेवाएँ · ${matches.length}'),
+                style: _Ui.section)),
+            const SizedBox(height: 10),
+            CustomerPanel(padding: EdgeInsets.zero, child: Column(children: [
+              for (int i = 0; i < math.min(_limit, matches.length); i++) ...[
+                if (i > 0) const Divider(indent: 78, height: 1, color: CustomerUi.line),
+                _result(matches[i]),
+              ],
+              if (_limit < matches.length)
+                TextButton.icon(onPressed: () => setState(() => _limit += _page),
+                  icon: const Icon(Icons.expand_more_rounded),
+                  label: Text(t('Show more services', 'और सेवाएँ देखें'))),
+            ])),
           ]);
         },
       ),
     );
+  }
+
+  Widget _result(Service item) {
+    final minutes = item.durationMinutes;
+    final t = AirwayText.tr;
+    return InkWell(key: ValueKey(item.id), onTap: () => widget.onPick(item),
+      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        child: Row(children: [
+          ClipRRect(borderRadius: BorderRadius.circular(13),
+            child: SizedBox.square(dimension: 54,
+              child: _HomeImage(url: _serviceImage(item), title: item.categoryRootName))),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(item.displayTitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: CustomerUi.title),
+            if (item.categoryName.isNotEmpty)
+              Text(item.categoryName, style: CustomerUi.detail, maxLines: 1, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 3),
+            Wrap(spacing: 8, children: [
+              Text(_servicePrice(item), style: CustomerUi.action),
+              if (minutes > 0) Text(t('$minutes min', '$minutes मिनट'), style: CustomerUi.detail),
+            ]),
+          ])),
+          const Icon(Icons.chevron_right_rounded, size: 21, color: CustomerUi.sub),
+        ]),
+      ));
   }
 }

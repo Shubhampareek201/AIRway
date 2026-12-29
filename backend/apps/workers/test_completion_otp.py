@@ -1,4 +1,3 @@
-import re
 from datetime import timedelta
 
 from django.contrib.auth.hashers import check_password
@@ -71,6 +70,9 @@ class WorkerCompletionOTPTests(TestCase):
         )
         self.client = APIClient()
         self.client.force_authenticate(user=self.worker_user)
+        self.home = "/api/v1/bookings/home-visits/"
+        self.owner = APIClient()
+        self.owner.force_authenticate(user=self.customer)
         self.url = f"/api/v1/workers/jobs/{self.assignment.pk}/complete/"
 
     def _add_completion_evidence(self):
@@ -93,9 +95,20 @@ class WorkerCompletionOTPTests(TestCase):
             user=self.customer,
             title="Share your service completion code",
         )
-        match = re.search(r"\bis (\d{6})\.", notification.body)
-        self.assertIsNotNone(match)
-        code = match.group(1)
+        code = notification.data["completion_code"]
+        self.assertRegex(code, r"^[0-9]{4}$")
+        self.assertNotIn("code", issue_response.data)
+        self.assertEqual(self.client.get(self.home).data["visits"], [])
+        home = self.owner.get(self.home)
+        self.assertIn("no-store", home["Cache-Control"])
+        self.assertEqual(home.data["visits"][0]["completion_otp"]["code"], code)
+        inbox_url = f"/api/v1/notifications/{notification.pk}/"
+        inbox = self.owner.get(inbox_url)
+        self.assertNotIn("completion_code", inbox.data["data"])
+        self.assertNotIn(code, inbox.data["body"])
+        self.assertEqual(self.owner.delete(inbox_url).status_code, 204)
+        self.assertEqual(self.owner.get(inbox_url).status_code, 404)
+        self.assertEqual(self.owner.get(self.home).data["visits"][0]["completion_otp"]["code"], code)
 
         otp_record = BookingCompletionOTP.objects.get(booking=self.booking)
         self.assertNotEqual(otp_record.code_hash, code)
@@ -112,6 +125,24 @@ class WorkerCompletionOTPTests(TestCase):
         self.assertIsNotNone(self.booking.completed_at)
         self.assertIsNotNone(self.assignment.completed_at)
         self.assertIsNotNone(otp_record.verified_at)
+        self.assertEqual(self.owner.get(self.home).data["visits"], [])
+        notification.refresh_from_db()
+        self.assertNotIn("completion_code", notification.data)
+
+    def test_locked_or_expired_completion_is_not_shown_or_reissued_early(self):
+        self._add_completion_evidence()
+        self.client.post(self.url, {}, format="json")
+        record = BookingCompletionOTP.objects.get(booking=self.booking)
+        for attempt in range(5):
+            invalid = self.client.post(self.url, {"otp": "123456"}, format="json")
+            self.assertEqual(invalid.data["attempts_remaining"], 4 - attempt)
+        self.assertIsNone(self.owner.get(self.home).data["visits"][0]["completion_otp"])
+        self.assertEqual(self.client.post(self.url, {}, format="json").status_code, 429)
+        record.expires_at = timezone.now() - timedelta(seconds=1)
+        record.save(update_fields=["expires_at"])
+        self.assertIsNone(self.owner.get(self.home).data["visits"][0]["completion_otp"])
+        self.assertTrue(self.client.post(self.url, {}, format="json").data["otp_required"])
+        self.assertRegex(self.owner.get(self.home).data["visits"][0]["completion_otp"]["code"], r"^[0-9]{4}$")
 
     def test_invalid_code_does_not_complete_booking_and_counts_attempt(self):
         self._add_completion_evidence()
@@ -120,8 +151,8 @@ class WorkerCompletionOTPTests(TestCase):
             user=self.customer,
             title="Share your service completion code",
         )
-        actual_code = re.search(r"\bis (\d{6})\.", notification.body).group(1)
-        invalid_code = "999999" if actual_code != "999999" else "999998"
+        actual_code = notification.data["completion_code"]
+        invalid_code = "9999" if actual_code != "9999" else "9998"
         response = self.client.post(self.url, {"otp": invalid_code}, format="json")
         self.assertEqual(response.status_code, 400)
         self.booking.refresh_from_db()
@@ -182,6 +213,7 @@ class WorkerCompletionOTPTests(TestCase):
         arrival_url = f"/api/v1/workers/jobs/{self.assignment.pk}/arrived/"
         start_url = f"/api/v1/workers/jobs/{self.assignment.pk}/start/"
 
+        self.assertIsNone(self.owner.get(self.home).data["visits"][0]["service_start_otp"])
         arrived = self.client.post(
             arrival_url,
             {"latitude": 26.9124, "longitude": 75.7873},
@@ -213,6 +245,7 @@ class WorkerCompletionOTPTests(TestCase):
         self.assertRegex(code, r"^\d{4}$")
         self.assignment.refresh_from_db()
         self.assertTrue(check_password(code, self.assignment.start_otp_hash))
+        self.assertEqual(self.owner.get(self.home).data["visits"][0]["service_start_otp"]["code"], code)
         self.assertNotIn(code, str(self.client.get(
             f"/api/v1/workers/jobs/{self.assignment.pk}/"
         ).data))
@@ -235,6 +268,7 @@ class WorkerCompletionOTPTests(TestCase):
         self.assignment.refresh_from_db()
         self.booking.refresh_from_db()
         self.assertIsNotNone(self.assignment.start_otp_verified_at)
+        self.assertIsNone(self.owner.get(self.home).data["visits"][0]["service_start_otp"])
         self.assertIsNone(self.assignment.arrival_verified_at)
         self.assertEqual(self.booking.status, Booking.Status.IN_PROGRESS)
 

@@ -8,7 +8,9 @@ import 'package:airway/features/notification/presentation/notification_list_scre
 /// Shared customer/worker bell. The count comes from the server, not the
 /// paginated inbox, so it remains accurate when unread items span pages.
 class NotificationBellButton extends StatefulWidget {
-  const NotificationBellButton({super.key, this.color = AirwayColors.text});
+  const NotificationBellButton({super.key, this.color = AirwayColors.text, this.workerMode = false, this.onVisit});
+  final ValueChanged<int>? onVisit;
+  final bool workerMode;
   final Color color;
 
   @override
@@ -39,7 +41,7 @@ class _NotificationBellButtonState extends State<NotificationBellButton>
     ]).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
     _loadCount();
     _foregroundSubscription = FirebaseMessaging.onMessage.listen((_) {
-      _controller.forward(from: 0);
+      if (mounted && !MediaQuery.disableAnimationsOf(context)) _controller.forward(from: 0);
       _loadCount();
     });
     _refreshTimer = Timer.periodic(
@@ -52,7 +54,7 @@ class _NotificationBellButtonState extends State<NotificationBellButton>
     try {
       final count = await NotificationApi.unreadCount();
       if (!mounted) return;
-      if (count > _unreadCount) _controller.forward(from: 0);
+      if (count > _unreadCount && !MediaQuery.disableAnimationsOf(context)) _controller.forward(from: 0);
       setState(() => _unreadCount = count);
     } catch (_) {
       // Keep the last known badge while offline; retry on the next refresh.
@@ -60,9 +62,12 @@ class _NotificationBellButtonState extends State<NotificationBellButton>
   }
 
   Future<void> _openInbox() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const NotificationListScreen()),
+    final id = await Navigator.of(context).push<int>(
+      MaterialPageRoute(builder: (_) => NotificationListScreen(
+        workerMode: widget.workerMode, canOpenHome: widget.onVisit != null)),
     );
+    if (!mounted) return;
+    if (id != null) widget.onVisit?.call(id);
     await _loadCount();
   }
 

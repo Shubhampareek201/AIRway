@@ -797,7 +797,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               ])
             : Text(tabs[_selectedTab]),
         actions: [
-          const NotificationBellButton(),
+          const NotificationBellButton(workerMode: true),
           IconButton(
             tooltip: AirwayText.tr('Refresh', 'रीफ़्रेश करें'),
             onPressed: _refresh,

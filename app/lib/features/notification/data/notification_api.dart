@@ -72,6 +72,7 @@ class NotificationApi {
     // DELETE endpoints commonly return 204 No Content. Treat an empty
     // successful response as an empty object instead of throwing after the
     // server has already completed the operation.
+    if (result.body is List) return {'results': result.body};
     if (result.body is Map) {
       return Map<String, dynamic>.from(result.body as Map);
     }
@@ -121,12 +122,11 @@ class NotificationApi {
     return notifications;
   }
 
-  static Future<Notification> markRead(int notificationId) async {
-    final result = await _request(
+  static Future<void> markRead(int notificationId) async {
+    await _request(
       '/api/v1/notifications/$notificationId/mark-read/',
       method: 'POST',
     );
-    return Notification.fromMap(Map<String, dynamic>.from(result));
   }
 
   static Future<Map<String, dynamic>> markAllRead() async {

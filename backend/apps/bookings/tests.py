@@ -1851,16 +1851,15 @@ class WorkerJobLifecycleTest(BookingAPITestMixin, TestCase):
         self.assertTrue(complete_resp.data["otp_required"])
         self.assertEqual(complete_resp.data["status"] if "status" in complete_resp.data else "in_progress", "in_progress")
 
-        import re
         notification = Notification.objects.get(
             user=self.customer,
             title="Share your service completion code",
         )
-        code_match = re.search(r"\bis (\d{6})\.", notification.body)
-        self.assertIsNotNone(code_match)
+        completion_code = notification.data["completion_code"]
+        self.assertRegex(completion_code, r"^[0-9]{4}$")
         verify_resp = self.worker_client.post(
             f"/api/v1/bookings/{booking.id}/complete/",
-            {"otp": code_match.group(1)},
+            {"otp": completion_code},
             format="json",
         )
         self.assertEqual(verify_resp.status_code, 200, verify_resp.data)
@@ -2295,19 +2294,18 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
         self.assertEqual(complete_resp.status_code, 200, complete_resp.data)
         self.assertTrue(complete_resp.data["otp_required"])
 
-        import re
         otp_notice = Notification.objects.filter(
             user=self.customer,
             data__purpose="service_completion_otp",
             data__booking_id=booking_id,
         ).latest("created_at")
-        otp_match = re.search(r"\b(\d{6})\b", otp_notice.body)
-        self.assertIsNotNone(otp_match, otp_notice.body)
+        completion_code = otp_notice.data["completion_code"]
+        self.assertRegex(completion_code, r"^[0-9]{4}$")
 
         # Worker submits the code shared by the customer.
         verified_resp = worker_client.post(
             f"/api/v1/bookings/{booking_id}/complete/",
-            {"otp": otp_match.group(1)},
+            {"otp": completion_code},
             format="json",
         )
         self.assertEqual(verified_resp.status_code, 200, verified_resp.data)
@@ -2354,17 +2352,16 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
         self.assertEqual(otp_response.status_code, 200, otp_response.data)
         self.assertTrue(otp_response.data["otp_required"])
 
-        import re
         otp_notice = Notification.objects.filter(
             user=self.customer,
             data__purpose="service_completion_otp",
             data__booking_id=booking_id,
         ).latest("created_at")
-        otp_match = re.search(r"\b(\d{6})\b", otp_notice.body)
-        self.assertIsNotNone(otp_match, otp_notice.body)
+        completion_code = otp_notice.data["completion_code"]
+        self.assertRegex(completion_code, r"^[0-9]{4}$")
         verified_response = worker_client.post(
             f"/api/v1/bookings/{booking_id}/complete/",
-            {"otp": otp_match.group(1)},
+            {"otp": completion_code},
             format="json",
         )
         self.assertEqual(verified_response.status_code, 200, verified_response.data)
@@ -4058,7 +4055,7 @@ class CustomerOrderReadIntegrityTest(BookingAPITestMixin, TestCase):
         expires_at = timezone.now() + timedelta(minutes=10)
         BookingCompletionOTP.objects.create(
             booking=booking,
-            code_hash=make_password("123456"),
+            code_hash=make_password("0432"),
             expires_at=expires_at,
             last_sent_at=timezone.now(),
         )
@@ -4066,12 +4063,12 @@ class CustomerOrderReadIntegrityTest(BookingAPITestMixin, TestCase):
             user=self.customer,
             type=Notification.Type.SYSTEM_ANNOUNCEMENT,
             title="Share your service completion code",
-            body="Your AIRway completion code is 123456.",
+            body="Your AIRway completion code is 0432.",
             channel=Notification.Channel.IN_APP,
             data={
                 "booking_id": booking.id,
                 "purpose": "service_completion_otp",
-                "completion_code": "123456",
+                "completion_code": "0432",
                 "expires_at": expires_at.isoformat(),
             },
         )
@@ -4079,7 +4076,7 @@ class CustomerOrderReadIntegrityTest(BookingAPITestMixin, TestCase):
         response = self.client.get(f"/api/v1/bookings/orders/{order.pk}/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["items"][0]["completion_otp"]["code"], "123456")
+        self.assertEqual(response.data["items"][0]["completion_otp"]["code"], "0432")
 
     def test_order_detail_hides_expired_completion_code(self):
         order = self._create_order(Order.Status.AWAITING_ASSIGNMENT)
@@ -4088,7 +4085,7 @@ class CustomerOrderReadIntegrityTest(BookingAPITestMixin, TestCase):
         booking.save(update_fields=["status", "updated_at"])
         BookingCompletionOTP.objects.create(
             booking=booking,
-            code_hash=make_password("123456"),
+            code_hash=make_password("0432"),
             expires_at=timezone.now() - timedelta(minutes=1),
             last_sent_at=timezone.now() - timedelta(minutes=11),
         )
@@ -4096,12 +4093,12 @@ class CustomerOrderReadIntegrityTest(BookingAPITestMixin, TestCase):
             user=self.customer,
             type=Notification.Type.SYSTEM_ANNOUNCEMENT,
             title="Share your service completion code",
-            body="Your AIRway completion code is 123456.",
+            body="Your AIRway completion code is 0432.",
             channel=Notification.Channel.IN_APP,
             data={
                 "booking_id": booking.id,
                 "purpose": "service_completion_otp",
-                "completion_code": "123456",
+                "completion_code": "0432",
             },
         )
 

@@ -1099,12 +1099,12 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             scrollable: true,
             title: Text(t('Verify service completion', 'सेवा पूरी होने की पुष्टि करें')),
             content: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(t('Ask the customer for the 6-digit code in their AIRway notifications after finishing the service.',
-                  'काम पूरा होने पर ग्राहक से AIRway नोटिफ़िकेशन में दिखा 6 अंकों का कोड माँगें।')),
+              Text(t('After the customer checks your work, ask for the 4-digit completion code on their AIRway Home screen.',
+                  'ग्राहक के काम जाँचने के बाद उनकी AIRway होम स्क्रीन पर दिखा 4 अंकों का अंतिम कोड माँगें।')),
               const SizedBox(height: 16),
               TextField(
                 autofocus: true, keyboardType: TextInputType.number,
-                maxLength: 6, textAlign: TextAlign.center,
+                maxLength: 4, textAlign: TextAlign.center,
                 style: WorkerLook.page.copyWith(letterSpacing: 4),
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 decoration: InputDecoration(
@@ -1117,7 +1117,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               TextButton(onPressed: () => Navigator.pop(dialog),
                   child: Text(t('Cancel', 'रद्द करें'))),
               FilledButton(
-                onPressed: digits.length == 6 ? () => Navigator.pop(dialog, digits) : null,
+                onPressed: digits.length == 4 ? () => Navigator.pop(dialog, digits) : null,
                 child: Text(t('Verify & complete', 'पुष्टि करें और पूरा करें')),
               ),
             ],

@@ -78,6 +78,9 @@ class BookingHeadline extends StatelessWidget {
     duration: CustomerUi.motion(context, 250),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(20),
+      boxShadow: inactive ? const [] : const [
+        BoxShadow(color: Color(0x3134634D), blurRadius: 18, offset: Offset(0, 6)),
+      ],
       gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
         colors: inactive ? const [Color(0xFF354441), Color(0xFF52615D)]
             : const [Color(0xFF193D31), Color(0xFF33634D)]),
@@ -142,7 +145,7 @@ class _BookingCodeState extends State<BookingCode> with WidgetsBindingObserver {
   String? get _code {
     final code = widget.data['code']?.toString() ?? '';
     if (widget.data['expired'] == true || _until?.isAfter(DateTime.now()) != true ||
-        code.length != (widget.start ? 4 : 6)) return null;
+        !RegExp(r'^[0-9]{4}$').hasMatch(code)) return null;
     return code;
   }
 

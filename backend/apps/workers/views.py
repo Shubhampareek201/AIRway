@@ -1675,6 +1675,9 @@ class WorkerJobArrivalView(APIView):
                 )
 
         if first_arrival:
+            from apps.bookings.visit_codes import visit_changed
+            visit_changed(booking, "customer_worker_arrived", "Your professional has arrived",
+                          "Open AIRway Home for the start code when you are ready.")
             for active_booking in bookings:
                 Notification.objects.create(
                     user=active_booking.customer,
@@ -1684,6 +1687,7 @@ class WorkerJobArrivalView(APIView):
                     channel=Notification.Channel.IN_APP,
                     data={
                         "purpose": "worker_arrival",
+                        "order_id": getattr(getattr(active_booking, "order_item", None), "order_id", None),
                         "booking_id": active_booking.pk,
                         "booking_ids": [row.pk for row in bookings],
                         "appointment_group_id": booking.appointment_group_id,
@@ -1890,6 +1894,10 @@ class WorkerJobStartView(APIView):
                 status=RecurringWashVisit.Status.BOOKED,
             ).update(status=RecurringWashVisit.Status.IN_PROGRESS, updated_at=now)
 
+        from apps.bookings.visit_codes import retire_codes, visit_changed
+        retire_codes(group_bookings, "service_start_otp")
+        visit_changed(booking, "customer_visit_started", "Service started",
+                      "Follow the visit in your bookings.")
         return Response({
             "detail": "Service-start OTP verified. Appointment started.",
             "status": Booking.Status.IN_PROGRESS,

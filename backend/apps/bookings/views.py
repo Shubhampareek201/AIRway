@@ -1197,6 +1197,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         from datetime import timedelta
         from django.contrib.auth.hashers import check_password, make_password
         from apps.bookings.models import BookingCompletionOTP
+        from .visit_codes import retire_codes, visit_changed
 
         booking = Booking.objects.select_related("customer").filter(pk=pk).first()
         if not booking:
@@ -1229,6 +1230,10 @@ class BookingViewSet(viewsets.ModelViewSet):
         supplied_code = str(request.data.get("otp", "")).strip()
         with transaction.atomic():
             locked_booking = Booking.objects.select_for_update().get(pk=booking.pk)
+            if locked_booking.status != Booking.Status.IN_PROGRESS or not BookingAssignment.objects.filter(
+                booking=locked_booking, worker=worker_profile,
+            ).exists() or locked_booking.customer_id == request.user.pk:
+                return Response({"detail": "This visit cannot be completed."}, status=status.HTTP_409_CONFLICT)
             otp_record = BookingCompletionOTP.objects.select_for_update().filter(booking=locked_booking).first()
             now = timezone.now()
 
@@ -1244,12 +1249,20 @@ class BookingViewSet(viewsets.ModelViewSet):
                 if otp_record and otp_record.verified_at:
                     return Response({"detail": "This service has already been verified."}, status=status.HTTP_409_CONFLICT)
                 if otp_record and otp_record.expires_at > now:
-                    return Response({
-                        "detail": "A completion code has already been sent to the customer. Ask the customer to share it.",
-                        "otp_required": True,
-                        "expires_at": otp_record.expires_at.isoformat(),
-                    }, status=status.HTTP_200_OK)
-                code = f"{secrets.randbelow(1_000_000):06d}"
+                    if otp_record.attempts >= 5:
+                        return Response({"detail": "Wait for the current code to expire."}, status=429)
+                    # Let a visit started before the four-digit rollout request a replacement.
+                    previous = Notification.objects.filter(
+                        user=locked_booking.customer, data__booking_id=locked_booking.pk,
+                        data__purpose="service_completion_otp",
+                    ).order_by("-created_at", "-pk").values_list("data", flat=True).first()
+                    if len(str((previous or {}).get("completion_code") or "")) == 4:
+                        return Response({
+                            "detail": "Ask the customer for the completion code on AIRway Home.",
+                            "otp_required": True,
+                            "expires_at": otp_record.expires_at.isoformat(),
+                        }, status=status.HTTP_200_OK)
+                code = f"{secrets.randbelow(10_000):04d}"
                 expires_at = now + timedelta(minutes=10)
                 values = {
                     "code_hash": make_password(code),
@@ -1259,18 +1272,16 @@ class BookingViewSet(viewsets.ModelViewSet):
                     "verified_at": None,
                 }
                 if otp_record:
+                    retire_codes([locked_booking], "service_completion_otp")
                     for field, value in values.items():
                         setattr(otp_record, field, value)
                     otp_record.save(update_fields=[*values.keys(), "updated_at"])
                 else:
                     otp_record = BookingCompletionOTP.objects.create(booking=locked_booking, **values)
 
+                order_item = getattr(locked_booking, "order_item", None)
                 notification_title = "Your service completion code is ready"
-                notification_body = (
-                    f"Your AIRway completion code for booking #{locked_booking.id} is {code}. "
-                    "Share it with your assigned professional only after the service is finished. "
-                    "It expires in 10 minutes."
-                )
+                notification_body = "Check the work first, then open AIRway Home for your 4-digit completion code."
                 Notification.objects.create(
                     user=locked_booking.customer,
                     type=Notification.Type.SYSTEM_ANNOUNCEMENT,
@@ -1280,27 +1291,12 @@ class BookingViewSet(viewsets.ModelViewSet):
                     data={
                         "booking_id": locked_booking.id,
                         "purpose": "service_completion_otp",
+                        "order_id": order_item.order_id if order_item else None,
                         "completion_code": code,
                         "expires_at": expires_at.isoformat(),
                     },
                 )
-                order_item = getattr(locked_booking, "order_item", None)
-                push_data = {
-                    "notification_kind": "customer_completion_otp",
-                    "booking_id": locked_booking.id,
-                    "order_id": order_item.order_id if order_item else "",
-                }
-                from apps.notifications.service import send_push_notification
-                transaction.on_commit(
-                    lambda customer=locked_booking.customer, title=notification_title, payload=push_data:
-                        send_push_notification(
-                            customer,
-                            title,
-                            "Your professional requested the completion code. Open your AIRway order to view it.",
-                            data=payload,
-                            channel_id="airway_general",
-                        )
-                )
+                visit_changed(locked_booking, "customer_completion_otp", notification_title, notification_body)
                 return Response({
                     "detail": "Completion code sent to the customer in the AIRway app. Ask the customer to share it.",
                     "otp_required": True,
@@ -1313,7 +1309,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                 return Response({"detail": "Completion code expired. Request a new code."}, status=status.HTTP_400_BAD_REQUEST)
             if otp_record.attempts >= 5:
                 return Response({"detail": "Too many incorrect attempts. Request a new code after it expires."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
-            if len(supplied_code) != 6 or not supplied_code.isdigit() or not check_password(supplied_code, otp_record.code_hash):
+            if len(supplied_code) != 4 or not supplied_code.isdigit() or not check_password(supplied_code, otp_record.code_hash):
                 otp_record.attempts += 1
                 otp_record.save(update_fields=["attempts", "updated_at"])
                 remaining = max(5 - otp_record.attempts, 0)
@@ -1368,6 +1364,10 @@ class BookingViewSet(viewsets.ModelViewSet):
                 changed_by=request.user,
                 note="Service completion verified with customer-shared OTP.",
             )
+
+            retire_codes([locked_booking], "service_completion_otp")
+            visit_changed(locked_booking, "customer_visit_completed", "Service completed",
+                          "Open your booking for the payment status and service record.")
 
             # Mission rewards are a separate, withdrawable worker balance.
             # Count only this completed booking's own service-line cost (> ₹300).
@@ -2040,6 +2040,9 @@ class CustomerServiceStartOTPView(APIView):
                 "start_otp_last_sent_at", "start_otp_verified_at", "updated_at",
             ])
 
+        if latest_sent:
+            from .visit_codes import retire_codes
+            retire_codes(bookings, "service_start_otp")
         for active_booking in bookings:
             Notification.objects.create(
                 user=request.user,
@@ -2049,6 +2052,7 @@ class CustomerServiceStartOTPView(APIView):
                 channel=Notification.Channel.IN_APP,
                 data={
                     "purpose": "service_start_otp",
+                    "order_id": getattr(getattr(active_booking, "order_item", None), "order_id", None),
                     "booking_id": active_booking.pk,
                     "booking_ids": [row.pk for row in bookings],
                     "appointment_group_id": booking_ref.appointment_group_id,
@@ -2060,10 +2064,15 @@ class CustomerServiceStartOTPView(APIView):
             "booking_id": booking_ref.pk,
             "code": code,
             "expires_at": expires_at.isoformat(),
-        })
+        }, headers={"Cache-Control": "private, no-store"})
 
 
 class CustomerOrderDetailView(APIView):
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, order_id):
@@ -2113,63 +2122,13 @@ class CustomerOrderDetailView(APIView):
             booking_id__in=[row.booking_id for row in order_items],
             rater=request.user,
         ).values_list("booking_id", flat=True))
+        from .visit_codes import notices_for, visit_codes
+        notices = notices_for(request.user, [row.booking for row in order_items])
         items = []
         for row in order_items:
             booking = row.booking
             assignment = getattr(booking, "assignment", None)
-            completion_code = None
-            completion_expires_at = None
-            service_start_otp = None
-            if (
-                booking.status in (Booking.Status.ASSIGNED, Booking.Status.CONFIRMED)
-                and assignment
-                and assignment.accepted_at
-                and assignment.worker.user_id != request.user.pk
-                and assignment.arrived_at
-                and not assignment.started_at
-                and not assignment.start_otp_verified_at
-            ):
-                from apps.notifications.models import Notification
-                otp_expired = (
-                    not assignment.start_otp_hash
-                    or not assignment.start_otp_expires_at
-                    or assignment.start_otp_expires_at <= timezone.now()
-                )
-                start_notice = Notification.objects.filter(
-                    user=request.user,
-                    data__booking_id=booking.id,
-                    data__purpose="service_start_otp",
-                ).order_by("-created_at").first()
-                service_start_otp = {
-                    "code": (
-                        None if otp_expired or not start_notice
-                        else (start_notice.data or {}).get("service_start_code")
-                    ),
-                    "expires_at": assignment.start_otp_expires_at.isoformat() if assignment.start_otp_expires_at else None,
-                    "expired": otp_expired,
-                    "available": bool(assignment.start_otp_hash),
-                }
-            if booking.status == Booking.Status.IN_PROGRESS:
-                from apps.bookings.models import BookingCompletionOTP
-                from apps.notifications.models import Notification
-                otp_record = BookingCompletionOTP.objects.filter(
-                    booking=booking,
-                    verified_at__isnull=True,
-                    expires_at__gt=timezone.now(),
-                ).first()
-                if otp_record:
-                    otp_notice = Notification.objects.filter(
-                        user=request.user,
-                        data__booking_id=booking.id,
-                        data__purpose="service_completion_otp",
-                    ).order_by("-created_at").first()
-                    if otp_notice:
-                        completion_code = (otp_notice.data or {}).get("completion_code")
-                        if not completion_code:
-                            import re
-                            match = re.search(r"\bis (\d{6})\.", otp_notice.body)
-                            completion_code = match.group(1) if match else None
-                        completion_expires_at = otp_record.expires_at.isoformat()
+            service_start_otp, completion_otp = visit_codes(request.user, booking, notices)
             service_snapshot = dict(row.service_snapshot or {})
             service_snapshot.setdefault("unit_label", booking.service.unit_label)
             service_snapshot.setdefault("category_answers", booking.customer_answers or {})
@@ -2321,13 +2280,7 @@ class CustomerOrderDetailView(APIView):
                 "balance_amount": balance_rows.get(row.id, {}).get("amount"),
                 "completion_verified": completion_verified(booking),
                 "customer_has_rated": booking.id in rated_booking_ids,
-                "completion_otp": (
-                    {
-                        "code": completion_code,
-                        "expires_at": completion_expires_at,
-                    }
-                    if completion_code else None
-                ),
+                "completion_otp": completion_otp,
                 "service_start_otp": service_start_otp,
                 "refunds": [
                     refund for refund in payment_data["refunds"] if refund["booking_id"] == booking.pk

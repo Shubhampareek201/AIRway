@@ -27,6 +27,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
   List<_Visit> _visits = [];
   String _filter = 'all';
   bool _loading = false;
+  bool _searching = false;
   bool _ordersUnavailable = false;
   bool _bookingsUnavailable = false;
   bool _opening = false;
@@ -154,11 +155,10 @@ class _BookingListScreenState extends State<BookingListScreen> {
     final matches = _visits.where((v) => v.matches(query)).toList();
     final tabs = [
       ('all', t('All', 'सभी')),
-      if (_filter == 'review' || _visits.any((visit) => visit.needsReview))
-        ('review', t('Payments to review', 'भुगतान जाँचें')),
-      ('upcoming', t('Upcoming', 'आगामी')),
-      ('in_progress', t('In progress', 'जारी')),
+      ('active', t('Active', 'चालू')),
       ('history', t('History', 'इतिहास')),
+      if (_filter == 'review' || _visits.any((visit) => visit.needsReview))
+        ('review', t('To review', 'जाँचें')),
     ];
     final visible = matches.where((v) => v.inTab(_filter)).toList();
     final unavailable = _ordersUnavailable || _bookingsUnavailable;
@@ -176,11 +176,18 @@ class _BookingListScreenState extends State<BookingListScreen> {
             onPressed: () => _open(const PaymentOptionsScreen()),
             icon: const Icon(Icons.receipt_long_outlined, size: 21),
           ),
-          IconButton(
-            tooltip: t('Refresh bookings', 'बुकिंग रीफ़्रेश करें'),
-            onPressed: _loading ? null : loadBookings,
-            icon: const Icon(Icons.refresh_rounded, size: 21),
-          ),
+          if (_visits.isNotEmpty || _searching)
+            IconButton(
+              tooltip: _searching ? t('Close search', 'खोज बंद करें') : t('Search bookings', 'बुकिंग खोजें'),
+              onPressed: () {
+                _searching = !_searching;
+                _update(clear: !_searching);
+              },
+              icon: Icon(_searching ? Icons.close_rounded : Icons.search_rounded, size: 22),
+            ),
+          if (widget.onBookNew != null && _visits.isNotEmpty)
+            IconButton(tooltip: t('Book a service', 'सेवा बुक करें'),
+              onPressed: widget.onBookNew, icon: const Icon(Icons.add_circle_outline_rounded, size: 22)),
         ],
       ),
       body: SafeArea(top: false, child: CustomerUi.frame(
@@ -197,25 +204,21 @@ class _BookingListScreenState extends State<BookingListScreen> {
                 itemBuilder: (context, index) {
                   if (index > 0) {
                     final visit = visible[index - 1];
-                    final first = index == 1 || visible[index - 2].rank != visit.rank;
-                    if (!first || _filter != 'all') return _card(visit);
-                    final heading = switch (visit.rank) {
-                      0 => t('In progress', 'काम जारी है'),
-                      1 => t('Payments to review', 'भुगतान जाँचें'),
-                      2 => t('Upcoming', 'आगामी'),
-                      _ => t('Past bookings', 'पुरानी बुकिंग'),
-                    };
+                    if (visit.rank != 3 || index == 1 || visible[index - 2].rank == 3 || _filter != 'all') {
+                      return _card(visit);
+                    }
                     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      Padding(padding: const EdgeInsets.only(top: 4, bottom: 9),
-                          child: Text(heading, style: CustomerUi.heading)),
+                      Padding(padding: const EdgeInsets.only(top: 5, bottom: 10),
+                        child: Text(t('Past bookings', 'पुरानी बुकिंग'), style: CustomerUi.title)),
                       _card(visit),
                     ]);
                   }
                   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     if (_loading) const LinearProgressIndicator(minHeight: 2, color: green),
                     if (!failed && (_visits.isNotEmpty || isFiltered)) ...[
-                      TextField(
-                        controller: _search, onChanged: (_) => _update(),
+                      AnimatedSize(duration: CustomerUi.motion(context), alignment: Alignment.topCenter,
+                        child: !_searching ? const SizedBox.shrink() : TextField(
+                        autofocus: true, controller: _search, onChanged: (_) => _update(),
                         textInputAction: TextInputAction.search,
                         style: CustomerUi.title,
                         decoration: InputDecoration(
@@ -236,8 +239,8 @@ class _BookingListScreenState extends State<BookingListScreen> {
                             borderSide: const BorderSide(color: green),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
+                      )),
+                      if (_searching) const SizedBox(height: 8),
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal, child: Row(children: [
                           for (final (key, label) in tabs)
@@ -277,12 +280,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
                             : widget.onBookNew != null ? t('Book a service', 'सेवा बुक करें') : t('Go back', 'वापस जाएँ'),
                         onPressed: isFiltered ? () => _update(filter: 'all', clear: true) :
                             (widget.onBookNew ?? _goBack),
-                      )
-                    else if (visible.isNotEmpty && widget.onBookNew != null)
-                      Align(alignment: Alignment.centerRight, child: TextButton.icon(
-                        onPressed: widget.onBookNew, icon: const Icon(Icons.add_rounded, size: 17),
-                        label: Text(t('Book a service', 'सेवा बुक करें'), style: CustomerUi.action),
-                      )),
+                      ),
                     const SizedBox(height: 6),
                   ]);
                 },
@@ -329,6 +327,13 @@ class _BookingListScreenState extends State<BookingListScreen> {
     final refund = hasRefund(money);
     final expired = money['checkout_expired'] == true || order?['checkout_expired'] == true;
     final review = visit.needsReview && (!live || _filter == 'review');
+    final highlight = live || review;
+    final color = review ? CustomerUi.amber : green;
+    final action = review
+        ? cash ? t('Review cash', 'नकद जाँचें') : checking ? t('Check status', 'स्थिति जाँचें')
+            : t('Review payment', 'भुगतान देखें')
+        : history ? t('View record', 'रिकॉर्ड देखें')
+        : live || booking != null ? t('Track service', 'सेवा ट्रैक करें') : t('View booking', 'बुकिंग देखें');
     final dateLabel = date == null ? '' : [
       if (visit.createdOnly) t('Ordered', 'ऑर्डर किया'),
       if (!visit.createdOnly && DateUtils.isSameDay(date, DateTime.now())) t('Today', 'आज')
@@ -345,18 +350,25 @@ class _BookingListScreenState extends State<BookingListScreen> {
     };
     return Padding(
       key: ValueKey(reference), padding: const EdgeInsets.only(bottom: 12),
-      child: CustomerPanel(
+      child: AnimatedContainer(
+        duration: CustomerUi.motion(context),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: highlight ? [BoxShadow(color: color.withValues(alpha: .14),
+              blurRadius: 17, offset: const Offset(0, 5))] : const [],
+        ),
+        child: CustomerPanel(
         padding: EdgeInsets.zero,
         onTap: id == null ? null : () {
           if (booking != null) {
             _open(BookingTrackingScreen(bookingId: booking.id, serviceTitle: booking.serviceTitle,
                 initialStatus: booking.status));
           } else {
-            _open(CustomerOrderScreen(orderId: id, fromBookings: true, openPayments: review));
+            _open(CustomerOrderScreen(orderId: id, fromBookings: true, openPayments: _filter == 'review' && review));
           }
         },
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (live) const LinearProgressIndicator(value: 1, minHeight: 3, color: green),
+          if (highlight) Container(height: 3, color: color),
           Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Wrap(spacing: 8, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
@@ -389,33 +401,30 @@ class _BookingListScreenState extends State<BookingListScreen> {
                 ])),
               ]),
               if (order != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-                  decoration: BoxDecoration(color: visit.needsReview
-                      ? const Color(0xFFFFF6E7) : CustomerUi.soft, borderRadius: BorderRadius.circular(11)),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(paymentSummary(order), style: CustomerUi.action.copyWith(
-                        color: visit.needsReview ? CustomerUi.amber : green)),
-                    if (refund) Text(refundSummary(money), style: CustomerUi.detail),
-                  ]),
-                ),
+                const SizedBox(height: 10),
+                if (!expired && status != BookingStatus.cancelled || checking || cash)
+                  Text(paymentSummary(order), style: CustomerUi.action.copyWith(
+                      color: visit.needsReview ? CustomerUi.amber : sub)),
+                if (refund) Text(refundSummary(money), style: CustomerUi.detail),
               ],
+              const SizedBox(height: 10),
+              const Divider(height: 1, color: line),
             ]),
           ),
           Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 14), child: Wrap(
             alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 10, runSpacing: 6, children: [
               Text(t('Total · $total', 'कुल · $total'), style: CustomerUi.title),
-              Text(review ? cash ? t('Review cash  ›', 'नकद जाँचें  ›') : checking
-                  ? t('Check status  ›', 'स्थिति जाँचें  ›') : t('Review payment  ›', 'भुगतान देखें  ›')
-                  : order != null ? t('View order  ›', 'ऑर्डर देखें  ›')
-                  : history ? t('View details  ›', 'जानकारी देखें  ›') : t('Track service  ›', 'ट्रैक करें  ›'),
-                  style: CustomerUi.action),
+              DecoratedBox(decoration: BoxDecoration(
+                color: highlight ? color : CustomerUi.wash, borderRadius: BorderRadius.circular(10)),
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                  child: Text('$action  ›', style: CustomerUi.action.copyWith(
+                    color: highlight ? Colors.white : green)),
+                )),
             ],
           )),
         ]),
-      ),
+      )),
     );
   }
 }
@@ -490,7 +499,7 @@ class _Visit {
           : items.firstOrNull?['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा'));
 
   // Payment attention is independent of whether a visit is upcoming or finished.
-  bool inTab(String key) => key == 'all' || (key == 'review' ? needsReview : category == key);
+  bool inTab(String key) => key == 'all' || (key == 'review' ? needsReview : key == 'active' ? category != 'history' : category == key);
 
   String get category {
     if (status == BookingStatus.inProgress) return 'in_progress';

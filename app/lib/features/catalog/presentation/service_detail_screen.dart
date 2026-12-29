@@ -1,9 +1,8 @@
+import 'package:airway/core/widgets/customer_ui.dart';
+import 'service_selection.dart';
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:airway/features/booking/presentation/customer_cart_screen.dart';
 import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
 import 'package:airway/features/catalog/data/catalog_api.dart';
@@ -18,24 +17,11 @@ typedef ServiceVisit = ({
   Map<String, dynamic> answers,
 });
 
-class _ElectricalAddSelection {
-  const _ElectricalAddSelection({
-    required this.variant,
-    required this.notes,
-    required this.photo,
-  });
-
-  final ServiceVariant? variant;
-  final String notes;
-  final File? photo;
-}
-
 class _Ui {
   static const violet = Color(0xFF315C46);
   static const ink = Color(0xFF1E2923);
   static const sub = Color(0xFF748078);
   static const bg = Color(0xFFFFFFFF);
-  static const line = Color(0xFFEAE6DE);
 }
 
 class ServiceDetailScreen extends StatefulWidget {
@@ -63,14 +49,17 @@ class ServiceDetailScreen extends StatefulWidget {
   State<ServiceDetailScreen> createState() => _ServiceDetailScreenState();
 }
 
-class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
+class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceSelection<ServiceDetailScreen> {
+  @override
+  Map<String, dynamic> get selectionAnswers => widget.initialAnswers;
+  int _photo = 0;
   Service? _service;
   bool _loading = true;
   String? _error;
-  final TextEditingController _electricalNotesController = TextEditingController();
   bool _electricalPopupStarted = false;
   int? _favoriteId;
   bool _favoriteSaving = false;
+  int _favoriteVersion = 0;
   bool _visitReported = false;
 
   @override
@@ -93,12 +82,6 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    _electricalNotesController.dispose();
-    super.dispose();
-  }
-
   Future<void> _loadService() async {
     setState(() {
       _loading = true;
@@ -112,7 +95,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         categoryAnswers: widget.initialAnswers,
       );
       if (mounted) setState(() => _service = service);
-      await _loadFavoriteState(service.id);
+      if (mounted) unawaited(_loadFavoriteState(service.id));
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -127,9 +110,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
 
 
   Future<void> _loadFavoriteState(int serviceId) async {
+    final version = ++_favoriteVersion;
     try {
       final favoriteId = await FavoriteApi.favoriteIdForService(serviceId);
-      if (mounted) setState(() => _favoriteId = favoriteId);
+      if (mounted && version == _favoriteVersion) setState(() => _favoriteId = favoriteId);
     } catch (_) {
       // Catalogue browsing must remain available if favorites are temporarily offline.
     }
@@ -138,6 +122,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   Future<void> _toggleFavorite() async {
     final service = _service;
     if (service == null || _favoriteSaving) return;
+    _favoriteVersion++;
     setState(() => _favoriteSaving = true);
     try {
       if (_favoriteId != null) {
@@ -157,10 +142,11 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
           );
         }
       }
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
+        unawaited(_loadFavoriteState(service.id));
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AirwayText.tr('Could not update favorites: $error', 'पसंदीदा अपडेट नहीं हो सके: $error'))),
+          SnackBar(content: Text(AirwayText.tr('Could not update favorites. Try again.', 'पसंदीदा अपडेट नहीं हो सके। फिर कोशिश करें।'))),
         );
       }
     } finally {
@@ -169,494 +155,42 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   }
 
   Future<void> _addElectricalService(Service service) async {
-    final variants = _matchingVariants(service);
-    _electricalNotesController.clear();
-    final picker = ImagePicker();
-    File? selectedPhoto;
-
-    Future<_ElectricalAddSelection?> showElectricalSheet() {
-      ServiceVariant? selectedVariant;
-      var showVariantError = false;
-      return showModalBottomSheet<_ElectricalAddSelection>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (sheetContext) => StatefulBuilder(
-          builder: (context, setSheetState) {
-            final visitFee = service.bookingMode == 'inspection'
-                ? service.visitFee
-                : 0.0;
-            final servicePrice = selectedVariant?.price;
-            final total = servicePrice == null ? null : servicePrice + visitFee;
-
-            Future<void> pickPhoto(ImageSource source) async {
-              try {
-                final picked = await picker.pickImage(
-                  source: source,
-                  imageQuality: 82,
-                  maxWidth: 1600,
-                  maxHeight: 1600,
-                );
-                if (picked != null && sheetContext.mounted) {
-                  setSheetState(() => selectedPhoto = File(picked.path));
-                }
-              } catch (error) {
-                if (sheetContext.mounted) {
-                  ScaffoldMessenger.of(sheetContext).showSnackBar(
-                    SnackBar(content: Text(AirwayText.tr('Could not select photo: $error', 'फ़ोटो नहीं चुनी जा सकी: $error'))),
-                  );
-                }
-              }
-            }
-
-            return SafeArea(
-              child: Container(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.90,
-                ),
-                padding: EdgeInsets.fromLTRB(
-                  18, 12, 18, 16 + MediaQuery.viewInsetsOf(context).bottom,
-                ),
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: _Ui.line,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(service.title, style: const TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w900,
-                                color: _Ui.ink,
-                              )),
-                              const SizedBox(height: 4),
-                              const Text(
-                                'Choose an option and tell us about the issue',
-                                style: TextStyle(fontSize: 12, color: _Ui.sub),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Icon(Icons.electrical_services_rounded,
-                            color: _Ui.violet, size: 25),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (variants.isEmpty)
-                              Container(
-                                padding: const EdgeInsets.all(14),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFF7F8F6),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: _Ui.line),
-                                ),
-                                child: const Text(
-                                  'Professional assessment required. The final service cost will be confirmed after the issue is checked.',
-                                  style: TextStyle(fontSize: 12, height: 1.4, color: _Ui.ink),
-                                ),
-                              ),
-                            for (final variant in variants) ...[
-                              InkWell(
-                                onTap: () => setSheetState(() {
-                                  selectedVariant = variant;
-                                  showVariantError = false;
-                                }),
-                                borderRadius: BorderRadius.circular(15),
-                                child: Container(
-                                  padding: const EdgeInsets.all(13),
-                                  decoration: BoxDecoration(
-                                    color: selectedVariant?.id == variant.id
-                                        ? const Color(0xFFEAF1EA)
-                                        : Colors.white,
-                                    borderRadius: BorderRadius.circular(15),
-                                    border: Border.all(
-                                      color: selectedVariant?.id == variant.id
-                                          ? _Ui.violet
-                                          : _Ui.line,
-                                      width: selectedVariant?.id == variant.id ? 1.7 : 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Icon(
-                                        selectedVariant?.id == variant.id
-                                            ? Icons.radio_button_checked_rounded
-                                            : Icons.radio_button_off_rounded,
-                                        color: _Ui.violet,
-                                        size: 21,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(variant.title, style: const TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w900,
-                                              color: _Ui.ink,
-                                            )),
-                                            if (variant.description?.isNotEmpty == true)
-                                              Padding(
-                                                padding: const EdgeInsets.only(top: 4),
-                                                child: Text(variant.description!,
-                                                  style: const TextStyle(fontSize: 11.5, height: 1.35, color: _Ui.sub)),
-                                              ),
-                                            if (variant.includedTasks.isNotEmpty) ...[
-                                              const SizedBox(height: 7),
-                                              for (final task in variant.includedTasks)
-                                                Padding(
-                                                  padding: const EdgeInsets.only(top: 3),
-                                                  child: Row(
-                                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                                    children: [
-                                                      const Icon(Icons.check_rounded, size: 14, color: _Ui.violet),
-                                                      const SizedBox(width: 5),
-                                                      Expanded(child: Text(task,
-                                                        style: const TextStyle(fontSize: 11, color: _Ui.ink))),
-                                                    ],
-                                                  ),
-                                                ),
-                                            ],
-                                            if (variant.durationMinutes != null && variant.durationMinutes! > 0)
-                                              Padding(
-                                                padding: const EdgeInsets.only(top: 6),
-                                                child: Text('${variant.durationMinutes} min',
-                                                  style: const TextStyle(fontSize: 10.5, color: _Ui.sub)),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        variant.price > 0
-                                            ? '₹${variant.price.toStringAsFixed(0)}'
-                                            : 'Quote',
-                                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: _Ui.violet),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 9),
-                            ],
-                            if (showVariantError)
-                              const Padding(
-                                padding: EdgeInsets.only(bottom: 8),
-                                child: Text(
-                                  'Please select an option to continue.',
-                                  style: TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.w600),
-                                ),
-                              ),
-                            if (service.pricingType == 'quote' || service.bookingMode == 'inspection' || service.visitFee > 0) ...[
-                              const SizedBox(height: 5),
-                              Container(
-                                padding: const EdgeInsets.all(13),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFF7F8F6),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: _Ui.line),
-                                ),
-                                child: Column(
-                                  children: [
-                                    _priceLine(
-                                      'Service charge',
-                                      servicePrice == null ? 'Confirmed after assessment' : '₹${servicePrice.toStringAsFixed(0)}',
-                                    ),
-                                    if (visitFee > 0) ...[
-                                      const SizedBox(height: 8),
-                                      _priceLine('Inspection / visit charge', '₹${visitFee.toStringAsFixed(0)}'),
-                                    ],
-                                    const Divider(height: 18),
-                                    _priceLine(
-                                      'Total before applicable taxes',
-                                      total == null ? 'Confirmed after assessment' : '₹${total.toStringAsFixed(0)}',
-                                      bold: true,
-                                    ),
-                                    if (visitFee > 0)
-                                      const Padding(
-                                        padding: EdgeInsets.only(top: 7),
-                                        child: Text(
-                                          'Visit charge is admin-configured and charged once. Any repair cost will be confirmed after assessment.',
-                                          style: TextStyle(fontSize: 10.5, height: 1.35, color: _Ui.sub),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 14),
-                            Text(AirwayText.tr('Add a photo (optional)', 'फ़ोटो जोड़ें (वैकल्पिक)'), style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w800, color: _Ui.ink,
-                            )),
-                            const SizedBox(height: 5),
-                            const Text(
-                              'Attach a photo so the professional can understand the problem.',
-                              style: TextStyle(fontSize: 11.5, color: _Ui.sub),
-                            ),
-                            const SizedBox(height: 9),
-                            if (selectedPhoto != null) ...[
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
-                                child: Image.file(selectedPhoto!, height: 150, fit: BoxFit.cover),
-                              ),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton.icon(
-                                  onPressed: () => setSheetState(() => selectedPhoto = null),
-                                  icon: const Icon(Icons.delete_outline),
-                                  label: Text(AirwayText.tr('Remove photo', 'फ़ोटो हटाएँ')),
-                                ),
-                              ),
-                            ] else
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      onPressed: () => pickPhoto(ImageSource.camera),
-                                      icon: const Icon(Icons.camera_alt_outlined),
-                                      label: Text(AirwayText.tr('Camera', 'कैमरा')),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 9),
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      onPressed: () => pickPhoto(ImageSource.gallery),
-                                      icon: const Icon(Icons.photo_library_outlined),
-                                      label: Text(AirwayText.tr('Gallery', 'गैलरी')),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            const SizedBox(height: 13),
-                            Text(AirwayText.tr('Describe the actual problem (optional)', 'वास्तविक समस्या का विवरण दें (वैकल्पिक)'), style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w800, color: _Ui.ink,
-                            )),
-                            const SizedBox(height: 7),
-                            TextField(
-                              controller: _electricalNotesController,
-                              minLines: 2,
-                              maxLines: 4,
-                              maxLength: 1000,
-                              textCapitalization: TextCapitalization.sentences,
-                              decoration: InputDecoration(
-                                hintText: AirwayText.tr('Example: The fan makes noise and stops after a few minutes...', 'उदाहरण: पंखा आवाज़ करता है और कुछ मिनट बाद बंद हो जाता है...'),
-                                hintStyle: const TextStyle(fontSize: 11.5, color: _Ui.sub),
-                                filled: true,
-                                fillColor: const Color(0xFFFAFAF8),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(13),
-                                  borderSide: const BorderSide(color: _Ui.line),
-                                ),
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(13),
-                                  borderSide: const BorderSide(color: _Ui.line),
-                                ),
-                                contentPadding: const EdgeInsets.all(13),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: () {
-                          if (variants.isNotEmpty && selectedVariant == null) {
-                            setSheetState(() => showVariantError = true);
-                            return;
-                          }
-                          Navigator.pop(
-                            sheetContext,
-                            _ElectricalAddSelection(
-                              variant: selectedVariant,
-                              notes: _electricalNotesController.text.trim(),
-                              photo: selectedPhoto,
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.shopping_bag_outlined, size: 18),
-                        label: Text(AirwayText.tr('Add to Cart', 'कार्ट में जोड़ें')),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: _Ui.violet,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 15),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-      );
-    }
-
-    try {
-      final selection = await showElectricalSheet();
-      if (!mounted || selection == null) return;
-      int? createdItemId;
-      try {
-        final cart = await BookingApi.addCartItem(
-          serviceId: service.id,
-          variantId: selection.variant?.id,
-          quantity: 1,
-          addonSelections: const [],
-          formAnswers: const {},
-          categoryAnswers: widget.initialAnswers,
-          notes: selection.notes,
-        );
-        createdItemId = int.tryParse(cart['added_item_id']?.toString() ?? '');
-        if (createdItemId == null) {
-          throw Exception('The service was not added to the cart. Please try again.');
-        }
-        if (selection.photo != null) {
-          await BookingApi.uploadCartItemIssuePhoto(
-            itemId: createdItemId,
-            photo: selection.photo!,
-          );
-        }
-        CustomerCartState.updateFromCart(cart);
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: Colors.transparent,
-            elevation: 0,
-            padding: EdgeInsets.zero,
-            margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            duration: const Duration(seconds: 3),
-            content: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
-              decoration: BoxDecoration(
-                color: const Color(0xFF18352A),
-                borderRadius: BorderRadius.circular(17),
-                border: Border.all(color: _Ui.violet.withOpacity(0.45)),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x26000000), blurRadius: 18, offset: Offset(0, 7)),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: _Ui.violet.withOpacity(0.20),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.check_rounded, color: Colors.white, size: 21),
-                  ),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(AirwayText.tr('Added to cart', 'कार्ट में जोड़ दिया गया'), style: TextStyle(
-                          color: Colors.white, fontSize: 13, fontWeight: FontWeight.w800,
-                        )),
-                        Text(service.title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: Color(0xFFDCE8DF), fontSize: 11)),
-                      ],
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      Navigator.push<void>(
-                        context,
-                        MaterialPageRoute(builder: (_) => const CustomerCartScreen()),
-                      );
-                    },
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-                      minimumSize: Size.zero,
-                    ),
-                    child: Text(AirwayText.tr('VIEW CART', 'कार्ट देखें'), style: TextStyle(
-                      fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 0.3,
-                    )),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      } catch (error) {
-        if (createdItemId != null) {
-          try {
-            await BookingApi.deleteCartItem(createdItemId);
-          } catch (_) {}
-        }
-        rethrow;
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AirwayText.tr('Could not add service: $error', 'सेवा कार्ट में नहीं जुड़ सकी: $error'))),
-        );
-      }
-    } finally {
-      // The modal route has completed its dismissal before this method resumes.
-      // Only the transparent launcher route is closed; ordinary detail pages stay open.
-      if (mounted && widget.openElectricalAddOnLoad) {
-        Navigator.of(context).pop();
-      }
-    }
+    await startSelection(service);
+    if (mounted && widget.openElectricalAddOnLoad) Navigator.of(context).maybePop();
   }
 
-  Widget _priceLine(String label, String value, {bool bold = false}) => Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Expanded(child: Text(label, style: TextStyle(
-        fontSize: 12,
-        color: bold ? _Ui.ink : _Ui.sub,
-        fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
-      ))),
-      const SizedBox(width: 8),
-      Text(value, textAlign: TextAlign.end, style: TextStyle(
-        fontSize: 12.5,
-        color: _Ui.ink,
-        fontWeight: bold ? FontWeight.w900 : FontWeight.w700,
-      )),
-    ],
-  );
-
-
-  List<ServiceVariant> _matchingVariants(Service service) {
-    return service.variants.where((variant) {
-      if (variant.attributes.isEmpty) return true;
-      return variant.attributes.entries.every((entry) =>
-          widget.initialAnswers[entry.key]?.toString() == entry.value.toString());
-    }).toList();
+  Widget _bookingBar(Service service) {
+    final t = AirwayText.tr;
+    final variants = matchingVariants(service);
+    final quote = service.pricingType == 'quote' || service.bookingMode == 'inspection';
+    final prices = variants.map((v) => v.price).where((value) => value > 0);
+    final lowest = prices.isEmpty ? 0.0 : prices.reduce((a, b) => a < b ? a : b);
+    String price(double n) => n.toStringAsFixed(n % 1 == 0 ? 0 : 2);
+    final text = quote ? (service.visitFee > 0
+        ? t('Visit fee ₹${price(service.visitFee)}', 'विज़िट शुल्क ₹${price(service.visitFee)}')
+        : t('Quote after inspection', 'जाँच के बाद अनुमान'))
+        : lowest <= 0 ? t('Service options', 'सेवा के विकल्प')
+        : t('From ₹${price(lowest)}', '₹${price(lowest)} से');
+    final enabled = service.isAvailable && (variants.isNotEmpty || service.variants.isEmpty);
+    return SafeArea(top: false, child: Container(
+      decoration: const BoxDecoration(color: Colors.white, boxShadow: [
+        BoxShadow(color: Color(0x181C4C35), blurRadius: 18, offset: Offset(0, -2)),
+      ]),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+      child: Wrap(spacing: 12, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Text(text, style: CustomerUi.heading),
+          FilledButton.icon(
+            style: CustomerUi.primary,
+            onPressed: enabled && addingService == null ? () => startSelection(service) : null,
+            icon: addingService != null ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.add_shopping_cart_outlined, size: 18),
+            label: Text(!enabled ? t('Unavailable', 'उपलब्ध नहीं')
+                : variants.length > 1 ? t('Choose package', 'पैकेज चुनें')
+                : t('Choose details', 'जानकारी चुनें')),
+          ),
+        ]),
+    ));
   }
 
   @override
@@ -666,7 +200,8 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     return Scaffold(
       backgroundColor: _Ui.bg,
       appBar: AppBar(
-        title: Text(_service?.title ?? 'Service'),
+        title: Text(_service?.categoryName ?? AirwayText.tr('Service', 'सेवा'),
+            style: CustomerUi.heading, maxLines: 1, overflow: TextOverflow.ellipsis),
         backgroundColor: _Ui.bg,
         actions: [
           IconButton(
@@ -688,18 +223,18 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
           ),
         ],
       ),
+      bottomNavigationBar: _loading || _error != null || _service == null ? null : _bookingBar(_service!),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: _Ui.violet))
-          : _error != null
-          ? _errorWidget(_error!)
-          : _service == null
-          ? _errorWidget('Service not found.')
+          : _error != null || _service == null
+          ? _errorWidget()
           : _buildBody(),
     );
   }
 
   Widget _buildBody() {
     final service = _service!;
+    final variants = matchingVariants(service);
     final addressId = widget.addressId;
     // Count a rendered detail, never a tap, a failed load or a modal host.
     if (!_visitReported && addressId != null && service.isAvailable &&
@@ -714,7 +249,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         ));
       });
     }
-    return CustomScrollView(
+    return CustomerUi.frame(CustomScrollView(
       slivers: [
         _imageSliver(service),
         SliverToBoxAdapter(
@@ -724,22 +259,20 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  service.title,
+                  service.displayTitle,
                   style: const TextStyle(
-                    fontSize: 22,
+                    fontSize: 20,
                     fontWeight: FontWeight.w900,
                     color: _Ui.ink,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  service.categoryName,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    color: _Ui.sub,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                const SizedBox(height: 9),
+                Wrap(spacing: 10, runSpacing: 6, children: [
+                  if (service.durationMinutes > 0)
+                    Text(AirwayText.tr('${service.durationMinutes} min', '${service.durationMinutes} मिनट'), style: CustomerUi.action),
+                  if (variants.isNotEmpty)
+                    Text(AirwayText.tr('${variants.length} packages', '${variants.length} पैकेज'), style: CustomerUi.action),
+                ]),
                 if (service.description?.isNotEmpty ?? false) ...[
                   const SizedBox(height: 12),
                   Text(
@@ -752,19 +285,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                _infoRow(
-                  Icons.access_time_rounded,
-                  '${service.durationMinutes} min',
-                ),
-                if (service.bufferMinutes > 0)
-                  _infoRow(
-                    Icons.schedule_rounded,
-                    '${service.bufferMinutes} min buffer',
-                  ),
                 if (service.visitFee > 0)
                   _infoRow(
                     Icons.local_atm_rounded,
-                    'Visit fee: ₹${service.visitFee.toStringAsFixed(0)}',
+                    AirwayText.tr('Visit fee · ${_price(service.visitFee)}', 'विज़िट शुल्क · ${_price(service.visitFee)}'),
                   ),
                 if (service.audience != 'all')
                   _infoRow(Icons.person_rounded, service.audienceDisplay),
@@ -778,9 +302,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                         color: const Color(0xFFFFF7E8),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Text(
-                        'Inspection required. Any displayed visit fee is for the inspection; the final job quote will be shared after assessment.',
-                        style: TextStyle(fontSize: 12, height: 1.45, color: Color(0xFF77551E)),
+                      child: Text(
+                        AirwayText.tr('The visit fee covers inspection. Review the repair estimate before approving work.',
+                            'विज़िट शुल्क जाँच के लिए है। काम की मंज़ूरी देने से पहले अनुमान देखें।'),
+                        style: const TextStyle(fontSize: 12, height: 1.45, color: Color(0xFF77551E)),
                       ),
                     ),
                   ),
@@ -796,13 +321,13 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
             ),
           ),
         ),
-        if (_matchingVariants(service).isNotEmpty) ...[
+        if (variants.isNotEmpty) ...[
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-              child: const Text(
-                'Packages',
-                style: TextStyle(
+              child: Text(
+                AirwayText.tr('Packages', 'पैकेज'),
+                style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
                   color: _Ui.ink,
@@ -810,74 +335,26 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
               ),
             ),
           ),
-          SliverToBoxAdapter(
-            child: ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _matchingVariants(service).length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final v = _matchingVariants(service)[index];
-                final isElectrical = service.categoryRootSlug.toLowerCase() == 'electrical';
-                return _variantCard(
-                  v,
-                  service.categoryName,
-                  service.audience,
+          SliverList.builder(
+            itemCount: variants.length,
+            itemBuilder: (context, index) {
+              final v = variants[index];
+              return Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
+                child: _variantCard(v, service.categoryName, service.audience,
                   service.pricingType == 'per_unit' ? service.unitLabel : '',
-                  showAdd: isElectrical,
-                  onAdd: isElectrical ? () => _addElectricalService(service) : null,
-                );
-              },
-            ),
+                  showAdd: service.isAvailable,
+                  onAdd: addingService == null ? () => startSelection(service, initial: v) : null,
+                ));
+            },
           ),
         ],
-        if (service.categoryRootSlug.toLowerCase() == 'electrical' &&
-            service.pricingType == 'quote' &&
-            service.visitFee > 0 &&
-            _matchingVariants(service).isEmpty)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: _Ui.line),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Professional assessment',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: _Ui.ink),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Add this service and describe the issue. The final repair cost will be confirmed after assessment.',
-                      style: TextStyle(fontSize: 12, height: 1.4, color: _Ui.sub),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () => _addElectricalService(service),
-                        style: FilledButton.styleFrom(backgroundColor: _Ui.violet),
-                        child: Text(AirwayText.tr('ADD', 'जोड़ें')),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         if (service.addons.isNotEmpty) ...[
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-              child: const Text(
-                'Add-ons',
-                style: TextStyle(
+              child: Text(
+                AirwayText.tr('Add-ons', 'अतिरिक्त सेवाएँ'),
+                style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
                   color: _Ui.ink,
@@ -885,22 +362,15 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
               ),
             ),
           ),
-          SliverToBoxAdapter(
-            child: ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: service.addons.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final a = service.addons[index];
-                return _addonCard(a, service.categoryName);
-              },
-            ),
+          SliverList.builder(
+            itemCount: service.addons.length,
+            itemBuilder: (_, index) => Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
+                child: _addonCard(service.addons[index], service.categoryName)),
           ),
         ],
         const SliverToBoxAdapter(child: SizedBox(height: 28)),
       ],
-    );
+    ));
   }
 
   Widget _imageSliver(Service service) {
@@ -935,10 +405,13 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     return SliverToBoxAdapter(
       child: SizedBox(
         height: 220,
-        child: PageView.builder(
+        child: Stack(fit: StackFit.expand, children: [
+          PageView.builder(
+          onPageChanged: (index) => setState(() => _photo = index),
           itemCount: imageUrls.length,
           itemBuilder: (context, index) => Image.network(
             imageUrls[index],
+            cacheWidth: 1080,
             width: double.infinity,
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => Container(
@@ -952,6 +425,13 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
             ),
           ),
         ),
+          if (imageUrls.length > 1)
+            Positioned(right: 16, bottom: 12, child: DecoratedBox(
+              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(14)),
+              child: Padding(padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
+                child: Text('${_photo + 1} / ${imageUrls.length}', style: CustomerUi.action.copyWith(color: Colors.white))),
+            )),
+        ]),
       ),
     );
   }
@@ -987,107 +467,61 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
               categoryName: categoryName,
               audience: audience,
             );
-    return Container(
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: _Ui.line),
-    ),
-    child: Row(
-      children: [
-        if (v.title.isNotEmpty)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: variantImage != null
-                ? Image.network(
-                    variantImage,
-                    width: 76,
-                    height: 76,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => _optionImagePlaceholder(),
-                  )
-                : _optionImagePlaceholder(),
-          )
-        else
-          _optionImagePlaceholder(),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                v.title,
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: _Ui.ink),
-              ),
-              if (v.description?.isNotEmpty == true)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(v.description!, style: const TextStyle(fontSize: 11, color: _Ui.sub)),
-                ),
-              if (v.includedTasks.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                ...v.includedTasks.map((task) => Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.check_circle_outline, size: 14, color: _Ui.violet),
-                      const SizedBox(width: 6),
-                      Expanded(child: Text(task, style: const TextStyle(fontSize: 11, color: _Ui.ink))),
-                    ],
-                  ),
-                )),
-              ],
-              if (v.durationMinutes != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text('${v.durationMinutes} min', style: const TextStyle(fontSize: 12, color: _Ui.sub)),
-                ),
+    final t = AirwayText.tr;
+    return CustomerPanel(
+      onTap: showAdd ? onAdd : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _thumbnail(variantImage, 66),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(v.displayTitle, style: CustomerUi.heading),
+            if (v.durationMinutes != null && v.durationMinutes! > 0)
+              Text(t('${v.durationMinutes} min', '${v.durationMinutes} मिनट'), style: CustomerUi.detail),
+            if (v.description?.trim().isNotEmpty == true) ...[
+              const SizedBox(height: 4),
+              Text(v.description!.trim(), style: CustomerUi.detail),
             ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (v.mrp > v.price)
-              Text(
-                '₹${v.mrp.toStringAsFixed(0)}',
-                style: const TextStyle(fontSize: 12, decoration: TextDecoration.lineThrough, color: _Ui.sub),
-              ),
-            Text(
-              v.price > 0
-                  ? unitLabel.isNotEmpty ? '₹${v.price.toStringAsFixed(0)} / $unitLabel' : '₹${v.price.toStringAsFixed(0)}'
-                  : 'Price on request',
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: _Ui.violet),
-            ),
-            if (v.discountPercent > 0)
-              Text('${v.discountPercent}% OFF', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF7861A8))),
-            if (showAdd) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 34,
-                child: FilledButton(
-                  onPressed: onAdd,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _Ui.violet,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: Text(AirwayText.tr('ADD', 'जोड़ें')),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ],
-    ),
-  );
+          ])),
+        ]),
+        if (v.includedTasks.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          for (final task in v.includedTasks)
+            Padding(padding: const EdgeInsets.only(top: 4), child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Icon(Icons.check_circle_outline, size: 16, color: CustomerUi.accent),
+                const SizedBox(width: 7),
+                Expanded(child: Text(task, style: CustomerUi.detail)),
+              ])),
+        ],
+        const Divider(height: 20, color: CustomerUi.line),
+        Wrap(spacing: 10, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(v.price > 0 ? '${_price(v.price)}${unitLabel.isEmpty ? '' : ' / $unitLabel'}'
+                : t('Price on request', 'अनुरोध पर कीमत'), style: CustomerUi.heading),
+            if (v.mrp > v.price && v.price > 0) Wrap(spacing: 6, children: [
+              Text(_price(v.mrp), style: CustomerUi.detail.copyWith(decoration: TextDecoration.lineThrough)),
+              if (v.discountPercent > 0) Text(t('${v.discountPercent}% off', '${v.discountPercent}% छूट'),
+                  style: CustomerUi.action),
+            ]),
+          ]),
+          if (showAdd) FilledButton(onPressed: onAdd, style: CustomerUi.primary,
+              child: Text(t('Choose', 'चुनें'))),
+        ]),
+      ]),
+    );
   }
+
+  String _price(double price) => '₹${price.toStringAsFixed(price % 1 == 0 ? 0 : 2)}';
+
+  Widget _thumbnail(String? image, double size) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: image == null || image.isEmpty ? _optionImagePlaceholder(size: size) :
+      Image.network(image, width: size, height: size, fit: BoxFit.cover,
+          cacheWidth: (MediaQuery.devicePixelRatioOf(context) * size).ceil(),
+          errorBuilder: (_, _, _) => _optionImagePlaceholder(size: size)),
+  );
 
   Widget _addonCard(AddOn a, String categoryName) {
     final addonImage = a.image?.isNotEmpty == true
@@ -1100,64 +534,17 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
               title: categoryName,
               categoryName: categoryName,
             );
-    return Container(
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: _Ui.line),
-    ),
-    child: Row(
-      children: [
-        if (a.title.isNotEmpty)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: addonImage != null
-                ? Image.network(
-                    addonImage,
-                    width: 58,
-                    height: 58,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) =>
-                        _optionImagePlaceholder(size: 58),
-                  )
-                : _optionImagePlaceholder(size: 58),
-          )
-        else
-          _optionImagePlaceholder(size: 58),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                a.title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: _Ui.ink,
-                ),
-              ),
-              if (a.description?.isNotEmpty == true)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(a.description!, style: const TextStyle(fontSize: 11, color: _Ui.sub)),
-                ),
-            ],
-          ),
-        ),
-        Text(
-          a.price > 0 ? '₹${a.price.toStringAsFixed(0)}' : 'Price on request',
-          textAlign: TextAlign.end,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
-            color: _Ui.violet,
-          ),
-        ),
-      ],
-    ),
-  );
+    return CustomerPanel(child: Row(children: [
+      _thumbnail(addonImage, 54),
+      const SizedBox(width: 11),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(a.title, style: CustomerUi.title),
+        if (a.description?.trim().isNotEmpty == true) Text(a.description!.trim(), style: CustomerUi.detail),
+        const SizedBox(height: 4),
+        Text(a.price > 0 ? _price(a.price) : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'),
+            style: CustomerUi.action),
+      ])),
+    ]));
   }
 
   Widget _optionImagePlaceholder({double size = 76}) => Container(
@@ -1171,23 +558,11 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     child: const Icon(Icons.photo_outlined, color: Color(0xFF748078), size: 25),
   );
 
-  Widget _errorWidget(String message) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.error_outline, color: Colors.redAccent, size: 52),
-          const SizedBox(height: 14),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: _Ui.sub),
-          ),
-          const SizedBox(height: 20),
-          FilledButton(onPressed: _loadService, child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें'))),
-        ],
-      ),
-    ),
-  );
+  Widget _errorWidget() => Center(child: SingleChildScrollView(
+    padding: const EdgeInsets.all(22),
+    child: CustomerMessage(
+      icon: Icons.cloud_off_rounded, title: AirwayText.tr('Could not load service', 'सेवा नहीं मिल पाई'),
+      detail: AirwayText.tr('Please check your connection and try again.', 'कनेक्शन जाँचकर फिर कोशिश करें।'),
+      action: AirwayText.tr('Retry', 'फिर कोशिश करें'), onPressed: _loadService,
+    )));
 }

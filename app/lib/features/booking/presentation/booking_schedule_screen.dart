@@ -277,6 +277,13 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
     final last = DateUtils.addDaysToDate(today, 90);
     final selected = _selectedDate.isBefore(today) ? today : _selectedDate.isAfter(last) ? last : _selectedDate;
     final day = DateFormat('EEE, d MMM yyyy').format(selected);
+    final slot = _selectedTime?.format(context);
+    final when = [
+      MaterialLocalizations.of(context).formatMediumDate(selected),
+      if (!datePage && slot != null && !_checking) slot,
+      if (!datePage && slot != null && !_checking && _isPickupDrop)
+        t('Drop-off ${_dropTime.format(context)}', 'ड्रॉप-ऑफ़ ${_dropTime.format(context)}'),
+    ].join(' · ');
     return PopScope(
       canPop: datePage && !_updatingPreference,
       onPopInvokedWithResult: (popped, _) {
@@ -394,16 +401,27 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
               ],
             ],
           )),
-          Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-            child: SizedBox(width: double.infinity, child: FilledButton(
-              style: CustomerUi.primary,
-              onPressed: datePage ? _continueToTime
-                  : _checking || _selectedTime == null ? null : _confirm,
-              child: Text(datePage ? t('See available times', 'उपलब्ध समय देखें')
-                  : _selectedTime == null ? t('Confirm time', 'समय तय करें')
-                  : t('Confirm ${_selectedTime!.format(context)}', '${_selectedTime!.format(context)} तय करें'),
-                  textAlign: TextAlign.center),
-            )),
+          Container(
+            decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: CustomerUi.line))),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (MediaQuery.sizeOf(context).height > 480) ...[
+                Semantics(liveRegion: true, child: AnimatedSwitcher(
+                  duration: CustomerUi.motion(context), child: Text(when,
+                    key: ValueKey(when), textAlign: TextAlign.center, style: CustomerUi.title),
+                )),
+                const SizedBox(height: 8),
+              ],
+              FilledButton.icon(
+                style: CustomerUi.primary,
+                onPressed: _updatingPreference || _checking ? null : datePage ? _continueToTime
+                    : _selectedTime == null ? null : _confirm,
+                icon: Icon(datePage ? Icons.schedule_outlined : Icons.check_circle_outline, size: 18),
+                label: Text(datePage ? t('See available times', 'उपलब्ध समय देखें')
+                    : slot == null ? t('Choose a time', 'समय चुनें')
+                    : t('Confirm $slot', '$slot तय करें'), textAlign: TextAlign.center),
+              ),
+            ]),
           ),
         ]))),
       ),
@@ -450,6 +468,9 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
                       alignment: Alignment.center,
                       padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
                       decoration: BoxDecoration(
+                        boxShadow: _selectedTime == option.time ? const [
+                          BoxShadow(color: Color(0x35315C46), blurRadius: 10, offset: Offset(0, 3)),
+                        ] : const [],
                         color: _selectedTime == option.time ? CustomerUi.accent :
                             option.available ? Colors.white : CustomerUi.soft,
                         borderRadius: BorderRadius.circular(13),
