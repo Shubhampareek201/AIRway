@@ -73,7 +73,7 @@ def applications(request):
 
     query = request.GET.get("q", "").strip()
     queryset = WorkerProfile.objects.select_related("user").prefetch_related(
-        "documents", "worker_services__service", "worker_zones__zone"
+        "documents", "worker_services__service"
     )
     if status_filter != "all":
         queryset = queryset.filter(status=status_filter)
@@ -98,7 +98,6 @@ def application_detail(request, worker_id):
         WorkerProfile.objects.select_related("user", "approved_by").prefetch_related(
             "documents__verified_by",
             "worker_services__service",
-            "worker_zones__zone",
             "schedules",
         ),
         pk=worker_id,
@@ -114,7 +113,7 @@ def application_detail(request, worker_id):
         "has_photo": requirements["has_verified_photo"],
         "has_verified_photo": requirements["has_verified_photo"],
         "has_service": requirements["has_service"],
-        "has_zone": requirements["has_zone"],
+        "has_base": requirements["has_base"],
         "has_schedule": requirements["has_schedule"],
         "approval_requirements": requirements,
         "can_approve": (

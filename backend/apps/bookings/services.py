@@ -49,12 +49,15 @@ def check_slot_availability(
     drop_scheduled_at: timezone.datetime = None,
     exclude_booking_id: int = None,
     exclude_booking_ids=None,
+    address=None,
+    recurring_variant=None,
+    recurring=False,
 ) -> bool:
     """
     Check whether a service slot overlaps an active booking.
 
     The current data model has service-level capacity (not per-worker slot
-    inventory), so all active bookings for the same service are considered.
+    inventory). Keep this limit local to the current service area.
     Both start and end bounds are checked, and each existing booking uses its
     own variant duration plus the service buffer.
     """
@@ -84,13 +87,21 @@ def check_slot_availability(
     if excluded_ids:
         existing_bookings = existing_bookings.exclude(pk__in=excluded_ids)
     existing_bookings = (
-        existing_bookings.select_related("variant")
+        existing_bookings.select_related("variant", "service", "address")
         .only(
             "id", "scheduled_at", "drop_scheduled_at", "booking_mode",
             "service__duration_minutes", "service__buffer_minutes",
-            "variant__duration_minutes",
+            "variant__duration_minutes", "address__latitude", "address__longitude",
+            "address__deleted_at",
         )
     )
+
+    if address:
+        from apps.core.coverage import active_zones, resolve_address_zone
+        areas = list(active_zones())
+        requested_area = resolve_address_zone(address, zones=areas)
+        if not requested_area:
+            raise SlotConflictError("Select an address in an active service area.")
 
     for existing in existing_bookings:
         existing_duration = (
@@ -111,8 +122,16 @@ def check_slot_availability(
             for candidate in requested
             for occupied in existing_intervals
         ):
+            if address and resolve_address_zone(existing.address, zones=areas) != requested_area:
+                continue
             raise SlotConflictError("Slot is already booked. Please choose another time.")
 
+    if recurring and not has_eligible_worker_for_slot(
+        service, address, scheduled_at, duration_minutes, drop_scheduled_at=drop_scheduled_at,
+        exclude_booking_id=exclude_booking_id, exclude_customer_id=address.user_id,
+        required_tasks=recurring_variant.included_tasks if recurring_variant else [],
+    ):
+        raise SlotConflictError("No professional within 20 km can cover this visit. Choose another time.")
     return True
 
 
@@ -123,7 +142,6 @@ def check_service_available(
 ) -> bool:
     """
     Check if service is available for the given address.
-    TODO: Implement pincode-based serviceability when CityService integration is ready.
     """
     if not service.is_active:
         raise ServiceUnavailableError(f"Service '{service.title}' is not active.")
@@ -133,39 +151,17 @@ def check_service_available(
             f"Service '{service.title}' is not available."
         )
 
-    # Booking serviceability follows the same area configuration as the
-    # catalogue: either an active CityService row or an approved worker's
-    # explicit service + zone assignment makes the service serviceable.
-    # Online status and exact slot fit are handled by dispatch/availability.
     if address:
-        if not address.zone_id or not address.zone.is_active:
+        from apps.core.coverage import resolve_address_zone
+        from apps.workers.eligibility import coverage_matrix
+
+        zone = resolve_address_zone(address)
+        if not zone:
+            raise ServiceUnavailableError("Select a map pin inside an active AIRway service area.")
+        supported, _ = coverage_matrix(address, zone)
+        if service.pk not in supported:
             raise ServiceUnavailableError(
-                "This address is outside an active AIRway service zone."
-            )
-
-        city = address.zone.city
-        if not city.is_active:
-            raise ServiceUnavailableError(
-                f"Services are not active in {city.name}."
-            )
-
-        from apps.catalog.models import CityService
-        from apps.workers.models import WorkerProfile
-
-        city_configured = CityService.objects.filter(
-            city=city,
-            service=service,
-            is_active=True,
-        ).exists()
-        worker_assigned = WorkerProfile.objects.filter(
-            status=WorkerProfile.Status.APPROVED,
-            worker_zones__zone=address.zone,
-            worker_services__service=service,
-        ).exists()
-
-        if not city_configured and not worker_assigned:
-            raise ServiceUnavailableError(
-                f"Service '{service.title}' is not configured for {city.name}."
+                f"{service.title} isn't available at this address. Check another address or service."
             )
 
     return True
@@ -213,16 +209,19 @@ def has_eligible_worker_for_slot(
     required_gender=None,
     drop_scheduled_at=None,
     exclude_customer_id=None,
+    required_tasks=None,
+    exclude_booking_id=None,
 ):
     """Check whether at least one eligible worker can cover this exact slot."""
-    if not address or not address.zone_id:
+    if not address:
         return False
 
     from apps.bookings.dispatcher import DispatcherService
 
     return DispatcherService._get_eligible_workers(
         service=service,
-        zone=address.zone,
+        address=address, required_tasks=required_tasks,
+        exclude_booking_id=exclude_booking_id,
         scheduled_at=scheduled_at,
         duration_minutes=duration_minutes,
         drop_scheduled_at=drop_scheduled_at,

@@ -144,6 +144,7 @@ def create_pending_recurring_visit_bookings(plan):
             ) or 60
             quantity = max(int(locked.vehicle_quantity or 1), 1)
             check_slot_availability(
+                address=locked.address, recurring=True, recurring_variant=locked.variant,
                 service=locked.service,
                 scheduled_at=visit.scheduled_at,
                 duration_minutes=duration * (

@@ -211,6 +211,7 @@ class CustomerRecurringWashVisitRescheduleView(APIView):
             ) or 60
             quantity = max(int(plan.vehicle_quantity or 1), 1)
             check_slot_availability(
+                address=plan.address, recurring=True, recurring_variant=plan.variant,
                 service=plan.service,
                 scheduled_at=new_time,
                 duration_minutes=duration * (
@@ -558,6 +559,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                 )
 
         target_ids = [target.pk for target in targets]
+        proposed_drops = {}
         try:
             for target in targets:
                 check_service_available(target.service, address=target.address)
@@ -585,7 +587,9 @@ class BookingViewSet(viewsets.ModelViewSet):
                         drop_time = new_drop
                 else:
                     drop_time = None
+                proposed_drops[target.pk] = drop_time
                 check_slot_availability(
+                    address=target.address,
                     service=target.service,
                     scheduled_at=new_time,
                     duration_minutes=duration,
@@ -593,6 +597,15 @@ class BookingViewSet(viewsets.ModelViewSet):
                     drop_scheduled_at=drop_time,
                     exclude_booking_ids=target_ids,
                 )
+            from apps.bookings.dispatcher import DispatcherService
+            # Legacy orders may share a start time while booking independent professionals.
+            visits = {}
+            for target in targets:
+                visit = ("group", target.appointment_group_id) if target.appointment_group_id else ("line", target.pk)
+                visits.setdefault(visit, []).append(target)
+            for lines in visits.values():
+                if not DispatcherService.appointment_worker_ids(lines, new_time, drop_times=proposed_drops):
+                    raise SlotConflictError("No professional within 20 km can cover this visit. Choose another time.")
         except (SlotConflictError, ServiceUnavailableError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
@@ -629,6 +642,11 @@ class BookingViewSet(viewsets.ModelViewSet):
                 ),
             )
 
+        if order:
+            # Dispatch and expiry use the appointment clock as well as the booking.
+            AppointmentGroup.objects.filter(
+                order=order, pk__in={target.appointment_group_id for target in targets if target.appointment_group_id},
+            ).update(scheduled_at=new_time, updated_at=now)
         if order and shared_appointment:
             metadata = dict(order.metadata or {})
             scheduling = dict(metadata.get("scheduling_v1", {}))
@@ -956,15 +974,11 @@ class BookingViewSet(viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"available": False, "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        address = None
-        if data.get("address_id"):
-            address = Address.objects.filter(
-                pk=data["address_id"],
-                user=request.user,
-                deleted_at__isnull=True,
-            ).select_related("zone__city").first()
-            if address is None:
-                return Response({"detail": "Select a valid service address."}, status=status.HTTP_400_BAD_REQUEST)
+        address = Address.objects.filter(
+            pk=data["address_id"], user=request.user, deleted_at__isnull=True,
+        ).select_related("zone__city").first()
+        if address is None:
+            return Response({"detail": "Select a valid service address."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             check_service_available(
@@ -979,6 +993,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             )
 
             check_slot_availability(
+                address=address,
                 service=service,
                 scheduled_at=scheduled_at,
                 duration_minutes=duration,
@@ -989,7 +1004,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             if address:
                 from apps.bookings.services import has_eligible_worker_for_slot
                 if not has_eligible_worker_for_slot(
-                    service=service,
+                    service=service, required_tasks=variant.included_tasks if variant else [],
+                    exclude_booking_id=data.get("exclude_booking_id"),
                     address=address,
                     scheduled_at=scheduled_at,
                     duration_minutes=duration,
@@ -1537,10 +1553,8 @@ class CustomerCheckoutView(APIView):
             serializer.is_valid(raise_exception=True)
             prepared.append((item, serializer))
 
-        # A shared appointment means every service starts at the same instant.
-        # Each service is still validated independently for its own duration,
-        # booking mode, zone and worker eligibility. Worker assignment remains
-        # independent; a shared start time never promises one common worker.
+        # Check each line first. A shared appointment also needs one professional
+        # for the entire combined duration before the advance can be collected.
         shared_appointment_at = None
         if schedule_mode == "same_appointment":
             scheduled_values = [
@@ -2868,17 +2882,18 @@ class CustomerCartView(APIView):
         serializer = CartItemSerializer(data=request.data, context={"request": request, "allow_incomplete": True})
         serializer.is_valid(raise_exception=True)
 
-        # Once an address is selected, only allow services available in that
-        # address's city to be added to the cart.
-        if cart.address:
-            try:
-                check_service_available(
-                    service=serializer.validated_data["service"],
-                    address=cart.address,
-                    audience="all",
-                )
-            except ServiceUnavailableError as exc:
-                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        address = cart.address or Address.objects.filter(
+            user=request.user, deleted_at__isnull=True,
+        ).order_by("-is_default", "-id").first()
+        if not address:
+            return Response({"detail": "Choose a service address first."}, status=400)
+        try:
+            check_service_available(service=serializer.validated_data["service"], address=address)
+        except ServiceUnavailableError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        if not cart.address_id:
+            cart.address = address
+            cart.save(update_fields=["address", "updated_at"])
 
         created_item = serializer.save(cart=cart)
         response_data = CustomerCartSerializer(cart, context={"request": request}).data

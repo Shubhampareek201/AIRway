@@ -226,27 +226,6 @@ class BookingCreateSerializer(serializers.ModelSerializer):
             if drop_scheduled_at:
                 raise serializers.ValidationError({"drop_scheduled_at": "Drop time only allowed for Pickup & Drop booking."})
 
-        # Check service availability
-        try:
-            check_service_available(service=service, address=None, audience="all")
-        except ServiceUnavailableError as e:
-            raise serializers.ValidationError({"service": str(e)})
-
-        # Validate slot availability
-        try:
-            duration = variant.duration_minutes if variant else service.duration_minutes
-            check_slot_availability(
-                service=service,
-                scheduled_at=scheduled_at,
-                duration_minutes=(duration or 60) * (
-                    1 if service.pricing_type == Service.PricingType.PER_UNIT else quantity
-                ),
-                booking_mode=booking_mode,
-                drop_scheduled_at=drop_scheduled_at,
-            )
-        except SlotConflictError as e:
-            raise serializers.ValidationError({"detail": str(e)})
-
         # Validate address belongs to user and is active
         user = self.context["request"].user
         try:
@@ -257,49 +236,58 @@ class BookingCreateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     "address_id": "This saved address has no confirmed map pin. Please edit the address and confirm its location."
                 })
-            from apps.core.coverage import resolve_active_zone
-            resolved_zone = resolve_active_zone(
-                latitude=address.latitude,
-                longitude=address.longitude,
-            )
-            if resolved_zone is None:
-                raise serializers.ValidationError({
-                    "address_id": "This address is outside AIRway's active service coverage. Choose an address inside the Rawatbhata service boundary."
-                })
-            address.zone = resolved_zone
-            attrs["_resolved_zone"] = resolved_zone
+            old_zone_id = address.zone_id
             try:
                 check_service_available(service=service, address=address, audience="all")
             except ServiceUnavailableError as e:
                 raise serializers.ValidationError({"service": str(e)})
             attrs["_address"] = address
-            if required_gender:
-                from apps.bookings.services import has_eligible_worker_for_slot
-                duration = variant.duration_minutes if variant else service.duration_minutes
-                if not has_eligible_worker_for_slot(
-                    service=service,
-                    address=address,
-                    scheduled_at=scheduled_at,
-                    duration_minutes=(duration or 60) * (
-                        1 if service.pricing_type == Service.PricingType.PER_UNIT else quantity
-                    ),
-                    required_gender=required_gender,
-                    drop_scheduled_at=drop_scheduled_at if booking_mode == Booking.BookingMode.PICKUP_DROP else None,
-                    exclude_customer_id=user.id,
-                ):
-                    preference_can_change = (
-                        category_answers.get("professional_preference") == "female"
-                        and not service.requires_female_worker
-                    )
-                    message = (
-                        "No female professional is available for this time slot. "
-                        "Please choose another time or change the preference to No preference."
-                        if preference_can_change
-                        else "No female professional is available for this service at the selected time. Please choose another time."
-                    )
-                    raise serializers.ValidationError({"category_answers": message})
+            if old_zone_id != address.zone_id:
+                attrs["_resolved_zone"] = address.zone
         except Address.DoesNotExist:
             raise serializers.ValidationError({"address_id": "Invalid address."})
+
+        # Validate slot availability
+        try:
+            duration = variant.duration_minutes if variant else service.duration_minutes
+            check_slot_availability(
+                service=service, address=address,
+                scheduled_at=scheduled_at,
+                duration_minutes=(duration or 60) * (
+                    1 if service.pricing_type == Service.PricingType.PER_UNIT else quantity
+                ),
+                booking_mode=booking_mode,
+                drop_scheduled_at=drop_scheduled_at,
+            )
+        except SlotConflictError as e:
+            raise serializers.ValidationError({"detail": str(e)})
+
+        from apps.bookings.services import has_eligible_worker_for_slot
+        duration = variant.duration_minutes if variant else service.duration_minutes
+        if not has_eligible_worker_for_slot(
+            service=service, required_tasks=variant.included_tasks if variant else [],
+            address=address,
+            scheduled_at=scheduled_at,
+            duration_minutes=(duration or 60) * (
+                1 if service.pricing_type == Service.PricingType.PER_UNIT else quantity
+            ),
+            required_gender=required_gender,
+            drop_scheduled_at=drop_scheduled_at if booking_mode == Booking.BookingMode.PICKUP_DROP else None,
+            exclude_customer_id=user.id,
+        ):
+            if not required_gender:
+                raise serializers.ValidationError({"scheduled_at": "No professional within 20 km is available for this time. Please choose another slot."})
+            preference_can_change = (
+                category_answers.get("professional_preference") == "female"
+                and not service.requires_female_worker
+            )
+            message = (
+                "No female professional is available for this time slot. "
+                "Please choose another time or change the preference to No preference."
+                if preference_can_change
+                else "No female professional is available for this service at the selected time. Please choose another time."
+            )
+            raise serializers.ValidationError({"category_answers": message})
 
         # Validate addons belong to service
         addon_ids = attrs.get("addon_ids", [])
@@ -405,7 +393,7 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         quantity = validated_data.pop("quantity", 1)
         address = validated_data.pop("_address")
         resolved_zone = validated_data.pop("_resolved_zone", None)
-        if resolved_zone is not None and address.zone_id != resolved_zone.pk:
+        if resolved_zone is not None:
             address.zone = resolved_zone
             address.save(update_fields=["zone", "updated_at"])
         user = self.context["request"].user
@@ -764,7 +752,7 @@ class BookingAvailabilitySerializer(serializers.Serializer):
     variant_id = serializers.IntegerField(required=False, allow_null=True, write_only=True)
     booking_mode = serializers.CharField(required=False, default="scheduled")
     audience = serializers.CharField(required=False, default="all")
-    address_id = serializers.IntegerField(required=False, allow_null=True, write_only=True)
+    address_id = serializers.IntegerField(min_value=1, write_only=True)
     quantity = serializers.IntegerField(required=False, min_value=1, max_value=10000, default=1)
     category_answers = serializers.DictField(required=False, default=dict)
     exclude_booking_id = serializers.IntegerField(required=False, min_value=1, write_only=True)
@@ -836,6 +824,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
     variant_title = serializers.CharField(source="booking.variant.title", read_only=True, allow_null=True)
     scheduled_at = serializers.DateTimeField(source="booking.scheduled_at", read_only=True)
     service_address = serializers.SerializerMethodField()
+    base_distance_km = serializers.SerializerMethodField()
     booking_notes = serializers.SerializerMethodField()
     expected_duration_minutes = serializers.SerializerMethodField()
     customer_answers = serializers.SerializerMethodField()
@@ -851,6 +840,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
     worker_payout = serializers.SerializerMethodField()
     offered_at = serializers.DateTimeField(read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    requires_online = serializers.SerializerMethodField()
     can_accept = serializers.SerializerMethodField()
     can_decline = serializers.SerializerMethodField()
     can_withdraw = serializers.SerializerMethodField()
@@ -866,9 +856,9 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             "worker_phone", "customer_name", "customer_reputation", "service_title", "service_description", "service_material_requirements", "service_image_url",
             "customer_issue_photo_url", "address_latitude", "address_longitude",
             "service_unit_label", "variant_title", "scheduled_at",
-            "service_address", "booking_notes", "expected_duration_minutes",
+            "service_address", "base_distance_km", "booking_notes", "expected_duration_minutes",
             "customer_answers", "professional_preference",
-            "form_responses", "addons", "quantity", "can_accept", "can_decline",
+            "form_responses", "addons", "quantity", "requires_online", "can_accept", "can_decline",
             "can_withdraw",
         ]
         read_only_fields = fields
@@ -900,6 +890,18 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             and obj.worker.status == WorkerProfile.Status.APPROVED
             and obj.booking.status in (Booking.Status.ASSIGNED, Booking.Status.IN_PROGRESS)
         )
+
+    def get_base_distance_km(self, obj):
+        # Before acceptance show a rounded distance, never the customer's pin.
+        from math import ceil, isfinite
+        from apps.core.coverage import distance_meters
+        if obj.status != obj.Status.PENDING or not obj.booking.address_id:
+            return None
+        address = obj.booking.address
+        distance = distance_meters(
+            obj.worker.latitude, obj.worker.longitude, address.latitude, address.longitude,
+        )
+        return max(1, ceil(distance / 1000)) if isfinite(distance) else None
 
     def get_service_address(self, obj):
         return obj.booking.address.full_address if self._accepted_worker_access(obj) else None
@@ -1123,7 +1125,16 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         return obj.booking.service.title
 
     def get_can_accept(self, obj):
+        return obj.worker.is_online and self._open_offer(obj)
+
+    def get_requires_online(self, obj):
+        return not obj.worker.is_online and self._open_offer(obj)
+
+    def _open_offer(self, obj):
         from django.utils import timezone
+        from apps.core.coverage import worker_in_range
+        if obj.status != obj.Status.PENDING or not worker_in_range(obj.worker, obj.booking.address):
+            return False
         if obj.appointment_group_id:
             active_statuses = list(
                 obj.appointment_group.bookings.exclude(
@@ -1139,7 +1150,8 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             obj.status == obj.Status.PENDING
             and booking_eligible
             and obj.worker.status == "approved"
-            and obj.worker.is_online
+            and obj.response_deadline is not None
+            and obj.response_deadline > timezone.now()
             and self.get_worker_payout(obj) is not None
         )
 

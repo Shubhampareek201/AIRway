@@ -223,7 +223,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
       if (id == null) return;
       unawaited(_loadHomeOrders());
       unawaited(_loadFavorites());
-      await _loadCatalog(id, version);
+      if (_active?['is_serviceable'] != false) await _loadCatalog(id, version);
     } catch (_) {
       if (mounted && version == _refreshVersion) {
         setState(() => _error = AirwayText.tr(
@@ -1118,7 +1118,28 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
             padding: const EdgeInsets.only(bottom: 18),
             children: [
               _homeHeader(address, suggestions),
-              if (_searching) ...[
+              if (address['is_serviceable'] == false) ...[
+                if (hasWorkerStatus)
+                  Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _buildWorkerHomeStatusCard()),
+                Container(
+                  margin: const EdgeInsets.all(16), padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(color: _Ui.soft, borderRadius: BorderRadius.circular(20)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Icon(Icons.location_off_outlined, color: _Ui.green, size: 28),
+                    const SizedBox(height: 12),
+                    Text(t('We don’t serve this address yet', 'इस पते पर अभी सेवा उपलब्ध नहीं है'),
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _Ui.ink)),
+                    const SizedBox(height: 6),
+                    Text(t('Check the map pin or choose another address to see available services.',
+                        'मैप पिन जाँचें या उपलब्ध सेवाएँ देखने के लिए दूसरा पता चुनें।'),
+                        style: _Ui.small),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(onPressed: _selectAddress, icon: const Icon(Icons.place_outlined),
+                        label: Text(t('Change address', 'पता बदलें'))),
+                  ]),
+                ),
+              ] else if (_searching) ...[
                 if (query.isEmpty) ...[
                   if (_recentTerms.isNotEmpty) ...[
                     _sectionTitle(t('Recent searches', 'हाल की खोजें'),
@@ -1266,7 +1287,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
           ),
           const SizedBox(height: 10),
         ],
-        AnimatedContainer(
+        if (address['is_serviceable'] != false)
+          AnimatedContainer(
           duration: LocationLook.motion(context),
           decoration: BoxDecoration(
             color: _searching ? Colors.white : _Ui.soft,

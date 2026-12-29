@@ -848,6 +848,7 @@ class RecurringWashPlanAdmin(ModelAdmin):
                 try:
                     check_service_available(booking.service, address=booking.address)
                     check_slot_availability(
+                        address=booking.address, recurring=True, recurring_variant=booking.variant,
                         service=booking.service,
                         scheduled_at=visit.scheduled_at,
                         duration_minutes=duration * (
@@ -929,10 +930,12 @@ class BookingReworkProposalAdminForm(forms.ModelForm):
                 "booking__service", "booking__address__zone"
             ).first()
             if dispute:
-                self.fields["worker"].queryset = self.fields["worker"].queryset.filter(
-                    worker_services__service=dispute.booking.service,
-                    worker_zones__zone=dispute.booking.address.zone,
-                ).distinct()
+                from apps.workers.eligibility import eligible_workers_for_service
+                booking = dispute.booking
+                self.fields["worker"].queryset = eligible_workers_for_service(
+                    booking.service, address=booking.address, online_only=True,
+                    required_tasks=booking.variant.included_tasks if booking.variant_id else [],
+                )
 
     def clean(self):
         cleaned = super().clean()
@@ -977,7 +980,7 @@ class BookingReworkProposalAdminForm(forms.ModelForm):
             return cleaned
         eligible = DispatcherService._get_eligible_workers(
             service=booking.service,
-            zone=booking.address.zone,
+            address=booking.address, online_only=True,
             scheduled_at=scheduled_at,
             duration_minutes=duration,
             exclude_booking_id=booking.pk,
@@ -988,7 +991,7 @@ class BookingReworkProposalAdminForm(forms.ModelForm):
         if not eligible.filter(pk=worker.pk).exists():
             self.add_error(
                 "worker",
-                "This professional is not currently eligible or available for the selected service, zone and time.",
+                "This professional is not currently eligible or available for the selected service, address and time.",
             )
         return cleaned
 

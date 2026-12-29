@@ -8,8 +8,8 @@
   </div>
   <div id="{{ widget.attrs.id }}_map" class="airway-coverage-map" data-map-lat="24.93" data-map-lng="75.59"></div>
   <p class="help airway-coverage-help">
-    Draw one polygon around the area AIRway will serve. You can edit or delete it using the map toolbar.
-    The initial map position is only a starting view; it is not a suggested service boundary.
+    Draw one polygon with the toolbar, or select radius mode and click the service centre. Only the selected boundary type applies.
+    The starting map view does not define service coverage.
     Map data © OpenStreetMap contributors.
   </p>
   <textarea name="{{ widget.name }}" {% include "django/forms/widgets/attrs.html" %}>{{ widget.value|default_if_none:"" }}</textarea>

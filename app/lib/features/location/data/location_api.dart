@@ -128,6 +128,18 @@ class LocationApi {
     return Map<String, dynamic>.from(result as Map);
   }
 
+  static Future<Map<String, dynamic>> coverage(double latitude, double longitude) async {
+    final result = await request(
+      '/api/v1/auth/locations/coverage/',
+      method: 'POST',
+      data: {
+        'latitude': latitude.toStringAsFixed(6),
+        'longitude': longitude.toStringAsFixed(6),
+      },
+    );
+    return Map<String, dynamic>.from(result as Map);
+  }
+
   static Future<Map<String, dynamic>> reverse(
     double latitude,
     double longitude,

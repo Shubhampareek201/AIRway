@@ -120,8 +120,11 @@ class NearbyWorkersAPITest(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Dadar", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=19.076, longitude=72.8777, coverage_radius_meters=3000,
+        )
 
         self.category = Category.objects.create(title="Cleaning", slug="cleaning")
         self.service = Service.objects.create(
@@ -138,9 +141,7 @@ class NearbyWorkersAPITest(TestCase):
             label="home",
             house_details="Floor 2, Apt 301",
             full_address="123 Main Street, Mumbai 400001",
-            latitude=19.0760,
-            longitude=72.8777,
-            zone=self.zone,
+            latitude=19.076, longitude=72.8777, zone=self.zone,
         )
 
         self.client.force_authenticate(user=self.customer_user)
@@ -169,12 +170,12 @@ class NearbyWorkersAPITest(TestCase):
         self.assertEqual(response.data["count"], 0)
 
     def test_nearby_workers_with_address_id(self):
-        """Should return approved workers in same zone."""
+        """Should return only approved workers within range of the service pin."""
         worker_user = User.objects.create_user(phone="+919876543220", name="Worker")
         worker_profile = WorkerProfile.objects.create(
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
         )
         WorkerService.objects.create(worker=worker_profile, service=self.service)
         WorkerZone.objects.create(worker=worker_profile, zone=self.zone)
@@ -198,7 +199,7 @@ class NearbyWorkersAPITest(TestCase):
         suspended_profile = WorkerProfile.objects.create(
             user=suspended_user,
             status=WorkerProfile.Status.SUSPENDED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
         )
         WorkerZone.objects.create(worker=suspended_profile, zone=self.zone)
 
@@ -221,8 +222,11 @@ class JobOfferAPITest(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Dadar", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=19.076, longitude=72.8777, coverage_radius_meters=3000,
+        )
 
         self.category = Category.objects.create(title="Cleaning", slug="cleaning")
         self.service = Service.objects.create(
@@ -241,13 +245,13 @@ class JobOfferAPITest(TestCase):
             label="home",
             house_details="Floor 2, Apt 301",
             full_address="123 Main Street, Mumbai 400001",
-            zone=self.zone,
+            latitude=19.076, longitude=72.8777, zone=self.zone,
         )
 
         self.worker_profile = WorkerProfile.objects.create(
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
             commission_rate=Decimal("10.00"),
         )
         WorkerService.objects.create(worker=self.worker_profile, service=self.service)
@@ -388,6 +392,37 @@ class JobOfferAPITest(TestCase):
         assignment = BookingAssignment.objects.get(booking=self.booking)
         self.assertEqual(assignment.worker, self.worker_profile)
 
+    def test_offline_professional_receives_one_alert_and_must_come_online(self):
+        from unittest.mock import patch
+        from apps.bookings.dispatcher import DispatcherService
+        from apps.notifications.models import Notification
+
+        self.worker_profile.is_online = False
+        self.worker_profile.save(update_fields=["is_online"])
+        self.worker_profile.worker_zones.all().delete()
+        with patch("apps.notifications.service.send_push_notification") as push:
+            with self.captureOnCommitCallbacks(execute=True):
+                offers = DispatcherService.dispatch_offers(self.booking)
+                self.assertEqual(DispatcherService.dispatch_offers(self.booking), [])
+            self.assertEqual(push.call_count, 1)
+            self.assertEqual(push.call_args.args[0], self.worker_user)
+        self.assertEqual([offer.worker_id for offer in offers], [self.worker_profile.pk])
+        notice = Notification.objects.get(user=self.worker_user, type=Notification.Type.WORKER_OFFER)
+        self.assertIn("Go online", notice.body)
+        self.assertNotIn(self.customer_address.full_address, notice.body)
+        self.client.force_authenticate(user=self.worker_user)
+        url = f"/api/v1/workers/offers/{offers[0].pk}/"
+        details = self.client.get(url).data
+        self.assertFalse(details["can_accept"])
+        self.assertIsNone(details["address_latitude"])
+        self.assertIsNone(details["address_longitude"])
+        self.assertIsNone(details["service_address"])
+        self.assertEqual(self.client.post(url + "accept/", format="json").status_code, 409)
+        self.assertEqual(self.client.post("/api/v1/workers/status/", {"is_online": True}, format="json").status_code, 200)
+        offers[0].refresh_from_db()
+        self.assertEqual(offers[0].status, WorkerOffer.Status.PENDING)
+        self.assertFalse(BookingAssignment.objects.filter(booking=self.booking).exists())
+
     def test_accept_rejects_worker_who_went_offline_after_offer(self):
         self.client.force_authenticate(user=self.worker_user)
         offer = WorkerOffer.objects.create(
@@ -422,17 +457,15 @@ class JobOfferAPITest(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertFalse(BookingAssignment.objects.filter(booking=self.booking).exists())
 
-    def test_accept_rejects_worker_after_zone_is_removed(self):
+    def test_accept_rechecks_approved_base_after_pin_changes(self):
         self.client.force_authenticate(user=self.worker_user)
         offer = WorkerOffer.objects.create(
             booking=self.booking,
             worker=self.worker_profile,
             expires_at=timezone.now() + timedelta(hours=1),
         )
-        WorkerZone.objects.filter(
-            worker=self.worker_profile,
-            zone=self.zone,
-        ).delete()
+        self.worker_profile.latitude = Decimal("25.000000")
+        self.worker_profile.save(update_fields=["latitude"])
 
         response = self.client.post(f"/api/v1/workers/offers/{offer.id}/accept/", format="json")
 
@@ -580,7 +613,7 @@ class JobOfferAPITest(TestCase):
         other_worker_profile = WorkerProfile.objects.create(
             user=other_worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
         )
 
         self.client.force_authenticate(user=self.worker_user)
@@ -596,8 +629,11 @@ class WorkerJobLifecycleTest(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Dadar", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=19.076, longitude=72.8777, coverage_radius_meters=3000,
+        )
 
         self.category = Category.objects.create(title="Cleaning", slug="cleaning")
         self.service = Service.objects.create(
@@ -616,13 +652,13 @@ class WorkerJobLifecycleTest(TestCase):
             label="home",
             house_details="Floor 2, Apt 301",
             full_address="123 Main Street, Mumbai 400001",
-            zone=self.zone,
+            latitude=19.076, longitude=72.8777, zone=self.zone,
         )
 
         self.worker_profile = WorkerProfile.objects.create(
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
         )
         WorkerService.objects.create(worker=self.worker_profile, service=self.service)
         WorkerZone.objects.create(worker=self.worker_profile, zone=self.zone)
@@ -1131,8 +1167,11 @@ class JobOfferConcurrencyTest(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Dadar", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=19.076, longitude=72.8777, coverage_radius_meters=3000,
+        )
 
         self.category = Category.objects.create(title="Cleaning", slug="cleaning")
         self.service = Service.objects.create(
@@ -1149,7 +1188,7 @@ class JobOfferConcurrencyTest(TestCase):
             label="home",
             house_details="Floor 2, Apt 301",
             full_address="123 Main Street, Mumbai 400001",
-            zone=self.zone,
+            latitude=19.076, longitude=72.8777, zone=self.zone,
         )
 
         self.booking = Booking.objects.create(
@@ -1185,7 +1224,7 @@ class JobOfferConcurrencyTest(TestCase):
         worker_profile = WorkerProfile.objects.create(
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
             commission_rate=Decimal("10.00"),
         )
         WorkerService.objects.create(worker=worker_profile, service=self.service)
@@ -1217,7 +1256,7 @@ class JobOfferConcurrencyTest(TestCase):
         worker1_profile = WorkerProfile.objects.create(
             user=worker1_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
             commission_rate=Decimal("10.00"),
         )
         WorkerService.objects.create(worker=worker1_profile, service=self.service)
@@ -1235,7 +1274,7 @@ class JobOfferConcurrencyTest(TestCase):
         worker2_profile = WorkerProfile.objects.create(
             user=worker2_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
             commission_rate=Decimal("10.00"),
         )
         WorkerService.objects.create(worker=worker2_profile, service=self.service)
@@ -1789,8 +1828,11 @@ class WorkerAcceptancePaymentTest(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Dadar", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=19.076, longitude=72.8777, coverage_radius_meters=3000,
+        )
 
         self.category = Category.objects.create(title="Cleaning", slug="cleaning-payment")
         self.service = Service.objects.create(
@@ -1818,13 +1860,13 @@ class WorkerAcceptancePaymentTest(TestCase):
             label="home",
             house_details="Floor 2, Apt 301",
             full_address="123 Main Street, Mumbai 400001",
-            zone=self.zone,
+            latitude=19.076, longitude=72.8777, zone=self.zone,
         )
 
         self.worker_profile = WorkerProfile.objects.create(
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
             commission_rate=Decimal("10.00"),
         )
         WorkerService.objects.create(worker=self.worker_profile, service=self.service)
@@ -1841,7 +1883,7 @@ class WorkerAcceptancePaymentTest(TestCase):
         self.other_worker_profile = WorkerProfile.objects.create(
             user=self.other_worker_user,
             status=WorkerProfile.Status.APPROVED,
-            is_online=True,
+            is_online=True, latitude=19.08, longitude=72.88,
             commission_rate=Decimal("10.00"),
         )
         WorkerService.objects.create(worker=self.other_worker_profile, service=self.service)
@@ -2263,8 +2305,11 @@ class PaymentIdempotencyTests(TestCase):
     """Tests for payment creation idempotency at the function level."""
 
     def setUp(self):
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Dadar", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=19.076, longitude=72.8777, coverage_radius_meters=3000,
+        )
 
         self.category = Category.objects.create(title="Cleaning", slug="cleaning-payment")
         self.service = Service.objects.create(
@@ -2290,7 +2335,7 @@ class PaymentIdempotencyTests(TestCase):
             label="home",
             house_details="Floor 2, Apt 301",
             full_address="123 Main Street, Mumbai 400001",
-            zone=self.zone,
+            latitude=19.076, longitude=72.8777, zone=self.zone,
         )
 
     def test_create_or_get_payment_idempotent_returns_existing(self):
@@ -2512,7 +2557,7 @@ class CompleteWorkerOnboardingSubmissionTests(TestCase):
             "gender": "other",
             "services": json.dumps([self.service.pk]),
             "service_capabilities": json.dumps({str(self.service.pk): ["Electrical repair"]}),
-            "zones": json.dumps([self.zone.pk]),
+            "latitude": "24.930000", "longitude": "75.590000",
             "experience_years": "3",
             "qualification": "ITI Electrical",
             "equipment_details": "Tester, insulated tools",
@@ -2526,7 +2571,7 @@ class CompleteWorkerOnboardingSubmissionTests(TestCase):
             "profile_photo": self._profile_photo(),
         }
 
-    def test_complete_application_persists_services_zones_profile_and_hours(self):
+    def test_complete_application_persists_services_pin_profile_and_hours(self):
         response = self.client.post(
             "/api/v1/workers/apply/", self._payload(), format="multipart"
         )
@@ -2539,7 +2584,8 @@ class CompleteWorkerOnboardingSubmissionTests(TestCase):
         self.assertEqual(profile.residential_address, "Rawatbhata, Rajasthan")
         self.assertEqual(profile.landmark, "Near main market")
         self.assertEqual(list(profile.worker_services.values_list("service_id", flat=True)), [self.service.pk])
-        self.assertEqual(list(profile.worker_zones.values_list("zone_id", flat=True)), [self.zone.pk])
+        self.assertFalse(profile.worker_zones.exists())
+        self.assertEqual(profile.latitude, Decimal("24.930000"))
         self.assertEqual(profile.schedules.count(), 2)
         self.assertTrue(profile.documents.filter(doc_type=WorkerDocument.DocumentType.PHOTO).exists())
 
@@ -2568,7 +2614,7 @@ class CompleteWorkerOnboardingSubmissionTests(TestCase):
         self.assertNotIn("Task capabilities verified by admin", requirements["missing"])
         self.assertFalse(requirements["eligible"])  # ID and photo still await admin verification.
 
-    def test_gps_coordinates_do_not_override_worker_selected_service_areas(self):
+    def test_registration_keeps_pin_even_outside_a_named_area(self):
         payload = self._payload()
         payload["latitude"] = "25.123456"
         payload["longitude"] = "75.123456"
@@ -2579,14 +2625,11 @@ class CompleteWorkerOnboardingSubmissionTests(TestCase):
 
         self.assertEqual(response.status_code, 201, response.data)
         profile = WorkerProfile.objects.get(user=self.user)
-        self.assertEqual(
-            list(profile.worker_zones.values_list("zone_id", flat=True)),
-            [self.zone.pk],
-        )
+        self.assertFalse(profile.worker_zones.exists())
         self.assertEqual(str(profile.latitude), "25.123456")
         self.assertEqual(str(profile.longitude), "75.123456")
 
-    def test_worker_can_select_multiple_working_areas(self):
+    def test_old_clients_cannot_expand_coverage_with_selected_zones(self):
         import json
         second_zone = Zone.objects.create(
             name="Rawatbhata North", city=self.city, is_active=True
@@ -2600,10 +2643,16 @@ class CompleteWorkerOnboardingSubmissionTests(TestCase):
 
         self.assertEqual(response.status_code, 201, response.data)
         profile = WorkerProfile.objects.get(user=self.user)
-        self.assertCountEqual(
-            profile.worker_zones.values_list("zone_id", flat=True),
-            [self.zone.pk, second_zone.pk],
-        )
+        self.assertFalse(profile.worker_zones.exists())
+
+    def test_pin_required_even_with_zone_selected(self):
+        payload = self._payload()
+        payload.pop("longitude")
+        payload["zones"] = f"[{self.zone.pk}]"
+        response = self.client.post("/api/v1/workers/apply/", payload, format="multipart")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("location", response.data)
+        self.assertFalse(WorkerProfile.objects.filter(user=self.user).exists())
 
     def test_invalid_selected_service_rejects_application_without_partial_profile(self):
         payload = self._payload()
@@ -2648,7 +2697,7 @@ class WorkerAvailabilityPrerequisiteTests(TestCase):
             is_active=True,
         )
 
-    def test_worker_cannot_go_online_without_service_area_and_schedule(self):
+    def test_worker_cannot_go_online_without_service_pin_and_schedule(self):
         response = self.client.post(
             "/api/v1/workers/status/", {"is_online": True}, format="json"
         )
@@ -2657,9 +2706,10 @@ class WorkerAvailabilityPrerequisiteTests(TestCase):
         self.profile.refresh_from_db()
         self.assertFalse(self.profile.is_online)
 
-    def test_worker_can_go_online_with_active_service_area_and_schedule(self):
+    def test_worker_can_go_online_with_service_pin_and_schedule(self):
         WorkerService.objects.create(worker=self.profile, service=self.service)
-        WorkerZone.objects.create(worker=self.profile, zone=self.zone)
+        self.profile.latitude, self.profile.longitude = 24.93, 75.59
+        self.profile.save(update_fields=["latitude", "longitude"])
         WorkerSchedule.objects.create(
             worker=self.profile,
             weekday=0,
@@ -2777,7 +2827,7 @@ class WorkerAvailabilityPrerequisiteTests(TestCase):
         self.assertEqual(response.status_code, 409, response.data)
         self.assertTrue(WorkerSchedule.objects.filter(pk=schedule.pk).exists())
 
-    def test_offline_withdraws_pending_offers_but_preserves_accepted_jobs(self):
+    def test_offline_preserves_pending_offers_and_accepted_jobs(self):
         customer = User.objects.create_user(phone="+919876543224", name="Offline Customer")
         address = Address.objects.create(
             user=customer, label="home", house_details="House 2",
@@ -2814,14 +2864,21 @@ class WorkerAvailabilityPrerequisiteTests(TestCase):
         accepted_offer.refresh_from_db()
         pending_offer.refresh_from_db()
         self.assertEqual(accepted_offer.status, WorkerOffer.Status.ACCEPTED)
-        self.assertEqual(pending_offer.status, WorkerOffer.Status.WITHDRAWN)
+        self.assertEqual(pending_offer.status, WorkerOffer.Status.PENDING)
         self.assertTrue(BookingAssignment.objects.filter(pk=assignment.pk).exists())
         accepted_booking.refresh_from_db()
         self.assertEqual(accepted_booking.status, Booking.Status.ASSIGNED)
 class WorkerCapabilityEligibilityRegressionTests(TestCase):
     def setUp(self):
-        self.city = City.objects.create(name="Capability City", state="Rajasthan")
-        self.zone = Zone.objects.create(name="Capability Zone", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Capability City", state="Rajasthan", booking_enabled=True)
+        self.zone = Zone.objects.create(
+            name="Capability Zone", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=24.93, longitude=75.59, coverage_radius_meters=1000,
+        )
+        self.address = Address.objects.create(
+            user=User.objects.create_user(phone="+919876540002"), full_address="Service pin",
+            latitude=24.93, longitude=75.59,
+        )
         self.category = Category.objects.create(title="Electrical", slug="capability-electrical")
         self.service = Service.objects.create(
             category=self.category, title="Fan Repair",
@@ -2831,9 +2888,8 @@ class WorkerCapabilityEligibilityRegressionTests(TestCase):
             phone="+919876540001", password="password123", name="Legacy Worker",
         )
         self.worker = WorkerProfile.objects.create(
-            user=self.user, status=WorkerProfile.Status.APPROVED, is_online=True,
+            user=self.user, status=WorkerProfile.Status.APPROVED, is_online=True, latitude=24.96, longitude=75.59,
         )
-        WorkerZone.objects.create(worker=self.worker, zone=self.zone)
         WorkerSchedule.objects.create(
             worker=self.worker, weekday=0, start_time="00:00", end_time="23:59",
             is_active=True,
@@ -2844,7 +2900,7 @@ class WorkerCapabilityEligibilityRegressionTests(TestCase):
         from apps.workers.eligibility import eligible_workers_for_service
 
         self.assertTrue(
-            eligible_workers_for_service(self.service, zone=self.zone).filter(pk=self.worker.pk).exists()
+            eligible_workers_for_service(self.service, address=self.address).filter(pk=self.worker.pk).exists()
         )
 
     def test_task_specific_work_requires_verified_matching_capability(self):
@@ -2855,7 +2911,7 @@ class WorkerCapabilityEligibilityRegressionTests(TestCase):
             self.skipTest("JSONField contains matching is supported by the production PostgreSQL backend, not SQLite.")
         self.assertFalse(
             eligible_workers_for_service(
-                self.service, zone=self.zone, required_tasks=["Wiring replacement"],
+                self.service, address=self.address, required_tasks=["Wiring replacement"],
             ).filter(pk=self.worker.pk).exists()
         )
         self.link.capabilities = ["Wiring replacement"]
@@ -2863,12 +2919,12 @@ class WorkerCapabilityEligibilityRegressionTests(TestCase):
         self.link.save(update_fields=["capabilities", "capabilities_verified", "updated_at"])
         self.assertTrue(
             eligible_workers_for_service(
-                self.service, zone=self.zone, required_tasks=["Wiring replacement"],
+                self.service, address=self.address, required_tasks=["Wiring replacement"],
             ).filter(pk=self.worker.pk).exists()
         )
         self.assertFalse(
             eligible_workers_for_service(
-                self.service, zone=self.zone, required_tasks=["Motor rewinding"],
+                self.service, address=self.address, required_tasks=["Motor rewinding"],
             ).filter(pk=self.worker.pk).exists()
         )
 
@@ -3093,45 +3149,26 @@ class WorkerZoneChangeRequestAPITest(TestCase):
         self.worker = WorkerProfile.objects.create(user=self.user, status=WorkerProfile.Status.APPROVED)
         self.client.force_authenticate(user=self.user)
 
-    def test_worker_zone_add_is_pending_until_admin_approval(self):
+    def test_worker_zone_writes_are_retired(self):
         response = self.client.post("/api/v1/workers/zones/", {"zone": self.zone.pk}, format="json")
-        self.assertEqual(response.status_code, 202, response.data)
-        self.assertEqual(response.data["status"], "pending")
-        self.assertFalse(WorkerZone.objects.filter(worker=self.worker, zone=self.zone).exists())
+        self.assertEqual(response.status_code, 410)
+        self.assertFalse(self.worker.worker_zones.exists())
+        self.assertEqual(self.client.get("/api/v1/workers/zone-requests/").data, [])
+        self.assertEqual(self.client.delete(f"/api/v1/workers/zones/{self.zone.pk}/").status_code, 410)
+
+    def test_legacy_memberships_do_not_choose_registered_area(self):
+        WorkerZone.objects.create(worker=self.worker, zone=self.zone)
         self.assertEqual(self.client.get("/api/v1/workers/zones/").data, [])
-
-    def test_worker_can_list_zone_change_requests(self):
-        response = self.client.post("/api/v1/workers/zones/", {"zone": self.zone.pk}, format="json")
-        self.assertEqual(response.status_code, 202)
-        listed = self.client.get("/api/v1/workers/zone-requests/")
-        self.assertEqual(listed.status_code, 200)
-        self.assertEqual(len(listed.data), 1)
-        self.assertEqual(listed.data[0]["zone"], self.zone.pk)
-
-    def test_duplicate_pending_zone_request_is_rejected(self):
-        first = self.client.post("/api/v1/workers/zones/", {"zone": self.zone.pk}, format="json")
-        second = self.client.post("/api/v1/workers/zones/", {"zone": self.zone.pk}, format="json")
-        self.assertEqual(first.status_code, 202)
-        self.assertEqual(second.status_code, 409)
-
-    def test_unapproved_worker_cannot_request_zone_removal(self):
-        self.worker.status = WorkerProfile.Status.PENDING
-        self.worker.save(update_fields=["status", "updated_at"])
-        WorkerZone.objects.create(worker=self.worker, zone=self.zone)
-        response = self.client.delete(f"/api/v1/workers/zones/{self.zone.pk}/")
-        self.assertEqual(response.status_code, 403)
-        self.assertFalse(
-            self.worker.zone_change_requests.filter(
-                zone=self.zone, status="pending"
-            ).exists()
+        self.city.booking_enabled = True
+        self.city.save()
+        area = Zone.objects.create(
+            name="Main base", city=self.city, boundary=Zone.Boundary.RADIUS,
+            latitude=26.9, longitude=75.8, coverage_radius_meters=3000,
         )
-
-    def test_zone_removal_requires_admin_approval(self):
-        WorkerZone.objects.create(worker=self.worker, zone=self.zone)
-        response = self.client.delete(f"/api/v1/workers/zones/{self.zone.pk}/")
-        self.assertEqual(response.status_code, 202, response.data)
-        self.assertTrue(WorkerZone.objects.filter(worker=self.worker, zone=self.zone).exists())
-        self.assertEqual(response.data["action"], "remove")
+        self.worker.latitude, self.worker.longitude = 26.9, 75.8
+        self.worker.save()
+        self.assertEqual(self.client.get("/api/v1/workers/zones/").data,
+                         [{"zone": area.pk, "zone_name": area.name}])
 
     def test_admin_approval_applies_worker_zone_removal(self):
         from .models import WorkerZoneChangeRequest

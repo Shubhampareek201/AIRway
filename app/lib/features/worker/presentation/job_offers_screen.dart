@@ -118,6 +118,22 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     await _loadOffers(showLoader: _offers.isEmpty);
   }
 
+  Future<void> _goOnline(WorkerOffer offer) async {
+    if (_actionInProgress != -1 || offer.currentStatus != WorkerOffer.pending) return;
+    _startResponse(offer.id);
+    try {
+      await WorkerApi.updateOnlineStatus(true);
+      if (mounted) await _loadOffers();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(error.toString().replaceFirst('Exception: ', '')),
+      ));
+    } finally {
+      if (mounted) setState(() => _actionInProgress = -1);
+    }
+  }
+
   Future<void> _acceptOffer(WorkerOffer offer) async {
     if (_actionInProgress != -1 || offer.currentStatus != WorkerOffer.pending ||
         !offer.canAccept || offer.workerPayout == null) return;
@@ -305,6 +321,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
               ? t('Schedule to be confirmed', 'समय की पुष्टि बाकी है')
               : _formatDateTime(offer.scheduledAt!)),
           if (pending && deadline != null) WorkerOfferClock(deadline: deadline),
+          if (offer.baseDistanceKm != null)
+            WorkerInfo(Icons.radar_rounded, t('Within ${offer.baseDistanceKm} km of your registered pin',
+                'आपके पिन से ${offer.baseDistanceKm} किमी के अंदर')),
           if (address.isNotEmpty) ...[
             const SizedBox(height: 8),
             WorkerInfo(Icons.location_on_outlined, address),
@@ -415,7 +434,11 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                   onPressed: _actionInProgress == -1 ? () => _declineOffer(offer) : null,
                   child: Text(t('Decline', 'मना करें')),
                 ) : null,
-                primary: FilledButton(
+                primary: offer.requiresOnline ? FilledButton(
+                  onPressed: _actionInProgress == -1 ? () => _goOnline(offer) : null,
+                  child: Text(t('Go online to accept', 'स्वीकारने के लिए ऑनलाइन हों'),
+                      textAlign: TextAlign.center),
+                ) : FilledButton(
                   onPressed: _actionInProgress == -1 && offer.canAccept && offer.workerPayout != null
                       ? () => _acceptOffer(offer) : null,
                   child: Text(offer.workerPayout == null

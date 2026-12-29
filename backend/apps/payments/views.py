@@ -393,12 +393,17 @@ def create_or_get_order_payment(
             if stage == Payment.Stage.ADVANCE:
                 # Re-check real worker capacity immediately before creating a
                 # gateway order. Catalogue/serviceability alone does not prove
-                # that an approved, online professional can cover this slot.
+                # that one registered professional can cover the entire appointment.
+                from apps.bookings.dispatcher import DispatcherService
                 from apps.bookings.services import has_eligible_worker_for_slot
                 from apps.workers.eligibility import required_worker_gender_for_booking
 
+                appointments = {}
                 for item in locked_active_items:
                     booking = item.booking
+                    if booking.appointment_group_id:
+                        appointments.setdefault(booking.appointment_group_id, []).append(booking)
+                        continue
                     required_gender = required_worker_gender_for_booking(
                         booking.service,
                         booking.customer_answers or {},
@@ -412,6 +417,7 @@ def create_or_get_order_payment(
                         duration *= max(int(item.quantity or 1), 1)
                     if not has_eligible_worker_for_slot(
                         service=booking.service,
+                        required_tasks=booking.variant.included_tasks if booking.variant_id else [],
                         address=booking.address,
                         scheduled_at=booking.scheduled_at,
                         duration_minutes=duration,
@@ -426,6 +432,15 @@ def create_or_get_order_payment(
                         raise ValueError(
                             f"No professional is currently available for {booking.service.title} "
                             "at the selected date and time. Choose another slot before paying."
+                        )
+                for lines in appointments.values():
+                    start = lines[0].appointment_group.scheduled_at
+                    if any(line.scheduled_at != start for line in lines) or not (
+                        DispatcherService.appointment_worker_ids(lines, start)
+                    ):
+                        raise ValueError(
+                            "No professional can cover this entire appointment within 20 km. "
+                            "Try another time or book separate visits."
                         )
             if stage == Payment.Stage.BALANCE:
                 unpaid_work = [item for item in locked_active_items if not balance_eligible(item.booking)]

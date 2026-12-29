@@ -175,8 +175,8 @@ class _WorkerAvailabilitySettingsScreenState
                   children: [
                     WorkerIntro(Icons.calendar_month_outlined,
                       t('Working days · ${_hours.length} of 7', 'काम के दिन · 7 में से ${_hours.length}'),
-                      t('Go online during your approved hours to receive new requests. Accepted jobs stay on your schedule.',
-                          'नई रिक्वेस्ट के लिए तय समय में ऑनलाइन रहें। स्वीकार किए गए काम आपके शेड्यूल में रहेंगे।')),
+                      t('You get alerts for free slots within your working hours, even offline. Go online to accept.',
+                          'काम के समय में खाली स्लॉट के अलर्ट ऑफ़लाइन भी मिलेंगे। स्वीकार करने के लिए ऑनलाइन हों।')),
                     WorkerProgress(_hours.length / 7, label: t('Working days', 'काम के दिन')),
                     const SizedBox(height: 8),
                     if (first == null)

@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:airway/features/location/presentation/location_selection_screen.dart';
+import 'package:airway/features/location/presentation/location_widgets.dart' show ServicePin;
 import 'package:image_picker/image_picker.dart';
 
 import 'package:airway/core/localization/airway_text.dart';
@@ -18,7 +20,7 @@ import 'worker_ui.dart';
 
 part 'worker_application_steps.dart';
 
-enum WorkerApplicationStep { photo, services, zones, schedule, idDocument, review }
+enum WorkerApplicationStep { photo, services, base, schedule, idDocument, review }
 
 class WorkerApplicationScreen extends StatefulWidget {
   const WorkerApplicationScreen({super.key});
@@ -34,26 +36,23 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   final _errors = <String, String>{};
   final _inputs = {
     for (final key in ['name', 'email', 'address', 'landmark', 'qualification',
-      'equipment', 'bio', 'referral', 'zoneSearch']) key: TextEditingController(),
+      'equipment', 'bio', 'referral']) key: TextEditingController(),
   };
   final _selected = <int>{};
   final _skills = <int, Set<String>>{};
-  final _areas = <int>{};
   final _hours = <int, Map<String, String>>{};
   final _previousHours = <int, Map<String, String>>{};
 
   WorkerApplicationStep _step = WorkerApplicationStep.photo;
   WorkerApplicationInfo _info = const WorkerApplicationInfo();
   List<Service> _services = [];
-  List<Map<String, dynamic>> _zones = [];
   String? _gender;
   WorkerBank? _bank;
   String _idType = 'aadhaar';
   String _ownReferral = '';
   File? _photo, _id;
   double? _latitude, _longitude;
-  int? _suggested;
-  String? _locationMessage;
+  String? _baseArea, _lastMapAddress;
   String? _fatal, _message;
   bool _loading = true;
   bool _saving = false;
@@ -94,8 +93,6 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     }
     super.dispose();
   }
-
-  void _refreshFields() => setState(() {});
 
   void _support() {
     Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const HelpSupportScreen()));
@@ -165,15 +162,11 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       if (!_catalogueReady) {
         final services = await WorkerAppApi.fetchServicesForWorkerApplication();
         if (!mounted) return;
-        final zones = await WorkerAppApi.fetchZones();
-        if (!mounted) return;
         _services = services;
-        _zones = zones.whereType<Map>().where((z) => z['id'] is int)
-            .map((z) => Map<String, dynamic>.from(z)).toList();
-        _catalogueReady = services.isNotEmpty && _zones.isNotEmpty;
+        _catalogueReady = services.isNotEmpty;
         if (!_catalogueReady) {
-          _fatal = t('There are no active services or work areas available. Try again or contact AIRway support.',
-              'अभी सक्रिय सेवाएँ या क्षेत्र उपलब्ध नहीं हैं। फिर कोशिश करें या AIRway से संपर्क करें।');
+          _fatal = t('There are no active services available. Try again or contact AIRway support.',
+              'अभी सक्रिय सेवाएँ उपलब्ध नहीं हैं। फिर कोशिश करें या AIRway से संपर्क करें।');
         }
       }
     } catch (_) {
@@ -264,9 +257,9 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       case WorkerApplicationStep.services:
         if (_selected.isEmpty) errors['services'] = t('Choose at least one service.', 'कम से कम एक सेवा चुनें।');
         break;
-      case WorkerApplicationStep.zones:
+      case WorkerApplicationStep.base:
         if (_value('address').isEmpty) errors['address'] = t('Enter your home address.', 'अपने घर का पता लिखें।');
-        if (_areas.isEmpty) errors['zones'] = t('Choose at least one work area.', 'कम से कम एक कार्य क्षेत्र चुनें।');
+        if (_latitude == null || _longitude == null) errors['pin'] = t('Pin your main address on the map.', 'मैप पर अपना मुख्य पता चुनें।');
         break;
       case WorkerApplicationStep.schedule:
         if (_hours.isEmpty) errors['schedule'] = t('Choose at least one working day.', 'कम से कम एक दिन चुनें।');
@@ -345,65 +338,37 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
 
   Future<void> _locate() async {
     if (_busy) return;
-    final t = AirwayText.tr;
-    final previous = _inputs['address']!.text;
+    FocusScope.of(context).unfocus();
+    final pin = await Navigator.push<ServicePin>(
+      context,
+      MaterialPageRoute(builder: (_) => LocationSelectionScreen(
+        pinOnly: true,
+        initialLocation: _latitude == null ? null : LatLng(_latitude!, _longitude!),
+        initialAddress: _value('address'),
+      )),
+    );
+    if (!mounted || pin == null) return;
     final version = ++_locationVersion;
-    setState(() { _locating = true; _locationMessage = null; });
+    setState(() {
+      _dirty = true;
+      _locating = true;
+      _latitude = pin.point.latitude;
+      _longitude = pin.point.longitude;
+      _baseArea = null;
+      _errors.remove('pin');
+      if (pin.address.trim().isNotEmpty &&
+          (_value('address').isEmpty || _value('address') == _lastMapAddress)) {
+        _inputs['address']!.text = pin.address.trim();
+      }
+      _lastMapAddress = pin.address.trim();
+      if (_value('address').isNotEmpty) _errors.remove('address');
+    });
     try {
-      final enabled = await Geolocator.isLocationServiceEnabled();
+      final result = await LocationApi.coverage(_latitude!, _longitude!);
       if (!mounted || version != _locationVersion) return;
-      if (!enabled) {
-        _locationMessage = t('Turn on location or enter your address below.', 'लोकेशन चालू करें या नीचे पता लिखें।');
-        return;
-      }
-      var permission = await Geolocator.checkPermission();
-      if (!mounted || version != _locationVersion) return;
-      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
-      if (!mounted || version != _locationVersion) return;
-      if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) {
-        _locationMessage = t('Type your address or allow location access in Settings.',
-            'पता लिखें या सेटिंग में लोकेशन की अनुमति दें।');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      ).timeout(const Duration(seconds: 20));
-      if (!mounted || version != _locationVersion) return;
-      String address = '';
-      try {
-        final match = await LocationApi.reverse(pos.latitude, pos.longitude).timeout(const Duration(seconds: 8));
-        address = match['formatted']?.toString().trim() ?? '';
-      } catch (_) {
-        // The GPS point is useful even when address lookup is offline.
-      }
-      if (!mounted || version != _locationVersion || _inputs['address']!.text != previous) return;
-      int? nearest;
-      double best = double.infinity;
-      for (final zone in _zones) {
-        final lat = double.tryParse(zone['latitude'].toString());
-        final lng = double.tryParse(zone['longitude'].toString());
-        final radius = double.tryParse(zone['coverage_radius_meters'].toString()) ?? 0;
-        if (lat == null || lng == null || radius <= 0) continue;
-        final distance = Geolocator.distanceBetween(pos.latitude, pos.longitude, lat, lng);
-        if (distance <= radius && distance < best) {
-          nearest = zone['id'] as int;
-          best = distance;
-        }
-      }
-      _change(() {
-        _latitude = pos.latitude;
-        _longitude = pos.longitude;
-        _suggested = nearest;
-        if (address.isNotEmpty) _inputs['address']!.text = address;
-        if (_value('address').isNotEmpty) _errors.remove('address');
-        _locationMessage = address.isEmpty
-            ? t('Location attached. Check your written address.', 'लोकेशन जुड़ गई। अपना पता जाँचें।')
-            : t('Location attached. Check your address before continuing.',
-                'लोकेशन जुड़ गई। आगे बढ़ने से पहले पता जाँचें।');
-      });
+      _baseArea = result['zone_name']?.toString();
     } catch (_) {
-      if (mounted && version == _locationVersion) _locationMessage = t('Location unavailable. You can type your address.',
-          'लोकेशन नहीं मिली। आप अपना पता लिख सकते हैं।');
+      // The label is optional. Eligibility always uses the registered coordinates.
     } finally {
       if (mounted && version == _locationVersion) setState(() => _locating = false);
     }
@@ -441,7 +406,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         await WorkerAppApi.submitWorkerApplication(
           serviceIds: _selected.toList(),
           serviceCapabilities: {for (final id in _selected) id: _skills[id]?.toList() ?? <String>[]},
-          zoneIds: _areas.toList(), name: _value('name'), email: _value('email'),
+          name: _value('name'), email: _value('email'),
           gender: _gender!, residentialAddress: _value('address'), landmark: _value('landmark'),
           latitude: _latitude, longitude: _longitude, qualification: _value('qualification'),
           equipmentDetails: _value('equipment'), bio: _value('bio'), bankVerification: _bank?.verification,
@@ -511,11 +476,11 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     final problem = switch (field) {
       'profile_photo' => (WorkerApplicationStep.photo, 'photo', t('Take another clear photo.', 'फिर से साफ़ फ़ोटो लें।')),
       'name' || 'email' || 'gender' => (WorkerApplicationStep.photo, field!, t('Check this detail.', 'जानकारी जाँचें।')),
-      'residential_address' || 'location' => (WorkerApplicationStep.zones, 'address',
+      'residential_address' => (WorkerApplicationStep.base, 'address',
           t('Check your address and location.', 'पता और लोकेशन जाँचें।')),
       'services' || 'service_capabilities' => (WorkerApplicationStep.services, 'services',
           t('Check your selected services and skills.', 'चुनी हुई सेवाएँ और कौशल जाँचें।')),
-      'zones' => (WorkerApplicationStep.zones, 'zones', t('Check your work areas.', 'अपने कार्य क्षेत्र जाँचें।')),
+      'location' => (WorkerApplicationStep.base, 'pin', t('Check your map pin.', 'मैप पिन जाँचें।')),
       'schedule' => (WorkerApplicationStep.schedule, 'schedule', t('Check your working hours.', 'काम का समय जाँचें।')),
       'bank_verification' => (WorkerApplicationStep.idDocument, 'bank',
           t('Verify the bank again or choose Add later.', 'बैंक फिर जाँचें या बाद में जोड़ें।')),
@@ -576,8 +541,8 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         : _editing ? t('Back to review', 'समीक्षा पर लौटें')
         : switch (_step) {
             WorkerApplicationStep.photo => t('Choose services', 'सेवाएँ चुनें'),
-            WorkerApplicationStep.services => t('Choose work areas', 'कार्य क्षेत्र चुनें'),
-            WorkerApplicationStep.zones => t('Set weekly hours', 'समय चुनें'),
+            WorkerApplicationStep.services => t('Set main address', 'मुख्य पता चुनें'),
+            WorkerApplicationStep.base => t('Set weekly hours', 'समय चुनें'),
             WorkerApplicationStep.schedule => t('Add ID document', 'पहचान पत्र जोड़ें'),
             _ => t('Review application', 'आवेदन जाँचें'),
           };
@@ -619,7 +584,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
                 ...(switch (_step) {
                   WorkerApplicationStep.photo => this._profileFields(),
                   WorkerApplicationStep.services => this._serviceFields(),
-                  WorkerApplicationStep.zones => this._areaFields(),
+                  WorkerApplicationStep.base => this._areaFields(),
                   WorkerApplicationStep.schedule => this._scheduleFields(),
                   WorkerApplicationStep.idDocument => this._idFields(),
                   WorkerApplicationStep.review => this._reviewFields(),

@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 from django.utils import timezone
@@ -13,8 +14,6 @@ from .models import (
     WorkerProfile,
     WorkerDocument,
     WorkerService,
-    WorkerZone,
-    WorkerZoneChangeRequest,
     WorkerSchedule,
     WorkerLeave,
     WorkerLeaveHistory,
@@ -47,19 +46,29 @@ class WorkerServiceInline(TabularInline):
     autocomplete_fields = ["service"]
 
 
-class WorkerZoneInline(TabularInline):
-    model = WorkerZone
-    extra = 0
-    autocomplete_fields = ["zone"]
-
-
 class WorkerScheduleInline(TabularInline):
     model = WorkerSchedule
     extra = 0
 
 
+class WorkerProfileForm(forms.ModelForm):
+    class Meta:
+        model = WorkerProfile
+        fields = "__all__"
+
+    def clean(self):
+        from apps.core.coverage import valid_pin
+        data = super().clean()
+        lat, lng = data.get("latitude"), data.get("longitude")
+        required = data.get("status") == WorkerProfile.Status.APPROVED
+        if (lat is not None or lng is not None or required) and not valid_pin(lat, lng):
+            self.add_error("latitude", "Enter both valid coordinates for the registered address.")
+        return data
+
+
 @admin.register(WorkerProfile)
 class WorkerProfileAdmin(ModelAdmin):
+    form = WorkerProfileForm
     list_display = (
         "worker_name",
         "worker_phone",
@@ -67,7 +76,7 @@ class WorkerProfileAdmin(ModelAdmin):
         "withdrawal_locked",
         "document_summary",
         "service_summary",
-        "zone_summary",
+        "base_summary",
         "created_at",
     )
     list_display_links = ("worker_name", "worker_phone")
@@ -87,6 +96,10 @@ class WorkerProfileAdmin(ModelAdmin):
     )
     fieldsets = (
         ("Worker account", {"fields": ("user", "status", "gender")}),
+        ("Registered service base", {
+            "description": "Review the registered map pin. Job matching uses a 20 km straight-line radius from this pin, independent of live GPS.",
+            "fields": (("latitude", "longitude"),),
+        }),
         ("Application details", {"fields": (
             "experience_years", "qualification", "equipment_details",
             "residential_address", "landmark", "bio", "commission_rate",
@@ -100,7 +113,6 @@ class WorkerProfileAdmin(ModelAdmin):
     inlines = [
         WorkerDocumentInline,
         WorkerServiceInline,
-        WorkerZoneInline,
         WorkerScheduleInline,
     ]
     actions = ["approve_workers", "suspend_workers", "reject_workers"]
@@ -157,10 +169,9 @@ class WorkerProfileAdmin(ModelAdmin):
         titles = [link.service.title for link in obj.worker_services.all()]
         return ", ".join(titles) if titles else "Not added"
 
-    @admin.display(description="Zones")
-    def zone_summary(self, obj):
-        names = [link.zone.name for link in obj.worker_zones.all()]
-        return ", ".join(names) if names else "Not added"
+    @admin.display(description="Registered base")
+    def base_summary(self, obj):
+        return obj.registered_base_label
 
     def save_model(self, request, obj, form, change):
         previous_status = None
@@ -190,7 +201,7 @@ class WorkerProfileAdmin(ModelAdmin):
         )
 
         if obj.status == WorkerProfile.Status.APPROVED and approval_requested:
-            # Inline documents/services/zones/schedules are saved after save_model.
+            # Inline documents/services/schedules are saved after save_model.
             # Keep the row pending until save_related can validate the saved inlines.
             obj.status = WorkerProfile.Status.PENDING
             obj.is_online = False
@@ -403,63 +414,6 @@ class WorkerDocumentAdmin(ModelAdmin):
 class WorkerServiceAdmin(ModelAdmin):
     list_display = ("worker", "service")
     search_fields = ("worker__user__phone", "service__title")
-
-
-@admin.register(WorkerZone)
-class WorkerZoneAdmin(ModelAdmin):
-    list_display = ("worker", "zone")
-    search_fields = ("worker__user__phone", "zone__name")
-
-
-@admin.register(WorkerZoneChangeRequest)
-class WorkerZoneChangeRequestAdmin(ModelAdmin):
-    list_display = ("worker", "zone", "action", "status", "requested_at", "reviewed_by", "reviewed_at")
-    list_filter = ("status", "action", "requested_at")
-    search_fields = ("worker__user__phone", "worker__user__name", "zone__name")
-    readonly_fields = ("worker", "zone", "action", "worker_note", "status", "requested_at", "reviewed_by", "reviewed_at")
-    fields = ("worker", "zone", "action", "worker_note", "status", "admin_note", "requested_at", "reviewed_by", "reviewed_at")
-    actions = ("approve_zone_requests", "reject_zone_requests")
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    @admin.action(description="Approve selected pending worker zone requests")
-    def approve_zone_requests(self, request, queryset):
-        from .zone_changes import review_worker_zone_change
-        approved = skipped = 0
-        for request_id in queryset.values_list("pk", flat=True):
-            try:
-                review_worker_zone_change(request_id=request_id, reviewer=request.user, decision=WorkerZoneChangeRequest.Status.APPROVED)
-                approved += 1
-            except Exception as exc:
-                skipped += 1
-                self.message_user(request, f"Zone request #{request_id} was not approved: {exc}", messages.WARNING)
-        if approved:
-            self.message_user(request, f"{approved} worker zone request(s) approved.", messages.SUCCESS)
-        if skipped:
-            self.message_user(request, f"{skipped} request(s) need attention.", messages.WARNING)
-
-    @admin.action(description="Reject selected pending worker zone requests (add admin note first)")
-    def reject_zone_requests(self, request, queryset):
-        from .zone_changes import review_worker_zone_change
-        rejected = skipped = 0
-        for item in queryset:
-            try:
-                review_worker_zone_change(
-                    request_id=item.pk, reviewer=request.user,
-                    decision=WorkerZoneChangeRequest.Status.REJECTED, note=item.admin_note,
-                )
-                rejected += 1
-            except Exception as exc:
-                skipped += 1
-                self.message_user(request, f"Zone request #{item.pk} was not rejected: {exc}", messages.WARNING)
-        if rejected:
-            self.message_user(request, f"{rejected} worker zone request(s) rejected.", messages.SUCCESS)
-        if skipped:
-            self.message_user(request, f"{skipped} request(s) skipped. Add a rejection note first.", messages.WARNING)
 
 
 @admin.register(WorkerSchedule)

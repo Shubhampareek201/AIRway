@@ -313,8 +313,11 @@ class CurrentUserView(APIView):
         # Add worker profile if exists
         try:
             profile = user.worker_profile
+            area = profile.registered_area
             data["worker_profile"] = {
                 "id": profile.id,
+                "latitude": profile.latitude,
+                "longitude": profile.longitude,
                 "status": profile.status,
                 "gender": profile.gender,
                 "is_online": profile.is_online,
@@ -332,7 +335,7 @@ class CurrentUserView(APIView):
                 ).exists(),
                 "id_type": self._get_worker_id_type(profile),
                 "service_ids": list(profile.worker_services.values_list("service_id", flat=True)),
-                "zone_ids": list(profile.worker_zones.values_list("zone_id", flat=True)),
+                "zone_ids": [area.pk] if area else [],
                 "schedule": {
                     str(slot.weekday): {
                         "start": slot.start_time.strftime("%H:%M"),
@@ -715,13 +718,29 @@ class ProfileCompletionView(APIView):
         })
 
 
+class PinCoverageView(APIView):
+    """Preview a pin without saving an address or exposing workers' locations."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.core.coverage import resolve_active_zone, valid_pin
+        lat, lng = request.data.get("latitude"), request.data.get("longitude")
+        if not valid_pin(lat, lng):
+            return Response({"detail": "Choose a valid map pin."}, status=400)
+        zone = resolve_active_zone(latitude=lat, longitude=lng)
+        return Response({
+            "is_serviceable": bool(zone),
+            "zone_id": zone.pk if zone else None,
+            "zone_name": zone.name if zone else None,
+            "city_name": zone.city.name if zone else None,
+        }, headers={"Cache-Control": "private, no-store"})
+
+
 class CityListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        cities = City.objects.filter(
-            is_active=True
-        ).order_by("name")
+        cities = City.objects.filter(is_active=True, booking_enabled=True).order_by("name")
 
         return Response([
             {
@@ -739,11 +758,8 @@ class ZoneListView(APIView):
     def get(self, request):
         city_id = request.query_params.get("city_id")
 
-        # Build base queryset
-        zones = Zone.objects.filter(
-            city__is_active=True,
-            is_active=True,
-        )
+        from apps.core.coverage import active_zones, zone_configured
+        zones = active_zones()
 
         # Filter by city if provided
         if city_id:
@@ -764,9 +780,10 @@ class ZoneListView(APIView):
                 "city_name": zone.city.name,
                 "latitude": str(zone.latitude) if zone.latitude is not None else None,
                 "longitude": str(zone.longitude) if zone.longitude is not None else None,
-                "coverage_radius_meters": zone.coverage_radius_meters,
+                "boundary": zone.boundary,
+                "coverage_radius_meters": zone.coverage_radius_meters if zone.boundary == Zone.Boundary.RADIUS else None,
             }
-            for zone in zones
+            for zone in zones if zone_configured(zone)
         ])
 
 
@@ -1041,12 +1058,10 @@ class LocationSearchView(APIView):
         normalized_query = self.normalize(query)
         results = []
 
-        zones = Zone.objects.filter(
-            is_active=True,
-            city__is_active=True,
-        ).select_related("city")
-
-        for zone in zones:
+        from apps.core.coverage import active_zones, zone_configured
+        for zone in active_zones():
+            if not zone_configured(zone):
+                continue
             name = self.normalize(zone.name)
             full_name = self.normalize(
                 f"{zone.name} {zone.city.name} {zone.city.state}"
@@ -1092,7 +1107,7 @@ class LocationSearchView(APIView):
                 ),
             })
 
-        cities = City.objects.filter(is_active=True)
+        cities = City.objects.filter(is_active=True, booking_enabled=True)
 
         for city in cities:
             name = self.normalize(city.name)

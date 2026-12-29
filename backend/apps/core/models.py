@@ -14,6 +14,10 @@ class City(TimeStampedModel):
     state = models.CharField(max_length=100, default="Rajasthan")
     is_active = models.BooleanField(default=True)
 
+    booking_enabled = models.BooleanField(
+        default=False, help_text="Open this city for new service requests after configuring its zones."
+    )
+
     class Meta:
         verbose_name_plural = "cities"
         ordering = ["name"]
@@ -23,7 +27,7 @@ class City(TimeStampedModel):
 
 
 class Zone(TimeStampedModel):
-    """City ke andar area/colony. Worker aur matching isi se hoti hai."""
+    """Customer service boundary within an enabled city. Workers match by distance."""
     city = models.ForeignKey(City, on_delete=models.PROTECT, related_name="zones")
     name = models.CharField(max_length=100)
     latitude = models.DecimalField(
@@ -39,9 +43,18 @@ class Zone(TimeStampedModel):
         null=True,
         blank=True,
     )
+    class Boundary(models.TextChoices):
+        POLYGON = "polygon", "Drawn boundary"
+        RADIUS = "radius", "Radius from centre pin"
+
+    boundary = models.CharField(max_length=10, choices=Boundary.choices, default=Boundary.POLYGON)
+    limit_services = models.BooleanField(
+        default=False, help_text="Only offer selected services. An empty selection pauses every service here."
+    )
+    allowed_services = models.ManyToManyField("catalog.Service", blank=True, related_name="coverage_zones")
     coverage_radius_meters = models.PositiveIntegerField(
         default=5000,
-        help_text="Legacy radius fallback. Polygon coverage takes precedence when configured.",
+        help_text="Used only for radius zones. The worker matching distance is separate.",
     )
     coverage_polygon = models.JSONField(
         null=True,

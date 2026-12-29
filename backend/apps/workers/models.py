@@ -115,6 +115,19 @@ class WorkerProfile(TimeStampedModel):
             ),
         ]
 
+    @property
+    def registered_area(self):
+        from apps.core.coverage import resolve_active_zone
+        return resolve_active_zone(latitude=self.latitude, longitude=self.longitude)
+
+    @property
+    def registered_base_label(self):
+        from apps.core.coverage import valid_pin
+        if not valid_pin(self.latitude, self.longitude):
+            return "Missing map pin"
+        area = self.registered_area
+        return f"{area.name if area else 'Registered pin'} · {self.latitude}, {self.longitude} · 20 km"
+
     def __str__(self):
         return f"{self.user.phone} - {self.status}"
 

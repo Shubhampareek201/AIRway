@@ -24,6 +24,10 @@
       attribution: 'Tiles &copy; Esri — Sources: Esri, HERE, Garmin, Intermap, increment P Corp., GEBCO, USGS, FAO, NPS, NRCAN, GeoBase, IGN, Kadaster NL, Ordnance Survey, Esri Japan, METI, Esri China (Hong Kong), (c) OpenStreetMap contributors, and the GIS User Community'
     }).addTo(map);
 
+    const mode = document.getElementById("id_boundary");
+    const latField = document.getElementById("id_latitude");
+    const lngField = document.getElementById("id_longitude");
+    const radiusField = document.getElementById("id_coverage_radius_meters");
     const boundaryLayer = new L.FeatureGroup();
     map.addLayer(boundaryLayer);
 
@@ -65,7 +69,7 @@
         polygon: {
           allowIntersection: false,
           showArea: true,
-          shapeOptions: { color: "#6d45c7", weight: 3, fillOpacity: 0.16 }
+          shapeOptions: { color: "#286044", weight: 3, fillOpacity: 0.16 }
         },
         polyline: false,
         rectangle: false,
@@ -93,6 +97,10 @@
     });
 
     function fitBoundary() {
+      if (mode && mode.value === "radius" && !map.hasLayer(boundaryLayer)) {
+        renderMode(true);
+        return;
+      }
       if (boundaryLayer.getLayers().length) {
         map.fitBounds(boundaryLayer.getBounds(), { padding: [24, 24] });
       }
@@ -127,7 +135,7 @@
         const geometry = JSON.parse(textarea.value);
         if (geometry && geometry.type === "Polygon") {
           const layer = L.geoJSON(geometry, {
-            style: { color: "#6d45c7", weight: 3, fillOpacity: 0.16 }
+            style: { color: "#286044", weight: 3, fillOpacity: 0.16 }
           });
           layer.eachLayer(function (item) { boundaryLayer.addLayer(item); });
           fitBoundary();
@@ -136,6 +144,40 @@
       } catch (error) {
         setStatus("Existing polygon JSON is invalid. Draw a fresh boundary to replace it.");
       }
+    }
+    let circle;
+    function renderMode(fit) {
+      if (circle) { map.removeLayer(circle); circle = null; }
+      if (mode.value !== "radius") {
+        if (!map.hasLayer(boundaryLayer)) {
+          map.addLayer(boundaryLayer);
+          map.addControl(drawControl);
+        }
+        setStatus("Draw or edit the service boundary. Overlaps block bookings.");
+        return;
+      }
+      if (map.hasLayer(boundaryLayer)) {
+        map.removeLayer(boundaryLayer);
+        map.removeControl(drawControl);
+      }
+      setStatus("Click to set the centre. Enter the service radius in metres.");
+      const lat = parseFloat(latField.value), lng = parseFloat(lngField.value);
+      const radius = Number(radiusField.value);
+      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && radius > 0)) return;
+      circle = L.circle([lat, lng], {radius, color: "#286044", fillOpacity: 0.14}).addTo(map);
+      if (fit) map.fitBounds(circle.getBounds(), {padding: [12, 12]});
+    }
+    if (mode && latField && lngField && radiusField) {
+      map.on("click", function (event) {
+        if (mode.value !== "radius") return;
+        latField.value = event.latlng.lat.toFixed(6);
+        lngField.value = event.latlng.lng.toFixed(6);
+        renderMode(false);
+      });
+      [mode, latField, lngField, radiusField].forEach(function (field) {
+        field.addEventListener("change", function () { renderMode(true); });
+      });
+      renderMode(true);
     }
     window.setTimeout(function () { map.invalidateSize(); }, 250);
   }

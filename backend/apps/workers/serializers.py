@@ -61,10 +61,8 @@ class WorkerProfileSerializer(serializers.ModelSerializer):
         ).data
 
     def get_zones(self, obj):
-        return WorkerZoneSerializer(
-            obj.worker_zones.select_related("zone", "zone__city"),
-            many=True,
-        ).data
+        area = obj.registered_area
+        return [{"zone": area.pk, "zone_name": area.name}] if area else []
 
     def get_schedules(self, obj):
         return WorkerScheduleSerializer(
@@ -106,6 +104,17 @@ class WorkerProfileUpdateSerializer(serializers.ModelSerializer):
             "longitude",
             "landmark",
         ]
+
+    def validate(self, attrs):
+        from apps.core.coverage import valid_pin
+        if "latitude" in attrs or "longitude" in attrs:
+            if not valid_pin(attrs.get("latitude"), attrs.get("longitude")):
+                raise serializers.ValidationError({"location": "Choose a valid registration pin."})
+            if self.instance and self.instance.status == WorkerProfile.Status.APPROVED and (
+                self.instance.latitude != attrs["latitude"] or self.instance.longitude != attrs["longitude"]
+            ):
+                raise serializers.ValidationError({"location": "Ask AIRway support to update your approved base pin."})
+        return attrs
 
     def update(self, instance, validated_data):
         user_data = validated_data.pop("user", {})

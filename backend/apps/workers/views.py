@@ -19,7 +19,8 @@ from django.utils import timezone
 
 from apps.accounts.models import Address, Referral, User
 from apps.catalog.models import Service, ServiceInspectionRate
-from apps.core.models import Zone
+from apps.core.coverage import resolve_address_zone, valid_pin
+from .eligibility import registered_pool, coverage_matrix
 from apps.bookings.models import Booking, BookingStatusHistory, BookingAssignment, BookingStartOTPException, WorkerOffer, BookingQuote, BookingWorkEvidence, Order, OrderItem, AppointmentGroup
 from apps.bookings.extra_work import WorkerExtraWorkProposalView
 from apps.notifications.models import Notification
@@ -40,8 +41,6 @@ from .models import (
     WorkerProfile,
     WorkerPayoutBank,
     WorkerService,
-    WorkerZone,
-    WorkerZoneChangeRequest,
     WorkerSchedule,
     WorkerLeave,
     WorkerDocument,
@@ -59,8 +58,6 @@ from .serializers import (
     WorkerProfileUpdateSerializer,
     WorkerDocumentSerializer,
     WorkerServiceSerializer,
-    WorkerZoneSerializer,
-    WorkerZoneChangeRequestSerializer,
     WorkerScheduleSerializer,
     WorkerLeaveSerializer,
     WorkerLeaveRequestSerializer,
@@ -69,7 +66,7 @@ from .serializers import (
 
 
 class NearbyWorkersView(APIView):
-    """Return approved, online workers assigned to the customer's saved service zone."""
+    """Return approved, online workers within range of the service pin."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -79,6 +76,8 @@ class NearbyWorkersView(APIView):
         ).select_related("zone")
 
         if address_id:
+            if not address_id.isascii() or not address_id.isdecimal() or len(address_id) > 18:
+                return Response({"detail": "Choose a valid saved address."}, status=400)
             address = addresses.filter(pk=address_id).first()
             if address is None:
                 return Response({"detail": "Saved address not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -88,29 +87,15 @@ class NearbyWorkersView(APIView):
         if address is None:
             return Response({"count": 0, "results": [], "message": "Add a saved address to check local partner availability."})
 
-        if not address.zone_id or not address.zone.is_active:
-            return Response({"count": 0, "results": [], "message": "A supported service zone has not been confirmed for this address."})
+        zone = resolve_address_zone(address)
+        if not zone:
+            return Response({"count": 0, "results": [], "message": "This address is outside current coverage."})
 
-        zone_links = (
-            WorkerZone.objects.filter(
-                zone_id=address.zone_id,
-                worker__status="approved",
-                worker__is_online=True,
-                worker__schedules__is_active=True,
-            ).exclude(worker__user=request.user)
-            .select_related("worker__user")
-            .distinct()
-        )
-
+        available, _ = coverage_matrix(address, zone)
         results = []
-        seen_worker_ids = set()
-        for zone_link in zone_links:
-            worker = zone_link.worker
-            if worker.pk in seen_worker_ids:
-                continue
-
+        for worker in registered_pool(address, zone, online_only=True).select_related("user"):
             service_rows = WorkerService.objects.filter(
-                worker=worker,
+                worker=worker, service_id__in=available,
                 service__is_active=True,
                 service__category__is_active=True,
             ).select_related("service").order_by("service__sort_order", "service__title")
@@ -128,7 +113,6 @@ class NearbyWorkersView(APIView):
                 "services": service_titles,
                 "is_online": True,
             })
-            seen_worker_ids.add(worker.pk)
 
         results.sort(key=lambda item: (item["rating"] is None, -(item["rating"] or 0)))
         return Response({"count": len(results), "results": results})
@@ -291,62 +275,24 @@ class WorkerZoneListView(APIView):
         profile = self._worker(request)
         if profile is None:
             return Response({"detail": "An approved worker profile is required."}, status=status.HTTP_403_FORBIDDEN)
-        zones = WorkerZone.objects.filter(worker=profile).select_related("zone", "zone__city")
-        return Response(WorkerZoneSerializer(zones, many=True).data)
+        return Response(WorkerProfileSerializer(profile).data["zones"])
 
     def post(self, request):
-        """Request an additional zone; active coverage changes only after admin approval."""
-        profile = self._worker(request)
-        if profile is None:
-            return Response({"detail": "An approved worker profile is required."}, status=status.HTTP_403_FORBIDDEN)
-        try:
-            zone = Zone.objects.get(pk=int(request.data.get("zone")), is_active=True)
-        except (Zone.DoesNotExist, ValueError, TypeError):
-            return Response({"zone": ["Select a valid active zone."]}, status=status.HTTP_400_BAD_REQUEST)
-        if WorkerZone.objects.filter(worker=profile, zone=zone).exists():
-            return Response({"detail": "This zone is already approved for your profile."}, status=status.HTTP_409_CONFLICT)
-        if WorkerZoneChangeRequest.objects.filter(worker=profile, zone=zone, status=WorkerZoneChangeRequest.Status.PENDING).exists():
-            return Response({"detail": "A request for this zone is already awaiting review."}, status=status.HTTP_409_CONFLICT)
-        serializer = WorkerZoneChangeRequestSerializer(data={
-            "zone": zone.pk, "action": WorkerZoneChangeRequest.Action.ADD,
-            "worker_note": str(request.data.get("worker_note", "")).strip(),
-        })
-        serializer.is_valid(raise_exception=True)
-        obj = serializer.save(worker=profile)
-        return Response(WorkerZoneChangeRequestSerializer(obj).data, status=status.HTTP_202_ACCEPTED)
+        return Response({"detail": "Your registered map pin sets your service radius automatically."}, status=410)
 
 
 class WorkerZoneChangeRequestListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        try:
-            profile = request.user.worker_profile
-        except WorkerProfile.DoesNotExist:
-            return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
-        requests = WorkerZoneChangeRequest.objects.filter(worker=profile).select_related("zone", "reviewed_by")
-        return Response(WorkerZoneChangeRequestSerializer(requests, many=True).data)
+        return Response([])
 
 
 class WorkerZoneDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def delete(self, request, zone_id):
-        try:
-            profile = request.user.worker_profile
-        except WorkerProfile.DoesNotExist:
-            return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
-        if profile.status != WorkerProfile.Status.APPROVED:
-            return Response({"detail": "An approved worker profile is required."}, status=status.HTTP_403_FORBIDDEN)
-        zone_link = WorkerZone.objects.filter(worker=profile, zone_id=zone_id).select_related("zone").first()
-        if zone_link is None:
-            return Response({"detail": "Approved zone not found."}, status=status.HTTP_404_NOT_FOUND)
-        if WorkerZoneChangeRequest.objects.filter(worker=profile, zone_id=zone_id, status=WorkerZoneChangeRequest.Status.PENDING).exists():
-            return Response({"detail": "A change request for this zone is already awaiting review."}, status=status.HTTP_409_CONFLICT)
-        obj = WorkerZoneChangeRequest.objects.create(
-            worker=profile, zone=zone_link.zone, action=WorkerZoneChangeRequest.Action.REMOVE,
-        )
-        return Response(WorkerZoneChangeRequestSerializer(obj).data, status=status.HTTP_202_ACCEPTED)
+        return Response({"detail": "Your registered map pin sets your service radius automatically."}, status=410)
 
 
 class WorkerScheduleListView(APIView):
@@ -527,9 +473,7 @@ class WorkerOnboardingView(APIView):
             # Multipart requests encode repeated list fields as QueryDict values.
             # getlist() preserves every selected ID; JSON requests keep their native lists.
             service_values = data.getlist("services") if hasattr(data, "getlist") else data.get("services")
-            zone_values = data.getlist("zones") if hasattr(data, "getlist") else data.get("zones")
             service_ids = self._list_value(service_values, "services")
-            zone_ids = self._list_value(zone_values, "zones")
             import json
             raw_capabilities = data.get("service_capabilities", {})
             if isinstance(raw_capabilities, str):
@@ -569,13 +513,9 @@ class WorkerOnboardingView(APIView):
             services = list(Service.objects.filter(
                 pk__in=service_ids, is_active=True, category__is_active=True
             ))
-            zones = list(Zone.objects.filter(
-                pk__in=zone_ids, is_active=True, city__is_active=True
-            ))
             if len(services) != len(service_ids):
                 return Response({"services": ["One or more selected services are invalid or inactive."]}, status=400)
-            if len(zones) != len(zone_ids):
-                return Response({"zones": ["One or more selected service areas are invalid or inactive."]}, status=400)
+
 
             experience = int(data.get("experience_years", 0) or 0)
             if experience < 0 or experience > 60:
@@ -623,18 +563,14 @@ class WorkerOnboardingView(APIView):
         try:
             latitude = Decimal(str(data.get("latitude"))) if data.get("latitude") not in (None, "") else None
             longitude = Decimal(str(data.get("longitude"))) if data.get("longitude") not in (None, "") else None
-            if (latitude is None) != (longitude is None):
+            if not valid_pin(latitude, longitude):
                 raise ValueError
             if latitude is not None and not (Decimal("-90") <= latitude <= Decimal("90")):
                 raise ValueError
             if longitude is not None and not (Decimal("-180") <= longitude <= Decimal("180")):
                 raise ValueError
         except Exception:
-            return Response({"location": ["Provide valid GPS coordinates together."]}, status=400)
-
-        # Residential GPS and professional working areas are different concepts.
-        # The worker explicitly selects one or more service zones above. Never
-        # replace that selection with a single nearest zone derived from home GPS.
+            return Response({"location": ["Pin your registered address on the map."]}, status=400)
 
         referral_code = str(data.get("referral_code") or "").strip().upper()
         referral_referrer = None
@@ -688,9 +624,6 @@ class WorkerOnboardingView(APIView):
                 experience_years=service_experience.get(service.pk, experience),
             )
             for service in services
-        ])
-        WorkerZone.objects.bulk_create([
-            WorkerZone(worker=profile, zone=zone) for zone in zones
         ])
         WorkerSchedule.objects.bulk_create([
             WorkerSchedule(
@@ -1450,16 +1383,13 @@ class WorkerJobLocationUpdateView(APIView):
 class WorkerJobAcceptView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, job_id):
-        try:
-            profile = request.user.worker_profile
-        except WorkerProfile.DoesNotExist:
-            return Response(
-                {"detail": "No worker profile found."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        assign, booking = _get_assignment_and_booking(job_id, profile)
+        # Older clients also expose an acceptance route for a pre-assigned job.
+        assign = BookingAssignment.objects.select_for_update().select_related("booking").filter(
+            pk=job_id, worker__user=request.user,
+        ).first()
+        booking = assign.booking if assign else None
         if not booking:
             return Response(
                 {"detail": "Job not found."},
@@ -1472,6 +1402,14 @@ class WorkerJobAcceptView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if assign.accepted_at:
+            return Response({"detail": "Job already accepted.", "status": booking.status})
+        from apps.bookings.dispatcher import DispatcherService
+        profile = WorkerProfile.objects.select_for_update().get(pk=assign.worker_id)
+        if not profile.is_online or profile.status != WorkerProfile.Status.APPROVED:
+            return Response({"detail": "Go online with an approved profile to accept."}, status=409)
+        if profile.pk not in DispatcherService.appointment_worker_ids([booking], booking.scheduled_at):
+            return Response({"detail": "This visit is no longer available for your location or schedule."}, status=409)
         assign.accepted_at = timezone.now()
         assign.save(update_fields=["accepted_at"])
 
@@ -2566,29 +2504,18 @@ class WorkerStatusUpdateView(APIView):
             has_service = profile.worker_services.filter(
                 service__is_active=True, service__category__is_active=True
             ).exists()
-            has_zone = profile.worker_zones.filter(
-                zone__is_active=True, zone__city__is_active=True
-            ).exists()
+            has_base = valid_pin(profile.latitude, profile.longitude)
             has_schedule = profile.schedules.filter(is_active=True).exists()
-            if not all((has_service, has_zone, has_schedule)):
+            if not all((has_service, has_base, has_schedule)):
                 return Response(
-                    {"detail": "Add at least one active service, service area, and working-hours schedule before going online."},
+                    {"detail": "Check your registered map pin, approved services and working hours before going online."},
                     status=status.HTTP_409_CONFLICT,
                 )
 
         with transaction.atomic():
             profile.is_online = online
             profile.save(update_fields=["is_online", "updated_at"])
-            if not online:
-                # Going offline means no more pending requests or repeat alerts.
-                # Accepted assignments are untouched and remain available in Jobs.
-                WorkerOffer.objects.filter(
-                    worker=profile,
-                    status=WorkerOffer.Status.PENDING,
-                ).update(
-                    status=WorkerOffer.Status.WITHDRAWN,
-                    responded_at=timezone.now(),
-                )
+            # Offline workers still receive and keep eligible offers until expiry.
         return Response({"is_online": profile.is_online})
 
 
@@ -2793,12 +2720,8 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
             from apps.bookings.dispatcher import DispatcherService
             from apps.workers.eligibility import required_worker_gender_for_booking
             for booking in bookings:
-                zone = booking.address.zone if booking.address_id else None
-                if not (
-                    booking.service.is_active and booking.service.category.is_active
-                    and zone and zone.is_active and zone.city.is_active
-                ):
-                    return Response({"detail": "A service or booking area is no longer active."}, status=status.HTTP_409_CONFLICT)
+                if not booking.address_id:
+                    return Response({"detail": "The service address is unavailable."}, status=409)
                 duration = (
                     booking.variant.duration_minutes
                     if booking.variant_id and booking.variant.duration_minutes
@@ -2813,7 +2736,9 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                     return Response({"detail": "A service has an invalid professional preference."}, status=status.HTTP_409_CONFLICT)
                 eligible = DispatcherService._get_eligible_workers(
                     service=booking.service,
-                    zone=zone,
+                    address=booking.address,
+                    online_only=True,
+                    required_tasks=booking.variant.included_tasks if booking.variant_id else [],
                     scheduled_at=booking.scheduled_at,
                     duration_minutes=duration * (
                         1 if booking.service.pricing_type == "per_unit" else quantity

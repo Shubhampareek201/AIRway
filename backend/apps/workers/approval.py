@@ -2,14 +2,15 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import UserRole
+from apps.core.coverage import valid_pin
 from .models import WorkerDocument, WorkerProfile
 
 
 APPROVAL_REQUIREMENTS = {
+    "has_base": "Valid registered map pin for the 20 km service radius",
     "has_verified_id": "Verified ID (Aadhaar or other ID)",
     "has_verified_photo": "Verified profile photograph",
     "has_service": "At least one active service in an active category",
-    "has_zone": "At least one active zone in an active city",
     "has_schedule": "At least one active working schedule",
 }
 
@@ -17,6 +18,7 @@ APPROVAL_REQUIREMENTS = {
 def get_approval_requirements(worker):
     """Return authoritative approval checks using fresh database queries."""
     checks = {
+        "has_base": valid_pin(worker.latitude, worker.longitude),
         "has_verified_id": worker.documents.filter(
             doc_type__in=[
                 WorkerDocument.DocumentType.AADHAAR,
@@ -40,10 +42,6 @@ def get_approval_requirements(worker):
         "has_service": worker.worker_services.filter(
             service__is_active=True,
             service__category__is_active=True,
-        ).exists(),
-        "has_zone": worker.worker_zones.filter(
-            zone__is_active=True,
-            zone__city__is_active=True,
         ).exists(),
         "has_schedule": worker.schedules.filter(is_active=True).exists(),
     }

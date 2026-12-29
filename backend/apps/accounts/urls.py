@@ -20,6 +20,7 @@ from .views import (
     FavoriteServiceDetailView,
     ForgotPasswordView,
     GeoapifyAutocompleteView,
+    PinCoverageView,
     LocationReverseView,
     LocationSearchView,
     LoginView,
@@ -36,6 +37,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("locations/coverage/", PinCoverageView.as_view(), name="pin-coverage"),
     path("support/", SupportTicketView.as_view(), name="account-support"),
     path("register/", RegisterView.as_view(), name="register"),
     path("login/", LoginView.as_view(), name="login"),

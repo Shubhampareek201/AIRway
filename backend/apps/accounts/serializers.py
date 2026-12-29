@@ -213,6 +213,13 @@ class AddressSerializer(serializers.ModelSerializer):
     )
     is_serviceable = serializers.SerializerMethodField()
 
+    def to_representation(self, instance):
+        from apps.core.coverage import active_zones, resolve_address_zone
+        if not hasattr(self, "_active_zones"):
+            self._active_zones = list(active_zones())
+        resolve_address_zone(instance, zones=self._active_zones)
+        return super().to_representation(instance)
+
     def get_is_serviceable(self, obj):
         return bool(
             obj.zone_id

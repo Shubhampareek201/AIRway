@@ -132,6 +132,11 @@ class _AddressPickerScreenState extends State<AddressPickerScreen> {
       }
       return;
     }
+    if (widget.forBooking && address['is_serviceable'] == false) {
+      _notice(t('We do not serve this pin yet. Choose another address.',
+          'अभी इस पिन पर सेवा उपलब्ध नहीं है। दूसरा पता चुनें।'));
+      return;
+    }
     if (widget.forBooking || address['is_default'] == true) {
       _finish(AddressPickerResult(savedAddress: address));
       return;

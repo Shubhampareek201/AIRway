@@ -6,55 +6,36 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.models import Address
-from apps.workers.models import WorkerService
+from apps.workers.eligibility import coverage_matrix
+from apps.core.coverage import resolve_address_zone
 from .models import Banner, Category, FormField, Service, VehicleMake, VehicleModel
 from .serializers import BannerSerializer, CategoryTreeSerializer, ServiceSerializer, VehicleMakeSerializer, VehicleModelSerializer
 from .pricing import priced_service_ids
 
 
-def _location_from_address(request):
-    # Worker enrolment must see the complete active catalogue, including
-    # services that do not yet have an approved worker in any zone.
-    if request.query_params.get("for_worker", "").lower() == "true":
-        return None
-
+def _customer_coverage(request):
+    """Resolve one owned address once for queryset, variants, categories and banners."""
+    if hasattr(request, "_airway_coverage"):
+        return request._airway_coverage
     address_id = request.query_params.get("address_id")
+    empty = (None, set(), set())
     if not getattr(request.user, "is_authenticated", False):
         if address_id:
-            raise ValidationError({"address_id": "Sign in and select a valid saved service address."})
-        return None
-
-    addresses = Address.objects.filter(
-        user=request.user,
-        deleted_at__isnull=True,
-        zone__isnull=False,
-        zone__is_active=True,
-        zone__city__is_active=True,
-    ).select_related("zone__city")
+            raise ValidationError({"address_id": "Sign in to use a saved address."})
+        return empty
+    addresses = Address.objects.filter(user=request.user, deleted_at__isnull=True)
     if address_id:
+        if not address_id.isascii() or not address_id.isdecimal() or len(address_id) > 18:
+            raise ValidationError({"address_id": "Choose a valid address."})
         address = addresses.filter(pk=address_id).first()
+        if not address:
+            raise ValidationError({"address_id": "Choose a valid saved address."})
     else:
-        address = addresses.filter(is_default=True).first() or addresses.order_by("-id").first()
-    if address is None:
-        if address_id:
-            raise ValidationError({"address_id": "Select a valid saved service address in an active service zone."})
-        return None
-
-    return address.zone.city, address.zone
-
-
-def _enrolled_service_ids():
-    """
-    Customer catalogue visibility depends only on a worker's service enrolment.
-    Worker approval, online state, schedule, zone and city do not hide services
-    during catalogue browsing or demo testing.
-    """
-    return set(
-        WorkerService.objects.filter(
-            service__is_active=True,
-            service__category__is_active=True,
-        ).values_list("service_id", flat=True).distinct()
-    )
+        address = addresses.order_by("-is_default", "-id").first()
+    zone = resolve_address_zone(address)
+    result = (zone, *coverage_matrix(address, zone)) if zone else empty
+    request._airway_coverage = result
+    return result
 
 
 def _audience_service_ids(audience):
@@ -303,7 +284,7 @@ class CategoryListView(generics.ListAPIView):
         if _is_worker_catalogue_request(self.request):
             service_ids = None
         else:
-            service_ids = _enrolled_service_ids()
+            service_ids = _customer_coverage(self.request)[1]
         # priced_only is an explicit catalogue constraint and applies to
         # customer and worker catalogue requests alike.
         if self.request.query_params.get("priced_only", "").lower() == "true":
@@ -348,11 +329,11 @@ class ServiceListView(generics.ListAPIView):
             self.request.query_params.get("priced_only", "").lower() == "true"
         )
         context["available_service_ids"] = (
-            None if _is_worker_catalogue_request(self.request) else _enrolled_service_ids()
+            None if _is_worker_catalogue_request(self.request) else _customer_coverage(self.request)[1]
         )
-        # Do not hide package variants based on worker online state, schedule,
-        # capabilities or zone while the customer browses the demo catalogue.
-        context["available_variant_ids"] = None
+        context["available_variant_ids"] = (
+            None if _is_worker_catalogue_request(self.request) else _customer_coverage(self.request)[2]
+        )
         return context
 
     def get_queryset(self):
@@ -367,7 +348,7 @@ class ServiceListView(generics.ListAPIView):
             queryset = queryset.filter(pk__in=_customer_priced_service_ids())
 
         visible_service_ids = (
-            None if _is_worker_catalogue_request(self.request) else _enrolled_service_ids()
+            None if _is_worker_catalogue_request(self.request) else _customer_coverage(self.request)[1]
         )
         audience_ids = _audience_service_ids(self.request.query_params.get("audience"))
         if audience_ids is not None:
@@ -401,11 +382,11 @@ class ServiceDetailView(generics.RetrieveAPIView):
             self.request.query_params.get("priced_only", "").lower() == "true"
         )
         context["available_service_ids"] = (
-            None if _is_worker_catalogue_request(self.request) else _enrolled_service_ids()
+            None if _is_worker_catalogue_request(self.request) else _customer_coverage(self.request)[1]
         )
-        # Do not hide package variants based on worker online state, schedule,
-        # capabilities or zone while the customer browses the demo catalogue.
-        context["available_variant_ids"] = None
+        context["available_variant_ids"] = (
+            None if _is_worker_catalogue_request(self.request) else _customer_coverage(self.request)[2]
+        )
         return context
 
     def get_queryset(self):
@@ -422,7 +403,7 @@ class ServiceDetailView(generics.RetrieveAPIView):
         ):
             queryset = queryset.filter(pk__in=_customer_priced_service_ids())
         visible_service_ids = (
-            None if _is_worker_catalogue_request(self.request) else _enrolled_service_ids()
+            None if _is_worker_catalogue_request(self.request) else _customer_coverage(self.request)[1]
         )
         audience_ids = _audience_service_ids(self.request.query_params.get("audience"))
         if audience_ids is not None:
@@ -449,12 +430,13 @@ class BannerListView(generics.ListAPIView):
             Q(ends_at__isnull=True) | Q(ends_at__gte=now),
         ).select_related("link_service", "city")
 
-        location = _location_from_address(self.request)
-        if location is None:
-            queryset = queryset.filter(city__isnull=True)
-        else:
-            city, _zone = location
-            queryset = queryset.filter(Q(city__isnull=True) | Q(city=city))
+        zone, services, _ = _customer_coverage(self.request)
+        if zone is None:
+            return queryset.none()
+        queryset = queryset.filter(
+            Q(city__isnull=True) | Q(city=zone.city),
+            Q(link_service__isnull=True) | Q(link_service_id__in=services),
+        )
 
         return queryset.order_by("sort_order", "id")
 

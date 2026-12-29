@@ -206,7 +206,6 @@ class WorkerAppApi {
   static Future<Map<String, dynamic>> submitWorkerApplication({
     required List<int> serviceIds,
     required Map<int, List<String>> serviceCapabilities,
-    required List<int> zoneIds,
     int? experienceYears,
     Map<int, int>? serviceExperienceYears,
     String? bio,
@@ -228,14 +227,13 @@ class WorkerAppApi {
       'services': serviceIds,
       'service_capabilities': jsonEncode(serviceCapabilities.map((key, value) => MapEntry(key.toString(), value))),
       if (serviceExperienceYears != null) 'service_experience_years': jsonEncode(serviceExperienceYears.map((key, value) => MapEntry(key.toString(), value))),
-      'zones': zoneIds,
       'name': name,
       'email': email,
       'gender': gender,
       if (referralCode != null && referralCode.trim().isNotEmpty) 'referral_code': referralCode.trim().toUpperCase(),
       'residential_address': residentialAddress,
-      if (latitude != null && longitude != null) 'latitude': latitude,
-      if (latitude != null && longitude != null) 'longitude': longitude,
+      if (latitude != null && longitude != null) 'latitude': latitude.toStringAsFixed(6),
+      if (latitude != null && longitude != null) 'longitude': longitude.toStringAsFixed(6),
       'schedule': jsonEncode(schedule.map((key, value) => MapEntry(key.toString(), value))),
     };
     if (qualification != null && qualification.trim().isNotEmpty) {
@@ -382,25 +380,6 @@ class WorkerAppApi {
       pageUri = next == null || next.isEmpty ? null : baseUri.resolve(next);
     }
     return services;
-  }
-
-  static Future<List<dynamic>> fetchZones({int? cityId}) async {
-    final path = cityId == null
-        ? '/api/v1/auth/zones/'
-        : '/api/v1/auth/zones/?city_id=$cityId';
-    final result = await _authenticatedRequest(path);
-    if (result['status'] < 200 || result['status'] >= 300) {
-      throw Exception('Could not load service zones.');
-    }
-    final body = result['body'];
-    final list = body is List ? body : (body is Map ? body['results'] : null);
-    if (list is! List) {
-      throw const FormatException('Unexpected zones response');
-    }
-    return list
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList();
   }
 
   static Future<Map<String, dynamic>?> fetchWorkerApplicationStatus() async {

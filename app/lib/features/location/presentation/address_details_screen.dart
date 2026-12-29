@@ -26,6 +26,15 @@ class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
   final _scroll = ScrollController();
   late final TextEditingController _house, _landmark, _address;
   late ServicePin? _pin;
+  Future<Map<String, dynamic>?>? _coverage;
+
+  Future<Map<String, dynamic>?> _checkArea(ServicePin pin) async {
+    try {
+      return await LocationApi.coverage(pin.point.latitude, pin.point.longitude);
+    } catch (_) {
+      return null;
+    }
+  }
   late String _label;
   Map<String, dynamic>? _created;
   bool _saving = false;
@@ -39,6 +48,7 @@ class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
   void initState() {
     super.initState();
     _pin = widget.pin;
+    if (_pin != null) _coverage = _checkArea(_pin!);
     final existing = widget.existingAddress;
     _house = TextEditingController(text: '${existing?['house_details'] ?? ''}');
     _landmark = TextEditingController(text: '${existing?['landmark'] ?? ''}');
@@ -96,6 +106,7 @@ class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
     }
     setState(() {
       _pin = pin;
+      _coverage = _checkArea(pin);
       _error = null;
     });
   }
@@ -126,6 +137,19 @@ class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
       _error = null;
     });
     try {
+      if (widget.forBooking) {
+        final area = await (_coverage ??= _checkArea(pin));
+        if (!mounted) return;
+        if (area?['is_serviceable'] != true) {
+          setState(() {
+            if (area == null) _coverage = null;
+            _error = area == null
+                ? t('Could not check this pin. Please retry.', 'पिन की जाँच नहीं हो पाई। फिर कोशिश करें।')
+                : t('Choose an address in a supported area.', 'सेवा क्षेत्र के अंदर कोई पता चुनें।');
+          });
+          return;
+        }
+      }
       final data = <String, dynamic>{
         'label': _label,
         'house_details': _house.text.trim(),
@@ -219,6 +243,24 @@ class _AddressDetailsScreenState extends State<AddressDetailsScreen> {
                   : pin.address.isEmpty ? t('Pin set on the map', 'मैप पर पिन लगा है') : pin.address,
                   maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 13, color: LocationLook.muted, height: 1.35)),
+              if (pin != null) FutureBuilder<Map<String, dynamic>?>(
+                future: _coverage,
+                builder: (context, snapshot) {
+                  final area = snapshot.data;
+                  final inside = area?['is_serviceable'] == true;
+                  final text = snapshot.connectionState == ConnectionState.waiting
+                      ? t('Checking service area…', 'सेवा क्षेत्र की जाँच हो रही है…')
+                      : area == null ? t('Coverage unconfirmed', 'सेवा क्षेत्र की पुष्टि बाकी है')
+                      : inside ? t('In service area · ${area['zone_name']}', 'सेवा क्षेत्र · ${area['zone_name']}')
+                      : widget.forBooking ? t('Outside service area · Change pin', 'सेवा क्षेत्र से बाहर · पिन बदलें')
+                      : t('You can save this address. Booking is unavailable here.',
+                          'पता सेव कर सकते हैं। यहाँ अभी बुकिंग उपलब्ध नहीं है।');
+                  return Padding(padding: const EdgeInsets.only(top: 6),
+                    child: Semantics(liveRegion: true, child: Text(text,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+                        color: inside ? LocationLook.forest : LocationLook.muted))));
+                },
+              ),
             ])),
             const SizedBox(width: 8),
             Text(pin == null ? t('Set pin', 'चुनें') : t('Change', 'बदलें'),

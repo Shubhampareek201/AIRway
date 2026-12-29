@@ -403,6 +403,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                               ),
                             ),
                         ],
+                        if (offer.baseDistanceKm != null)
+                          WorkerInfo(Icons.radar_rounded, t('Within ${offer.baseDistanceKm} km of your registered pin',
+                              'आपके पिन से ${offer.baseDistanceKm} किमी के अंदर')),
                         if (offer.serviceAddress?.isNotEmpty == true) ...[
                           WorkerInfo(Icons.location_on_outlined, offer.serviceAddress!),
                           TextButton.icon(
@@ -445,7 +448,30 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                     onPressed: responding || expired || !offer.canDecline ? null : () => respond(false),
                     child: Text(t('Decline', 'मना करें')),
                   ),
-                  FilledButton(
+                  if (offer.requiresOnline)
+                    FilledButton(
+                      onPressed: responding || expired ? null : () async {
+                        setDialogState(() => responding = true);
+                        await _toggleAvailability(true);
+                        if (!dialogContext.mounted) return;
+                        final matches = _offers.where((item) => item.id == offer.id);
+                        if (matches.isEmpty || matches.first.currentStatus != WorkerOffer.pending) {
+                          Navigator.pop(dialogContext);
+                          return;
+                        }
+                        setDialogState(() {
+                          offer = matches.first;
+                          responding = false;
+                          if (offer.requiresOnline) {
+                            responseError = t('Could not go online. Please try again.',
+                                'ऑनलाइन नहीं हो सके। फिर कोशिश करें।');
+                          }
+                        });
+                      },
+                      child: Text(t('Go online to accept', 'स्वीकारने के लिए ऑनलाइन हों')),
+                    )
+                  else
+                    FilledButton(
                     onPressed: responding || expired || !offer.canAccept || offer.workerPayout == null
                         ? null : () => respond(true),
                     child: responding
@@ -598,6 +624,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             phone: _profile!.phone,
             bank: _profile!.bank,
             isOnline: actual,
+            hasBasePin: _profile!.hasBasePin,
             ratingAvg: _profile!.ratingAvg,
             experienceYears: _profile!.experienceYears,
             rejectionReason: _profile!.rejectionReason,
@@ -617,6 +644,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(actual ? 'You are now online' : 'You are now offline')),
         );
+        await _refresh();
       }
     } catch (e) {
       if (mounted) {
@@ -921,7 +949,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               icon: Icons.event_available_outlined, title: t('No jobs scheduled today', 'आज कोई काम तय नहीं है'),
               subtitle: profile.isOnline
                   ? t('New requests will appear here.', 'नई रिक्वेस्ट यहाँ दिखेंगी।')
-                  : t('Go online to receive requests.', 'रिक्वेस्ट पाने के लिए ऑनलाइन हों।'),
+                  : t('You still get alerts. Go online to accept a job.', 'अलर्ट मिलते रहेंगे। काम स्वीकारने के लिए ऑनलाइन हों।'),
             )
           else
             ...today.map(_buildJobPreview),
@@ -1607,7 +1635,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         key: const PageStorageKey('worker-details'),
         leading: const WorkerIcon(Icons.badge_outlined),
         title: Text(t('Work profile', 'वर्क प्रोफ़ाइल')),
-        subtitle: Text(t('Rating, documents and service areas', 'रेटिंग, दस्तावेज़ और सेवा क्षेत्र')),
+        subtitle: Text(t('Rating, documents and main address', 'रेटिंग, दस्तावेज़ और मुख्य पता')),
         children: [
           _detailTile(Icons.star_outline_rounded, t('Rating', 'रेटिंग'), profile.ratingAvg == null ? t('Not rated yet', 'अभी रेटिंग नहीं') : profile.ratingAvg!.toStringAsFixed(1)),
           _detailTile(Icons.work_history_outlined, t('Experience', 'अनुभव'), t('${profile.experienceYears ?? 0} years', '${profile.experienceYears ?? 0} वर्ष')),
@@ -1626,7 +1654,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               return '$type: $status';
             }).join(', '),
           ),
-          if (profile.zones.isNotEmpty) _detailTile(Icons.map_outlined, t('Service areas', 'सेवा क्षेत्र'), profile.zones.join(', ')),
+          _detailTile(Icons.map_outlined, t('Service radius', 'सेवा की दूरी'),
+              !profile.hasBasePin
+                  ? t('Contact support to register your map pin', 'मैप पिन जोड़ने के लिए सपोर्ट से संपर्क करें')
+                  : [if (profile.zones.isNotEmpty) profile.zones.first,
+               t('20 km from registered pin', 'रजिस्टर्ड पिन से 20 किमी')].join(' · ')),
           if (profile.schedules.isNotEmpty) _detailTile(
             Icons.schedule_outlined,
             t('Working hours', 'कार्य समय'),
@@ -1767,8 +1799,10 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               Text(online ? t('Online', 'ऑनलाइन') : t('Offline', 'ऑफ़लाइन'),
                   style: WorkerLook.heading.copyWith(color: online ? Colors.white : WorkerLook.forest)),
               const SizedBox(height: 2),
-              Text(online ? t('Ready for new requests', 'नई रिक्वेस्ट के लिए उपलब्ध')
-                  : t('Go online to receive requests', 'रिक्वेस्ट पाने के लिए ऑनलाइन हों'),
+              Text(!profile.hasBasePin
+                  ? t('Contact support to register a pin for job alerts', 'रिक्वेस्ट के लिए सपोर्ट से अपना पिन जुड़वाएँ')
+                  : online ? t('Ready for new requests', 'नई रिक्वेस्ट के लिए उपलब्ध')
+                  : t('Alerts on · Go online to accept', 'अलर्ट चालू · स्वीकारने के लिए ऑनलाइन हों'),
                   style: WorkerLook.small.copyWith(color: online ? Colors.white : WorkerLook.muted)),
             ])),
             const SizedBox(width: 8),
@@ -1863,6 +1897,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           WorkerInfo(Icons.schedule_rounded, '$when · ${offer.expectedDurationMinutes} ${t('min', 'मिनट')}'),
           if (offer.expiresAt != null || offer.scheduledAt != null)
             WorkerOfferClock(deadline: offer.expiresAt ?? offer.scheduledAt!),
+          if (offer.baseDistanceKm != null)
+            WorkerInfo(Icons.radar_rounded, t('Within ${offer.baseDistanceKm} km of your registered pin',
+                'आपके पिन से ${offer.baseDistanceKm} किमी के अंदर')),
           if (address.isNotEmpty) WorkerInfo(Icons.location_on_outlined, address, lines: 2),
           if (offer.bookingNotes?.trim().isNotEmpty == true)
             WorkerInfo(Icons.message_outlined, offer.bookingNotes!, lines: 2),
@@ -1888,7 +1925,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 onPressed: () => _respondToOfferFromHome(offer, accept: false),
                 child: Text(t('Decline', 'मना करें')),
               ) : null,
-              primary: FilledButton(
+              primary: offer.requiresOnline ? FilledButton(
+                onPressed: _availabilitySaving ? null : () => _toggleAvailability(true),
+                child: Text(t('Go online to accept', 'स्वीकारने के लिए ऑनलाइन हों'),
+                    textAlign: TextAlign.center),
+              ) : FilledButton(
                 onPressed: offer.canAccept && payout != null
                     ? () => _respondToOfferFromHome(offer, accept: true) : null,
                 child: Text(payout == null ? t('Payout pending', 'कमाई तय नहीं')

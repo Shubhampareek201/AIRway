@@ -67,6 +67,7 @@ class WorkerProfile {
   final String? name;
   final String? phone;
   final WorkerBank? bank;
+  final bool hasBasePin;
   final bool isOnline;
   final double? ratingAvg;
   final int? experienceYears;
@@ -89,6 +90,7 @@ class WorkerProfile {
     this.name,
     this.phone,
     this.bank,
+    this.hasBasePin = false,
     required this.isOnline,
     this.ratingAvg,
     this.experienceYears,
@@ -113,6 +115,7 @@ class WorkerProfile {
       name: map['name'] as String?,
       phone: map['phone'] as String?,
       bank: map['payout_bank'] is Map ? WorkerBank.fromMap(map['payout_bank'] as Map) : null,
+      hasBasePin: map['latitude'] != null && map['longitude'] != null,
       isOnline: _workerBool(map['is_online']),
       ratingAvg: _parseWorkerRating(map['rating_avg']),
       experienceYears: map['experience_years'] as int?,
@@ -185,6 +188,8 @@ class WorkerOffer {
   final List<Map<String, dynamic>> addons;
   final int quantity;
   final double? workerPayout;
+  final int? baseDistanceKm;
+  final bool requiresOnline;
   final bool canAccept;
   final bool canDecline;
   final bool canWithdraw;
@@ -219,6 +224,8 @@ class WorkerOffer {
     this.addons = const [],
     this.quantity = 1,
     this.workerPayout,
+    this.baseDistanceKm,
+    this.requiresOnline = false,
     required this.canAccept,
     required this.canDecline,
     required this.canWithdraw,
@@ -267,6 +274,8 @@ class WorkerOffer {
       addons: (map['addons'] as List? ?? []).map((e) => Map<String, dynamic>.from(e)).toList(),
       quantity: int.tryParse(map['quantity']?.toString() ?? '1') ?? 1,
       workerPayout: double.tryParse(map['worker_payout']?.toString() ?? ''),
+      baseDistanceKm: map['base_distance_km'] as int?,
+      requiresOnline: map['requires_online'] == true,
       canAccept: map['can_accept'] as bool? ?? false,
       canDecline: map['can_decline'] as bool? ?? false,
       canWithdraw: map['can_withdraw'] as bool? ?? false,

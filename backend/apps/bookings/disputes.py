@@ -338,7 +338,7 @@ class BookingDisputeReworkDecisionView(APIView):
         locked_worker = WorkerProfile.objects.select_for_update().get(pk=proposal.worker_id)
         eligible = DispatcherService._get_eligible_workers(
             service=original.service,
-            zone=original.address.zone,
+            address=original.address, online_only=True,
             scheduled_at=proposal.scheduled_at,
             duration_minutes=duration,
             exclude_booking_id=original.pk,

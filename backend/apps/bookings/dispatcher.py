@@ -18,15 +18,15 @@ class DispatcherService:
 
     Eligibility:
     - Worker profile is APPROVED
-    - Worker is ONLINE
+    - Worker may be offline for alerts and must be online to accept
     - Worker offers the required service
-    - Worker is in the same zone as booking address
+    - Registered base is within 20 km of the covered service address
     - Worker schedule covers the booking time
     - Worker has no blocking leave for the time
     - Worker doesn't have overlapping bookings
 
     Dispatch Flow:
-    1. Find every worker who passes service, zone, approval, online, schedule,
+    1. Find every worker who passes service, radius, approval, schedule,
        leave, gender, skill and booking-conflict checks.
     2. Create an offer for every matching worker in one dispatch pass.
     3. Notify all offered workers; the first valid acceptance wins atomically.
@@ -121,7 +121,7 @@ class DispatcherService:
             return []
         candidates = cls._get_eligible_workers(
             service=booking.service,
-            zone=booking.address.zone if booking.address_id else None,
+            address=booking.address,
             scheduled_at=booking.scheduled_at,
             duration_minutes=duration * duration_multiplier,
             drop_scheduled_at=booking.drop_scheduled_at if booking.booking_mode == booking.BookingMode.PICKUP_DROP else None,
@@ -136,8 +136,8 @@ class DispatcherService:
         ).values_list("worker_id", flat=True))
         candidates = [worker for worker in candidates if worker.pk not in already_offered]
         # Launch policy: offer every currently eligible professional at once.
-        # Eligibility already enforces the exact requested service, zone, schedule,
-        # worker approval/online state, leave and booking-conflict constraints.
+        # Eligibility already enforces the exact requested service, radius, schedule,
+        # worker approval, leave and booking-conflict constraints.
         # Skill breadth is not a reason to hide an otherwise qualified worker.
         # Keep explicit batch_size support for controlled internal dispatches.
         if batch_size is not None:
@@ -154,6 +154,109 @@ class DispatcherService:
         )
 
     @classmethod
+    def appointment_worker_ids(cls, bookings, scheduled_at, *, drop_times=None):
+        """Require one worker for the entire visit before charging, moving or dispatching it."""
+        from apps.bookings.models import Booking, BookingAssignment
+        from apps.workers.models import WorkerProfile
+        from apps.workers.eligibility import required_worker_gender_for_booking
+        from apps.availability.models import WorkerBlockedSlot
+        from apps.bookings.services import _intervals_overlap
+
+        if not scheduled_at or scheduled_at <= timezone.now():
+            return []
+        common_worker_ids = None
+        group_duration = 0
+        for booking in bookings:
+            duration = (
+                booking.variant.duration_minutes
+                if booking.variant_id and booking.variant.duration_minutes
+                else booking.service.duration_minutes
+            ) or 60
+            quantity = max(int((booking.pricing_snapshot or {}).get("quantity", 1) or 1), 1)
+            duration *= 1 if booking.service.pricing_type == "per_unit" else quantity
+            group_duration += duration + max(int(booking.service.buffer_minutes or 0), 0)
+            try:
+                gender = required_worker_gender_for_booking(
+                    booking.service, booking.customer_answers
+                )
+            except ValueError:
+                logger.exception("Invalid worker preference for booking %s", booking.pk)
+                return []
+            candidates = cls._get_eligible_workers(
+                service=booking.service,
+                address=booking.address,
+                scheduled_at=scheduled_at,
+                duration_minutes=duration,
+                drop_scheduled_at=(
+                    (drop_times or {}).get(booking.pk, booking.drop_scheduled_at)
+                    if booking.booking_mode == Booking.BookingMode.PICKUP_DROP else None
+                ),
+                exclude_booking_id=booking.pk,
+                exclude_customer_id=booking.customer_id,
+                required_gender=gender,
+                required_tasks=(booking.variant.included_tasks if booking.variant_id else []),
+            )
+            candidate_ids = set(candidates.values_list("pk", flat=True))
+            common_worker_ids = (
+                candidate_ids if common_worker_ids is None
+                else common_worker_ids.intersection(candidate_ids)
+            )
+            if not common_worker_ids:
+                break
+
+        if not common_worker_ids:
+            return []
+
+        # The combined appointment must fit inside one worker shift and must
+        # not overlap blocked time or another assigned job.
+        start_at = scheduled_at
+        end_at = start_at + timedelta(minutes=max(group_duration, 1))
+        local_start = timezone.localtime(start_at)
+        local_end = timezone.localtime(end_at)
+        if local_start.date() != local_end.date():
+            return []
+
+        eligible_ids = []
+        active_statuses = (
+            Booking.Status.ASSIGNED, Booking.Status.CONFIRMED,
+            Booking.Status.IN_PROGRESS,
+        )
+        for worker in WorkerProfile.objects.filter(pk__in=common_worker_ids).prefetch_related("schedules", "leaves"):
+            if not worker.schedules.filter(
+                weekday=local_start.weekday(),
+                is_active=True,
+                start_time__lte=local_start.time(),
+                end_time__gte=local_end.time(),
+            ).exists():
+                continue
+            if WorkerBlockedSlot.objects.filter(
+                worker=worker.user, start_at__lt=end_at, end_at__gt=start_at
+            ).exists() or worker.leaves.filter(
+                status="approved", start_at__lt=end_at, end_at__gt=start_at
+            ).exists():
+                continue
+
+            conflict = False
+            assignments = BookingAssignment.objects.filter(
+                worker=worker, booking__status__in=active_statuses,
+            ).exclude(booking_id__in=[booking.pk for booking in bookings]).select_related(
+                "booking__service", "booking__variant",
+            )
+            for assignment in assignments:
+                existing = assignment.booking
+                occupied = cls._assigned_booking_intervals(existing)
+                if any(
+                    _intervals_overlap((start_at, end_at), current)
+                    for current in occupied
+                ):
+                    conflict = True
+                    break
+            if not conflict:
+                eligible_ids.append(worker.pk)
+
+        return eligible_ids
+
+    @classmethod
     @transaction.atomic
     def dispatch_appointment_group(cls, group, parent_order):
         """Offer one appointment to workers qualified and available for every service in it."""
@@ -163,10 +266,6 @@ class DispatcherService:
             DispatchConfiguration,
         )
         from apps.workers.models import WorkerProfile
-        from apps.workers.eligibility import required_worker_gender_for_booking
-        from apps.availability.models import WorkerBlockedSlot
-        from apps.bookings.services import _booking_intervals, _intervals_overlap
-        from apps.payments.models import Payment
 
         group = AppointmentGroup.objects.select_for_update().get(pk=group.pk)
         if not DispatcherService.has_verified_worker_payment(order=parent_order):
@@ -211,100 +310,7 @@ class DispatcherService:
         if not config.is_enabled:
             return []
 
-        common_worker_ids = None
-        group_duration = 0
-        for booking in bookings:
-            zone = booking.address.zone if booking.address_id else None
-            duration = (
-                booking.variant.duration_minutes
-                if booking.variant_id and booking.variant.duration_minutes
-                else booking.service.duration_minutes
-            ) or 60
-            quantity = max(int((booking.pricing_snapshot or {}).get("quantity", 1) or 1), 1)
-            duration *= 1 if booking.service.pricing_type == "per_unit" else quantity
-            group_duration += duration + max(int(booking.service.buffer_minutes or 0), 0)
-            try:
-                gender = required_worker_gender_for_booking(
-                    booking.service, booking.customer_answers
-                )
-            except ValueError:
-                logger.exception("Invalid worker preference for booking %s", booking.pk)
-                return []
-            candidates = cls._get_eligible_workers(
-                service=booking.service,
-                zone=zone,
-                scheduled_at=group.scheduled_at,
-                duration_minutes=duration,
-                drop_scheduled_at=(
-                    booking.drop_scheduled_at
-                    if booking.booking_mode == Booking.BookingMode.PICKUP_DROP else None
-                ),
-                exclude_booking_id=booking.pk,
-                exclude_customer_id=booking.customer_id,
-                required_gender=gender,
-                priority_order=config.priority_order,
-                required_tasks=(booking.variant.included_tasks if booking.variant_id else []),
-            )
-            candidate_ids = set(candidates.values_list("pk", flat=True))
-            common_worker_ids = (
-                candidate_ids if common_worker_ids is None
-                else common_worker_ids.intersection(candidate_ids)
-            )
-            if not common_worker_ids:
-                break
-
-        if not common_worker_ids:
-            cls._notify_dispatch_exhausted(bookings[0], order=parent_order)
-            return []
-
-        # The combined appointment must fit inside one worker shift and must
-        # not overlap blocked time or another assigned job.
-        start_at = group.scheduled_at
-        end_at = start_at + timedelta(minutes=max(group_duration, 1))
-        local_start = timezone.localtime(start_at)
-        local_end = timezone.localtime(end_at)
-        if local_start.date() != local_end.date():
-            cls._notify_dispatch_exhausted(bookings[0], order=parent_order)
-            return []
-
-        eligible_ids = []
-        active_statuses = (
-            Booking.Status.ASSIGNED, Booking.Status.CONFIRMED,
-            Booking.Status.IN_PROGRESS,
-        )
-        for worker in WorkerProfile.objects.filter(pk__in=common_worker_ids).prefetch_related("schedules", "leaves"):
-            if not worker.schedules.filter(
-                weekday=local_start.weekday(),
-                is_active=True,
-                start_time__lte=local_start.time(),
-                end_time__gte=local_end.time(),
-            ).exists():
-                continue
-            if WorkerBlockedSlot.objects.filter(
-                worker=worker.user, start_at__lt=end_at, end_at__gt=start_at
-            ).exists() or worker.leaves.filter(
-                status="approved", start_at__lt=end_at, end_at__gt=start_at
-            ).exists():
-                continue
-
-            conflict = False
-            assignments = BookingAssignment.objects.filter(
-                worker=worker, booking__status__in=active_statuses,
-            ).exclude(booking__appointment_group=group).select_related(
-                "booking__service", "booking__variant",
-            )
-            for assignment in assignments:
-                existing = assignment.booking
-                occupied = cls._assigned_booking_intervals(existing)
-                if any(
-                    _intervals_overlap((start_at, end_at), current)
-                    for current in occupied
-                ):
-                    conflict = True
-                    break
-            if not conflict:
-                eligible_ids.append(worker.pk)
-
+        eligible_ids = cls.appointment_worker_ids(bookings, group.scheduled_at)
         candidates = list(
             WorkerProfile.objects.filter(pk__in=eligible_ids)
             .order_by(*cls._priority_ordering(config.priority_order))
@@ -622,6 +628,8 @@ class DispatcherService:
                 + (f"• Your earning: ₹{worker_payout}" if worker_payout is not None
                    else "• Your earning is not configured yet; open AIRway for details.")
             )
+            if not worker.is_online:
+                notification_body += " • Go online to accept."
             Notification.objects.create(
                 user=worker.user,
                 type=Notification.Type.WORKER_OFFER,
@@ -783,10 +791,10 @@ class DispatcherService:
 
     @classmethod
     def _get_eligible_workers(
-        cls, service, zone, scheduled_at, duration_minutes,
+        cls, service, address, scheduled_at, duration_minutes,
         drop_scheduled_at=None, exclude_booking_id=None,
         exclude_customer_id=None, required_gender=None, priority_order=None,
-        required_tasks=None,
+        required_tasks=None, online_only=False,
     ):
         """Return workers who can cover every visit without a schedule or job conflict."""
         from apps.workers.models import WorkerProfile
@@ -795,11 +803,11 @@ class DispatcherService:
         from apps.bookings.models import Booking, BookingAssignment
         from apps.bookings.services import _booking_intervals, _intervals_overlap
 
-        if not scheduled_at or not zone or not zone.is_active or not zone.city.is_active:
+        if not scheduled_at or not address:
             return WorkerProfile.objects.none()
 
         eligible_workers = eligible_workers_for_service(
-            service, zone=zone, required_tasks=required_tasks,
+            service, address=address, required_tasks=required_tasks, online_only=online_only,
         )
         if required_gender:
             eligible_workers = eligible_workers.filter(gender=required_gender)

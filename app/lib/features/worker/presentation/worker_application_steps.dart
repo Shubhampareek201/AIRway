@@ -7,7 +7,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
       WorkerApplicationStep.photo => _existing ? t('Your profile photo', 'आपकी प्रोफ़ाइल फ़ोटो')
           : t('Your profile', 'आपकी प्रोफ़ाइल'),
       WorkerApplicationStep.services => t('Services & skills', 'सेवाएँ और कौशल'),
-      WorkerApplicationStep.zones => t('Address & work areas', 'पता और कार्य क्षेत्र'),
+      WorkerApplicationStep.base => t('Main address', 'मुख्य पता'),
       WorkerApplicationStep.schedule => t('Weekly availability', 'साप्ताहिक समय'),
       WorkerApplicationStep.idDocument => _existing ? t('Identity document', 'पहचान पत्र')
           : t('Identity & payout', 'पहचान और भुगतान'),
@@ -24,8 +24,8 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
               'सरकारी पहचान पत्र वाला नाम लिखें। पाँचवें चरण में पहचान पत्र चाहिए।'),
       WorkerApplicationStep.services => t('Select the jobs you can do. Add specific skills where available.',
           'जो काम आप कर सकते हैं उन्हें चुनें। उपलब्ध कौशल भी जोड़ सकते हैं।'),
-      WorkerApplicationStep.zones => t('Your home address and the places you work can be different.',
-          'घर का पता और काम करने के क्षेत्र अलग हो सकते हैं।'),
+      WorkerApplicationStep.base => t('Choose the address you usually start work from.',
+          'वह पता चुनें जहाँ से आप आमतौर पर काम शुरू करते हैं।'),
       WorkerApplicationStep.schedule => t('Choose the days and times you can take bookings.',
           'बुकिंग लेने के लिए दिन और समय चुनें।'),
       WorkerApplicationStep.idDocument => _replacing
@@ -42,7 +42,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
   IconData get _icon => switch (_step) {
     WorkerApplicationStep.photo => Icons.person_outline_rounded,
     WorkerApplicationStep.services => Icons.handyman_outlined,
-    WorkerApplicationStep.zones => Icons.map_outlined,
+    WorkerApplicationStep.base => Icons.map_outlined,
     WorkerApplicationStep.schedule => Icons.calendar_month_outlined,
     WorkerApplicationStep.idDocument => Icons.badge_outlined,
     WorkerApplicationStep.review => Icons.fact_check_outlined,
@@ -61,7 +61,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
     return TextField(
       key: _anchor(key), controller: _inputs[key], keyboardType: type,
       onChanged: (text) {
-        if (key != 'zoneSearch') _dirty = true;
+        _dirty = true;
         if (_errors.containsKey(key)) _change(() => _errors.remove(key));
         changed?.call(text);
       },
@@ -181,81 +181,42 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
     ];
   }
 
-  String _zoneName(Map<String, dynamic> zone) =>
-      [zone['name'], zone['city_name']].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
-
   List<Widget> _areaFields() {
     final t = AirwayText.tr;
-    final query = _value('zoneSearch').toLowerCase();
-    final matches = _zones.where((z) => _zoneName(z).toLowerCase().contains(query)).toList();
-    if (_suggested != null) {
-      final first = matches.indexWhere((z) => z['id'] == _suggested);
-      if (first > 0) matches.insert(0, matches.removeAt(first));
-    }
+    final pinned = _latitude != null && _longitude != null;
     return [
-      _panel([
-        Text(t('Home address', 'घर का पता'), style: CustomerUi.heading),
-        const SizedBox(height: 9),
-        OutlinedButton.icon(
+      _panel(key: _anchor('pin'), [
+        Row(children: [
+          Icon(pinned ? Icons.check_circle_rounded : Icons.place_outlined,
+              size: 22, color: AirwayColors.primary),
+          const SizedBox(width: 8),
+          Expanded(child: Text(pinned
+              ? (_baseArea ?? t('Map pin selected', 'मैप पिन चुना गया'))
+              : t('Pin your main address', 'अपना मुख्य पता चुनें'), style: CustomerUi.heading)),
+        ]),
+        const SizedBox(height: 8),
+        Text(t('Requests come from within 20 km of this pin, even when you travel or switch offline. Go online to accept.',
+            'इस पिन से 20 किमी के अंदर की रिक्वेस्ट बाहर या ऑफ़लाइन होने पर भी मिलेंगी। स्वीकार करने के लिए ऑनलाइन हों।'),
+            style: CustomerUi.detail),
+        const SizedBox(height: 12),
+        SizedBox(width: double.infinity, child: OutlinedButton.icon(
           onPressed: _busy ? null : _locate,
           icon: _locating ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.my_location_rounded, size: 18),
-          label: Text(_locating ? t('Finding address…', 'पता खोज रहे हैं…')
-              : t('Use current location', 'वर्तमान लोकेशन लें')),
-        ),
-        if (_locationMessage != null)
-          Text(_locationMessage!, style: CustomerUi.detail),
-        if (_latitude != null)
-          Align(alignment: Alignment.centerLeft, child: TextButton(
-            onPressed: _locating ? null : () => _change(() {
-              _latitude = _longitude = null;
-              _suggested = null;
-              _locationMessage = null;
-            }),
-            child: Text(t('Remove GPS location', 'GPS लोकेशन हटाएँ')),
-          )),
+              : const Icon(Icons.map_outlined, size: 19),
+          label: Text(pinned ? t('Review or move pin', 'पिन देखें या बदलें')
+              : t('Choose on map', 'मैप पर चुनें')),
+        )),
+        _error('pin'),
         const SizedBox(height: 14),
-        _input('address', t('Residential address', 'आवासीय पता'), Icons.home_outlined, lines: 4,
+        _input('address', t('Main address', 'मुख्य पता'), Icons.home_outlined, lines: 4,
             hint: t('House, street and locality', 'मकान, गली और इलाका')),
         const SizedBox(height: 14),
         _input('landmark', t('Landmark (optional)', 'लैंडमार्क (वैकल्पिक)'), Icons.flag_outlined,
             limit: 255, last: true),
       ]),
-      const SizedBox(height: 12),
-      _panel(key: _anchor('zones'), [
-        Text(t('Work areas · ${_areas.length} selected', 'कार्य क्षेत्र · ${_areas.length} चुने गए'),
-            style: CustomerUi.heading),
-        const SizedBox(height: 4),
-        Text(t('Choose every area you can travel to.', 'जहाँ आप काम करने जा सकते हैं, वे सभी क्षेत्र चुनें।'),
-            style: CustomerUi.detail),
-        _error('zones'),
-        if (_zones.length > 4) ...[
-          const SizedBox(height: 12),
-          ApplicationSearch(controller: _inputs['zoneSearch']!,
-              hint: t('Search area or city', 'क्षेत्र या शहर खोजें'), onChange: () => _refreshFields()),
-        ],
-        const SizedBox(height: 8),
-        if (matches.isEmpty) Text(t('No matching areas. Try a city name.', 'कोई क्षेत्र नहीं मिला। शहर का नाम खोजें।'),
-            style: CustomerUi.detail),
-        for (final zone in matches)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero, dense: true, controlAffinity: ListTileControlAffinity.leading,
-            value: _areas.contains(zone['id']),
-            title: Text(_zoneName(zone), style: CustomerUi.title),
-            subtitle: zone['id'] == _suggested
-                ? Text(t('Near your location', 'आपकी लोकेशन के पास'), style: CustomerUi.action) : null,
-            onChanged: (value) => _change(() {
-              if (value == true) {
-                _areas.add(zone['id'] as int);
-              } else {
-                _areas.remove(zone['id']);
-              }
-              _errors.remove('zones');
-            }),
-          ),
-      ]),
     ];
   }
+
   Map<String, String> _dayHours(int day) =>
       _previousHours[day] ?? {'start': '09:00', 'end': '18:00'};
 
@@ -445,10 +406,10 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
           [service.title, if (_skills[service.id]?.isNotEmpty == true) _skills[service.id]!.join(', ')].join(' · '),
         _value('qualification'), _value('equipment'), _value('bio'),
       ]),
-      _reviewItem(WorkerApplicationStep.zones, Icons.map_outlined, t('Address & work areas', 'पता और कार्य क्षेत्र'), [
+      _reviewItem(WorkerApplicationStep.base, Icons.map_outlined, t('Main address', 'मुख्य पता'), [
         _value('address'), _value('landmark'),
-        if (_latitude != null) t('GPS location attached', 'GPS लोकेशन जुड़ी है'),
-        for (final area in _zones.where((z) => _areas.contains(z['id']))) _zoneName(area),
+        if (_baseArea != null) _baseArea!,
+        if (_latitude != null) t('20 km from registered pin', 'रजिस्टर्ड पिन से 20 किमी'),
       ]),
       _reviewItem(WorkerApplicationStep.schedule, Icons.calendar_month_outlined, t('Weekly hours', 'साप्ताहिक समय'), [
         for (final day in days)
