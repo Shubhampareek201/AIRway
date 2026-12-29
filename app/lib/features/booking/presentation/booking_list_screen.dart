@@ -1,4 +1,5 @@
 import 'package:airway/core/widgets/customer_ui.dart';
+import 'booking_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
@@ -29,6 +30,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
   bool _ordersUnavailable = false;
   bool _bookingsUnavailable = false;
   bool _opening = false;
+  bool _reloadAfterOpen = false;
 
   @override
   void initState() {
@@ -73,6 +75,10 @@ class _BookingListScreenState extends State<BookingListScreen> {
       _visits = visits;
       _loading = false;
     });
+    if (_reloadAfterOpen) {
+      _reloadAfterOpen = false;
+      await loadBookings();
+    }
   }
 
   Color statusColor(String status) {
@@ -124,11 +130,18 @@ class _BookingListScreenState extends State<BookingListScreen> {
       await Navigator.push<void>(context, MaterialPageRoute(builder: (_) => screen));
     } finally {
       _opening = false;
-      if (mounted) await loadBookings();
+      if (mounted) {
+        if (_loading) {
+          _reloadAfterOpen = true;
+        } else {
+          await loadBookings();
+        }
+      }
     }
   }
 
   void _update({String? filter, bool clear = false}) {
+    if (filter != null) FocusScope.of(context).unfocus();
     if (clear) _search.clear();
     setState(() => _filter = filter ?? _filter);
     if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
@@ -141,16 +154,18 @@ class _BookingListScreenState extends State<BookingListScreen> {
     final matches = _visits.where((v) => v.matches(query)).toList();
     final tabs = [
       ('all', t('All', 'सभी')),
+      if (_filter == 'review' || _visits.any((visit) => visit.needsReview))
+        ('review', t('Payments to review', 'भुगतान जाँचें')),
       ('upcoming', t('Upcoming', 'आगामी')),
       ('in_progress', t('In progress', 'जारी')),
       ('history', t('History', 'इतिहास')),
     ];
-    final visible = matches.where((v) => _filter == 'all' || v.category == _filter).toList();
+    final visible = matches.where((v) => v.inTab(_filter)).toList();
     final unavailable = _ordersUnavailable || _bookingsUnavailable;
     final failed = _ordersUnavailable && _bookingsUnavailable;
     final isFiltered = _filter != 'all' || query.isNotEmpty;
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: CustomerUi.soft,
       appBar: CustomerUi.bar(t('My Bookings', 'मेरी बुकिंग'),
         leading: IconButton(
           tooltip: t('Back', 'वापस'), icon: const Icon(Icons.arrow_back_rounded), onPressed: _goBack,
@@ -177,10 +192,25 @@ class _BookingListScreenState extends State<BookingListScreen> {
                 controller: _scroll,
                 physics: const AlwaysScrollableScrollPhysics(),
                 keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                 itemCount: 1 + visible.length,
                 itemBuilder: (context, index) {
-                  if (index > 0) return _card(visible[index - 1]);
+                  if (index > 0) {
+                    final visit = visible[index - 1];
+                    final first = index == 1 || visible[index - 2].rank != visit.rank;
+                    if (!first || _filter != 'all') return _card(visit);
+                    final heading = switch (visit.rank) {
+                      0 => t('In progress', 'काम जारी है'),
+                      1 => t('Payments to review', 'भुगतान जाँचें'),
+                      2 => t('Upcoming', 'आगामी'),
+                      _ => t('Past bookings', 'पुरानी बुकिंग'),
+                    };
+                    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Padding(padding: const EdgeInsets.only(top: 4, bottom: 9),
+                          child: Text(heading, style: CustomerUi.heading)),
+                      _card(visit),
+                    ]);
+                  }
                   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     if (_loading) const LinearProgressIndicator(minHeight: 2, color: green),
                     if (!failed && (_visits.isNotEmpty || isFiltered)) ...[
@@ -189,7 +219,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
                         textInputAction: TextInputAction.search,
                         style: CustomerUi.title,
                         decoration: InputDecoration(
-                          filled: true, fillColor: CustomerUi.soft,
+                          filled: true, fillColor: Colors.white,
                           hintText: t('Search service or order ID', 'सेवा या ऑर्डर आईडी खोजें'),
                           hintStyle: CustomerUi.detail,
                           prefixIcon: const Icon(Icons.search_rounded, color: sub, size: 21),
@@ -199,7 +229,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
                             icon: const Icon(Icons.close_rounded, size: 18),
                           ),
                           enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none,
+                            borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: line),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(14),
@@ -211,8 +241,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal, child: Row(children: [
                           for (final (key, label) in tabs)
-                            _chip(key, label, key == 'all' ? matches.length :
-                                matches.where((v) => v.category == key).length),
+                            _chip(key, label, matches.where((v) => v.inTab(key)).length),
                         ]),
                       ),
                       const SizedBox(height: 10),
@@ -249,17 +278,11 @@ class _BookingListScreenState extends State<BookingListScreen> {
                         onPressed: isFiltered ? () => _update(filter: 'all', clear: true) :
                             (widget.onBookNew ?? _goBack),
                       )
-                    else if (visible.isNotEmpty)
-                      Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(t('Your bookings', 'आपकी बुकिंग'), style: CustomerUi.heading),
-                          if (widget.onBookNew != null)
-                            TextButton.icon(
-                              onPressed: widget.onBookNew, icon: const Icon(Icons.add_rounded, size: 17),
-                              label: Text(t('Book a service', 'सेवा बुक करें'), style: CustomerUi.action),
-                            ),
-                        ],
-                      ),
+                    else if (visible.isNotEmpty && widget.onBookNew != null)
+                      Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                        onPressed: widget.onBookNew, icon: const Icon(Icons.add_rounded, size: 17),
+                        label: Text(t('Book a service', 'सेवा बुक करें'), style: CustomerUi.action),
+                      )),
                     const SizedBox(height: 6),
                   ]);
                 },
@@ -278,8 +301,8 @@ class _BookingListScreenState extends State<BookingListScreen> {
         child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: AnimatedContainer(
           duration: CustomerUi.motion(context), curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-          decoration: BoxDecoration(color: selected ? green : CustomerUi.soft,
-              borderRadius: BorderRadius.circular(24)),
+          decoration: BoxDecoration(color: selected ? green : Colors.white,
+              border: Border.all(color: selected ? green : line), borderRadius: BorderRadius.circular(24)),
           child: Text('$label  $count', style: CustomerUi.action.copyWith(
               color: selected ? Colors.white : sub)),
         )),
@@ -300,95 +323,103 @@ class _BookingListScreenState extends State<BookingListScreen> {
     final total = order != null ? rupees(order['total_amount']) : '₹${booking!.totalAmount.toStringAsFixed(2)}';
     final reference = order != null ? t('Order #$id', 'ऑर्डर #$id') : t('Booking #$id', 'बुकिंग #$id');
     final history = visit.category == 'history';
+    final live = status == BookingStatus.inProgress;
+    final checking = paise(money['checking']) > 0;
+    final cash = paise(money['cash_pending']) > 0;
+    final refund = hasRefund(money);
+    final expired = money['checkout_expired'] == true || order?['checkout_expired'] == true;
+    final review = visit.needsReview && (!live || _filter == 'review');
+    final dateLabel = date == null ? '' : [
+      if (visit.createdOnly) t('Ordered', 'ऑर्डर किया'),
+      if (!visit.createdOnly && DateUtils.isSameDay(date, DateTime.now())) t('Today', 'आज')
+      else if (!visit.createdOnly && DateUtils.isSameDay(date, DateTime.now().add(const Duration(days: 1))))
+        t('Tomorrow', 'कल')
+      else DateFormat('EEE, d MMM y').format(date),
+      TimeOfDay.fromDateTime(date).format(context),
+    ].join(' · ');
+    final titles = visit.items.map((row) => row['service_title']?.toString() ?? '')
+        .where((name) => name.isNotEmpty).toList();
+    final label = switch (status) {
+      'expired' => t('Expired', 'समय समाप्त'),
+      _ => localizedStatus(status),
+    };
     return Padding(
       key: ValueKey(reference), padding: const EdgeInsets.only(bottom: 12),
       child: CustomerPanel(
+        padding: EdgeInsets.zero,
         onTap: id == null ? null : () {
           if (booking != null) {
             _open(BookingTrackingScreen(bookingId: booking.id, serviceTitle: booking.serviceTitle,
                 initialStatus: booking.status));
           } else {
-            _open(CustomerOrderScreen(orderId: id, fromBookings: true));
+            _open(CustomerOrderScreen(orderId: id, fromBookings: true, openPayments: review));
           }
         },
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Wrap(spacing: 8, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center, children: [
-              Text(reference, style: CustomerUi.detail),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(color: tone.withValues(alpha: .09),
-                    borderRadius: BorderRadius.circular(8)),
-                child: Text(localizedStatus(status), style: CustomerUi.action.copyWith(color: tone)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (date != null && !visit.createdOnly) ...[
-              Container(
-                constraints: const BoxConstraints(minWidth: 48),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                decoration: BoxDecoration(color: CustomerUi.wash, borderRadius: BorderRadius.circular(12)),
-                child: Column(children: [
-                  Text(DateFormat('MMM').format(date), style: CustomerUi.action),
-                  Text('${date.day}', style: CustomerUi.page.copyWith(color: green)),
+          if (live) const LinearProgressIndicator(value: 1, minHeight: 3, color: green),
+          Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Wrap(spacing: 8, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  Text(reference, style: CustomerUi.detail),
+                  BookingTag(expired && !checking && status != BookingStatus.cancelled
+                      ? t('Checkout expired', 'चेकआउट समाप्त') : label,
+                      tone: expired ? sub : tone),
                 ]),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(visit.title, style: CustomerUi.heading),
-              if (date != null)
-                Text([
-                  if (visit.createdOnly) t('Ordered', 'ऑर्डर किया'),
-                  DateFormat('EEE, d MMM y').format(date),
-                  TimeOfDay.fromDateTime(date).format(context),
-                ].join(' · '), style: CustomerUi.detail),
-              if (booking?.variantTitle?.isNotEmpty == true)
-                Text(booking!.variantTitle!, style: CustomerUi.detail),
-              if (visit.items.length > 1) ...[
-                const SizedBox(height: 6),
-                for (final row in visit.items.take(3))
-                  Text("${row['service_title']} · ${localizedStatus('${row['status']}')}",
-                      style: CustomerUi.detail),
-                if (visit.items.length > 3)
-                  Text(t('+${visit.items.length - 3} more', '+${visit.items.length - 3} और'), style: CustomerUi.action),
+              const SizedBox(height: 10),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                CustomerIcon(history ? Icons.history_rounded : live ? Icons.handyman_outlined : Icons.calendar_today_outlined),
+                const SizedBox(width: 11),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(titles.length > 1 ? titles.take(2).join(' · ') : visit.title,
+                      style: CustomerUi.heading, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  if (visit.items.length > 1)
+                    Text(visit.title, style: CustomerUi.detail),
+                  if (dateLabel.isNotEmpty)
+                    Padding(padding: const EdgeInsets.only(top: 3), child: Text(dateLabel, style: CustomerUi.detail)),
+                  if (booking?.variantTitle?.isNotEmpty == true) Text(booking!.variantTitle!, style: CustomerUi.detail),
+                  if (worker != null) Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
+                    CircleAvatar(radius: 13, backgroundColor: CustomerUi.wash,
+                      foregroundImage: worker.workerPhoto?.isNotEmpty == true ? NetworkImage(worker.workerPhoto!) : null,
+                      onForegroundImageError: worker.workerPhoto?.isNotEmpty == true ? (_, _) {} : null,
+                      child: const Icon(Icons.person_rounded, size: 15, color: green)),
+                    const SizedBox(width: 7),
+                    Expanded(child: Text(worker.workerName, style: CustomerUi.detail)),
+                  ])),
+                ])),
+              ]),
+              if (order != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                  decoration: BoxDecoration(color: visit.needsReview
+                      ? const Color(0xFFFFF6E7) : CustomerUi.soft, borderRadius: BorderRadius.circular(11)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(paymentSummary(order), style: CustomerUi.action.copyWith(
+                        color: visit.needsReview ? CustomerUi.amber : green)),
+                    if (refund) Text(refundSummary(money), style: CustomerUi.detail),
+                  ]),
+                ),
               ],
-            ])),
-          ]),
-          if (worker != null) ...[
-            const SizedBox(height: 8),
-            Row(children: [
-              CircleAvatar(radius: 14, backgroundColor: CustomerUi.wash,
-                foregroundImage: worker.workerPhoto?.isNotEmpty == true ? NetworkImage(worker.workerPhoto!) : null,
-                child: const Icon(Icons.person_rounded, size: 16, color: green)),
-              const SizedBox(width: 8),
-              Expanded(child: Text(worker.workerName, style: CustomerUi.detail)),
             ]),
-          ],
-          if (order != null) ...[
-            const SizedBox(height: 10),
-            Text(paymentSummary(order), style: CustomerUi.action.copyWith(
-                color: visit.needsReview ? CustomerUi.amber : green)),
-            if (hasRefund(money)) Text(refundSummary(money), style: CustomerUi.detail),
-          ],
-          const Divider(color: line, height: 22),
-          Wrap(alignment: WrapAlignment.spaceBetween, spacing: 10, runSpacing: 4, children: [
-            Text(total, style: CustomerUi.title),
-            Text(order != null
-                ? visit.needsReview ? t('Review payment  ›', 'भुगतान देखें  ›') : t('View order  ›', 'ऑर्डर देखें  ›')
-                : history ? t('View details  ›', 'विवरण देखें  ›') : t('Track service  ›', 'सेवा ट्रैक करें  ›'),
-                style: CustomerUi.action),
-          ]),
+          ),
+          Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 14), child: Wrap(
+            alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10, runSpacing: 6, children: [
+              Text(t('Total · $total', 'कुल · $total'), style: CustomerUi.title),
+              Text(review ? cash ? t('Review cash  ›', 'नकद जाँचें  ›') : checking
+                  ? t('Check status  ›', 'स्थिति जाँचें  ›') : t('Review payment  ›', 'भुगतान देखें  ›')
+                  : order != null ? t('View order  ›', 'ऑर्डर देखें  ›')
+                  : history ? t('View details  ›', 'जानकारी देखें  ›') : t('Track service  ›', 'ट्रैक करें  ›'),
+                  style: CustomerUi.action),
+            ],
+          )),
         ]),
       ),
     );
   }
 }
 
-/// The list endpoint returns parent orders alongside older standalone bookings.
-/// Keep sorting, date selection, search and filter counts on the same snapshot.
 class _Visit {
   _Visit.single(Booking value)
       : booking = value, parent = null, id = value.id, status = value.status,
@@ -399,11 +430,12 @@ class _Visit {
       : parent = order, booking = null,
         id = int.tryParse('${order['id']}'), items = moneyRows(order['items']) {
     final money = moneySummary(order);
-    needsReview = order['status'] != 'cancelled' && money['cancelled'] != true &&
-        (paise(money['due_now']) > 0 || paise(money['cash_pending']) > 0 ||
-          paise(money['checking']) > 0 || order['ready_for_advance'] == true ||
-          order['ready_for_payment'] == true || order['ready_for_balance'] == true ||
-          order['ready_for_legacy_payment'] == true);
+    needsReview = paise(money['checking']) > 0 || paise(money['cash_pending']) > 0 ||
+        (order['status'] != 'cancelled' && money['cancelled'] != true &&
+            order['checkout_expired'] != true && money['checkout_expired'] != true && money['fully_paid'] != true &&
+            (paise(money['due_now']) > 0 || order['ready_for_advance'] == true ||
+              order['ready_for_payment'] == true || order['ready_for_balance'] == true ||
+              order['ready_for_legacy_payment'] == true));
     final statuses = items.map((item) => item['status']?.toString() ?? '').toSet();
     if (statuses.isEmpty) {
       status = order['status']?.toString() ?? BookingStatus.pending;
@@ -457,9 +489,13 @@ class _Visit {
           ? AirwayText.tr('${items.length} services', '${items.length} सेवाएँ')
           : items.firstOrNull?['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा'));
 
+  // Payment attention is independent of whether a visit is upcoming or finished.
+  bool inTab(String key) => key == 'all' || (key == 'review' ? needsReview : category == key);
+
   String get category {
     if (status == BookingStatus.inProgress) return 'in_progress';
-    if (needsReview) return 'upcoming';
+    if (parent?['checkout_expired'] == true ||
+        (parent != null && moneySummary(parent!)['checkout_expired'] == true)) return 'history';
     if (items.isNotEmpty) return items.every((row) => _closed.contains(row['status'])) ? 'history' : 'upcoming';
     return _closed.contains(status) ? 'history' : 'upcoming';
   }
@@ -481,6 +517,6 @@ class _Visit {
     if (byRank != 0) return byRank;
     final byTime = (a.date?.millisecondsSinceEpoch ?? 0).compareTo(b.date?.millisecondsSinceEpoch ?? 0);
     if (byTime == 0) return (b.id ?? 0).compareTo(a.id ?? 0);
-    return a.category == 'history' ? -byTime : byTime;
+    return a.rank == 3 ? -byTime : byTime;
   }
 }

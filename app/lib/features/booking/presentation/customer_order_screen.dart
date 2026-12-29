@@ -2,10 +2,9 @@ import 'package:airway/core/widgets/customer_ui.dart';
 import 'dart:async';
 import 'order_statement.dart';
 import 'package:airway/core/theme/airway_colors.dart';
-import 'dart:io';
+import 'booking_ui.dart';
+import 'booking_sheets.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:airway/features/booking/presentation/booking_list_screen.dart';
@@ -21,7 +20,10 @@ import 'package:airway/core/localization/airway_text.dart';
 class CustomerOrderScreen extends StatefulWidget {
   final int orderId;
   final bool fromBookings;
-  const CustomerOrderScreen({super.key, required this.orderId, this.fromBookings = false});
+  final bool openPayments;
+  const CustomerOrderScreen({
+    super.key, required this.orderId, this.fromBookings = false, this.openPayments = false,
+  });
 
   @override
   State<CustomerOrderScreen> createState() => _CustomerOrderScreenState();
@@ -31,18 +33,39 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   static const accent = AirwayColors.primary;
   static const ink = CustomerUi.ink;
   static const sub = CustomerUi.sub;
-  static const bg = Color(0xFFFFFFFF);
   static const pale = AirwayColors.primarySoft;
   static const line = CustomerUi.line;
   final _appointments = GlobalKey();
-  final _services = GlobalKey();
-  final _payments = GlobalKey();
+  final _rowsById = <String, GlobalKey>{};
+  late int _section = widget.openPayments ? 2 : 0;
+  bool _editing = false;
+  Timer? _checkoutTimer;
 
-  void _jumpTo(GlobalKey anchor) {
-    final target = anchor.currentContext;
+  GlobalKey _rowKey(Map row) =>
+      _rowsById.putIfAbsent(row['booking_id'].toString(), () => GlobalKey());
+
+  void _go(int section, {GlobalKey? target}) {
+    FocusScope.of(context).unfocus();
+    setState(() => _section = section);
     if (target == null) return;
-    Scrollable.ensureVisible(target, duration: CustomerUi.motion(context, 290),
-        curve: Curves.easeOutCubic);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final anchor = target.currentContext;
+      if (!mounted || anchor == null) return;
+      Scrollable.ensureVisible(anchor, duration: CustomerUi.motion(context, 260),
+          curve: Curves.easeOutCubic);
+    });
+  }
+
+  bool get _busy => _editing || paying || _checking != null;
+
+  Future<void> _edit(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _editing = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _editing = false);
+    }
   }
 
   Future<void> _bookings() async {
@@ -50,28 +73,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     if (mounted && !paying && _checking == null) await loadOrder(showLoader: false);
   }
 
-  Widget _shortcuts() {
-    final t = AirwayText.tr;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: Row(children: [
-        for (final (key, title, icon) in [
-          (_payments, t('Payments', 'भुगतान'), Icons.receipt_long_outlined),
-          (_appointments, t('Appointments', 'अपॉइंटमेंट'), Icons.calendar_month_outlined),
-          (_services, t('Services', 'सेवाएँ'), Icons.home_repair_service_outlined),
-        ]) Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: ActionChip(
-            label: Text(title, style: CustomerUi.action),
-            avatar: Icon(icon, size: 16, color: accent),
-            side: BorderSide.none, backgroundColor: CustomerUi.soft,
-            onPressed: () => _jumpTo(key),
-          ),
-        ),
-      ]),
-    );
-  }
+  Widget _shortcuts() => BookingTabs(index: _section, onChange: (value) => _go(value));
 
   final Razorpay razorpay = Razorpay();
   Map<String, dynamic>? order;
@@ -93,7 +95,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted && !paying && _checking == null) {
+    if (state == AppLifecycleState.resumed && mounted && !_busy &&
+        ModalRoute.of(context)?.isCurrent == true) {
       loadOrder(showLoader: false);
     }
   }
@@ -107,7 +110,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, onExternalWallet);
     loadOrder();
     refreshTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      if (mounted && !paying && _checking == null) {
+      if (mounted && !_busy && ModalRoute.of(context)?.isCurrent == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         loadOrder(showLoader: false);
       }
     });
@@ -117,6 +121,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     refreshTimer?.cancel();
+    _checkoutTimer?.cancel();
     razorpay.clear();
     super.dispose();
   }
@@ -128,7 +133,17 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       final result = await BookingApi.request('/api/v1/bookings/orders/' + widget.orderId.toString() + '/');
       if (!mounted || version != _loadVersion) return;
       setState(() { order = Map<String, dynamic>.from(result); loading = false; error = null; });
-      await loadDisputes();
+      _checkoutTimer?.cancel();
+      final expiry = DateTime.tryParse(order?['checkout_expires_at']?.toString() ?? '');
+      final remaining = expiry?.difference(DateTime.now());
+      if (order?['ready_for_advance'] == true && remaining != null && remaining > Duration.zero) {
+        _checkoutTimer = Timer(remaining + const Duration(milliseconds: 50), () {
+          if (!mounted) return;
+          setState(() {});
+          if (!_busy) loadOrder(showLoader: false);
+        });
+      }
+      await loadDisputes(force: showLoader || _section == 1);
     } catch (e) {
       if (!mounted || version != _loadVersion) return;
       setState(() {
@@ -399,6 +414,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   }
 
   Future<void> startPayment({int? appointmentGroupId}) async {
+    if (_busy) return;
+    if (appointmentGroupId == null && order?['ready_for_advance'] == true && _holdEnded) {
+      await loadOrder(showLoader: false);
+      return;
+    }
     Map<String, dynamic>? selectedGroup;
     if (appointmentGroupId != null) {
       for (final rawGroup in (order?['appointment_groups'] as List? ?? [])) {
@@ -414,7 +434,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final advanceReady = appointmentGroupId == null &&
         order?['ready_for_advance'] == true;
     final balanceReady = selectedGroup != null
-        ? selectedGroup['ready_for_balance'] == true
+        ? _canPayGroup(selectedGroup)
         : !hasAppointmentGroups && order?['ready_for_balance'] == true;
     final legacyReady = appointmentGroupId == null &&
         order?['ready_for_legacy_payment'] == true;
@@ -427,6 +447,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final wallet = await reviewStage(stage, due, groupId: appointmentGroupId,
         appointment: selectedGroup?['group_number']?.toString());
     if (wallet == null || !mounted) return;
+    if (advanceReady && _holdEnded) {
+      setState(() => paying = false);
+      await loadOrder(showLoader: false);
+      return;
+    }
     _currentPaymentStage = stage;
     try {
       final payment = await PaymentApi.createOrderForParent(
@@ -605,108 +630,22 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   Future<void> raiseDispute(Map<String, dynamic> row, {bool isNoShow = false}) async {
     final bookingId = int.tryParse(row['booking_id']?.toString() ?? '');
     if (bookingId == null) return;
-    final descriptionController = TextEditingController(
-      text: isNoShow ? 'The assigned professional did not arrive for the scheduled appointment.' : '',
-    );
-    var category = isNoShow ? 'worker_conduct' : 'service_quality';
-    var outcome = isNoShow ? 'investigation' : 'refund_review';
-    File? evidencePhoto;
-    final payload = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: const Text('Report a service issue'),
-          content: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              DropdownButtonFormField<String>(
-                value: category,
-                decoration: const InputDecoration(labelText: 'Issue type'),
-                items: const [
-                  DropdownMenuItem(value: 'service_quality', child: Text('Service quality')),
-                  DropdownMenuItem(value: 'damage', child: Text('Property damage')),
-                  DropdownMenuItem(value: 'payment', child: Text('Payment or refund')),
-                  DropdownMenuItem(value: 'worker_conduct', child: Text('Professional conduct')),
-                  DropdownMenuItem(value: 'safety', child: Text('Safety concern')),
-                  DropdownMenuItem(value: 'other', child: Text('Other')),
-                ],
-                onChanged: (value) => setDialogState(() => category = value ?? category),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: outcome,
-                decoration: const InputDecoration(labelText: 'What would help?'),
-                items: const [
-                  DropdownMenuItem(value: 'refund_review', child: Text('Review my refund')),
-                  DropdownMenuItem(value: 'rework', child: Text('Request service recovery')),
-                  DropdownMenuItem(value: 'investigation', child: Text('Investigate this issue')),
-                  DropdownMenuItem(value: 'other', child: Text('Other')),
-                ],
-                onChanged: (value) => setDialogState(() => outcome = value ?? outcome),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: descriptionController,
-                maxLines: 4,
-                maxLength: 5000,
-                decoration: const InputDecoration(
-                  labelText: 'Describe what happened',
-                  hintText: 'Include the relevant details so AIRway support can review it.',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () async {
-                    final picked = await ImagePicker().pickImage(
-                      source: ImageSource.gallery,
-                      imageQuality: 85,
-                    );
-                    if (picked != null) {
-                      setDialogState(() => evidencePhoto = File(picked.path));
-                    }
-                  },
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  label: Text(evidencePhoto == null
-                      ? 'Attach an evidence photo (optional)'
-                      : 'Evidence photo selected'),
-                ),
-              ),
-            ]),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () {
-                if (descriptionController.text.trim().isEmpty) return;
-                Navigator.pop(dialogContext, {
-                  'category': category,
-                  'requested_outcome': outcome,
-                  'description': descriptionController.text.trim(),
-                });
-              },
-              child: const Text('Submit report'),
-            ),
-          ],
-        ),
-      ),
-    );
-    descriptionController.dispose();
+    final payload = await describeIssue(context, row, isNoShow);
     if (payload == null || !mounted) return;
+    final evidencePhoto = payload.photo;
     try {
       final dispute = await BookingApi.createDispute(
         bookingId: bookingId,
-        category: payload['category']!,
-        description: payload['description']!,
-        requestedOutcome: payload['requested_outcome']!,
+        category: payload.category,
+        description: payload.description,
+        requestedOutcome: payload.outcome,
       );
       var message = 'Your report has been sent to AIRway support.';
       if (evidencePhoto != null) {
         try {
           await BookingApi.uploadDisputeEvidence(
             disputeId: int.parse(dispute['id'].toString()),
-            photo: evidencePhoto!,
+            photo: evidencePhoto,
           );
         } catch (uploadError) {
           message = 'Report submitted, but the evidence photo could not be uploaded: $uploadError';
@@ -754,7 +693,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         const Row(children: [
           Icon(Icons.support_agent_rounded, color: accent, size: 17),
           SizedBox(width: 7),
-          Text('Your AIRway support reports', style: TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12)),
+          Expanded(child: Text('Your AIRway support reports', style: CustomerUi.title)),
         ]),
         const SizedBox(height: 8),
         for (final item in items) ...[
@@ -930,57 +869,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   Future<void> cancelService(Map<String, dynamic> row) async {
     final bookingId = int.tryParse(row['booking_id']?.toString() ?? '');
     if (bookingId == null || row['can_cancel'] != true) return;
-    final service = row['service'] is Map
-        ? (row['service']['service_title']?.toString() ?? 'this service')
-        : 'this service';
     final cancellationPolicy = row['cancellation_policy'] is Map
-        ? Map<String, dynamic>.from(row['cancellation_policy'])
-        : <String, dynamic>{};
-    final lateFeeApplies = cancellationPolicy['late_fee_applies'] == true;
-    final lateFeePercent = cancellationPolicy['late_fee_percent']?.toString() ?? '0';
-    final reasonController = TextEditingController();
-    final cancellationMessage = 'Cancel $service?' +
-        (lateFeeApplies ? ' A $lateFeePercent% fee applies to the eligible paid advance.' : '') +
-        cancellationPreview([row]);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AirwayText.tr('Cancel this service?', 'यह सेवा रद्द करें?')),
-        scrollable: true,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(cancellationMessage),
-            const SizedBox(height: 12),
-            TextField(
-              controller: reasonController,
-              maxLength: 300,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Cancellation reason (optional)',
-                hintText: 'Tell us why you are cancelling',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(AirwayText.tr('Keep service', 'सेवा जारी रखें')),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFB3261E)),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(AirwayText.tr('Cancel service', 'सेवा रद्द करें')),
-          ),
-        ],
-      ),
-    );
-    final cancellationReason = reasonController.text.trim();
-    reasonController.dispose();
-    if (confirmed != true || !mounted) return;
+        ? Map<String, dynamic>.from(row['cancellation_policy'] as Map) : <String, dynamic>{};
+    final cancellationReason = await reviewCancellation(context, [row], group: false);
+    if (cancellationReason == null || !mounted) return;
     try {
       await BookingApi.cancelBooking(
         bookingId,
@@ -1027,6 +919,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       MaterialPageRoute(
         builder: (_) => BookingScheduleScreen(
           serviceId: serviceId,
+          serviceTitle: _serviceName(row),
           addressId: addressId,
           variantId: int.tryParse(service['variant_id']?.toString() ?? ''),
           quantity: int.tryParse(row['quantity']?.toString() ?? '1') ?? 1,
@@ -1042,18 +935,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     if (result == null || !mounted) return;
 
     final shared = (order?['scheduling'] as Map?)?['mode'] == 'same_appointment';
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AirwayText.tr('Confirm reschedule', 'नया समय पक्का करें')),
-        content: Text(shared
-            ? AirwayText.tr('This order uses one shared appointment. All eligible services in this order will move to the new time.', 'इस ऑर्डर में सभी सेवाओं का समय एक है। इस ऑर्डर की सभी योग्य सेवाओं का समय बदल जाएगा।')
-            : AirwayText.tr('Only this service will move to the selected time.', 'केवल इस सेवा का समय बदलेगा।')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(AirwayText.tr('Keep current time', 'पुराना समय रखें'))),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: Text(AirwayText.tr('Confirm', 'पक्का करें'))),
-        ],
-      ),
+    final confirmed = await reviewSchedule(context,
+      service: _serviceName(row), shared: shared, before: scheduledAt,
+      after: result.scheduledAt, drop: result.dropScheduledAt,
     );
     if (confirmed != true || !mounted) return;
     setState(() => _rescheduling = true);
@@ -1102,37 +986,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     int groupId,
     List<Map<String, dynamic>> groupRows,
   ) async {
-    final lateFeeRows = groupRows.where((row) {
-      final policy = row['cancellation_policy'];
-      return policy is Map && policy['late_fee_applies'] == true;
-    }).toList();
-    final lateFeeApplies = lateFeeRows.isNotEmpty;
-    final lateFeePercent = lateFeeApplies
-        ? (lateFeeRows.first['cancellation_policy'] as Map)['late_fee_percent']?.toString() ?? '0'
-        : '0';
-    final cancellationMessage = 'All services in this appointment will be cancelled. Other appointments stay unchanged.' +
-        (lateFeeApplies ? ' A $lateFeePercent% fee applies to affected paid advances.' : '') +
-        cancellationPreview(groupRows.where((r) => r['booking_status'] != 'cancelled').toList());
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AirwayText.tr('Cancel this appointment?', 'यह अपॉइंटमेंट रद्द करें?')),
-        scrollable: true,
-        content: Text(cancellationMessage),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(AirwayText.tr('Keep appointment', 'अपॉइंटमेंट जारी रखें')),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFB3261E)),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(AirwayText.tr('Cancel appointment', 'अपॉइंटमेंट रद्द करें')),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+    final result = await reviewCancellation(context, groupRows, group: true);
+    if (result == null || !mounted) return;
     try {
       await BookingApi.cancelAppointmentGroup(groupId, reviewedRefunds: {
         for (final row in groupRows)
@@ -1161,20 +1016,24 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   }
 
   String statusLabel(String value) {
-    switch (value) {
-      case 'pending': return 'Finding professional';
-      case 'confirmed': return 'Confirmed';
-      case 'assigned': return 'Professional assigned';
-      case 'in_progress': return 'In progress';
-      case 'completed': return 'Completed';
-      case 'cancelled': return 'Cancelled';
-      default: return value.replaceAll('_', ' ');
-    }
+    final t = AirwayText.tr;
+    return switch (value) {
+      'pending' => order?['checkout_expired'] == true ? t('Expired', 'समय समाप्त')
+          : order?['is_staged_payment'] == true && order?['advance_paid'] != true
+              ? t('Payment pending', 'भुगतान बाकी') : t('Finding a professional', 'प्रोफ़ेशनल की तलाश'),
+      'confirmed' => t('Confirmed', 'पुष्टि हुई'),
+      'assigned' => t('Professional assigned', 'प्रोफ़ेशनल मिला'),
+      'in_progress' => t('In progress', 'काम जारी है'),
+      'completed' => t('Completed', 'पूरा हुआ'),
+      'cancelled' => t('Cancelled', 'रद्द'),
+      'disputed' => t('Under review', 'समीक्षा जारी है'),
+      _ => value.replaceAll('_', ' '),
+    };
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: bg,
+    backgroundColor: CustomerUi.soft,
     appBar: CustomerUi.bar(
       AirwayText.tr('Order #${widget.orderId}', 'ऑर्डर #${widget.orderId}'),
       actions: [
@@ -1186,7 +1045,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           ),
         IconButton(
           tooltip: AirwayText.tr('Refresh order', 'ऑर्डर रीफ़्रेश करें'),
-          onPressed: loading || paying || _checking != null ? null : () => loadOrder(),
+          onPressed: loading || _busy ? null : () => loadOrder(),
           icon: const Icon(Icons.refresh_rounded, size: 21),
         ),
       ],
@@ -1578,6 +1437,101 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         busy: _requestingHelp.contains(id));
   }
 
+  bool get _awaitingAdvance => order?['is_staged_payment'] == true && order?['advance_paid'] != true;
+
+  bool get _holdEnded {
+    final expiry = DateTime.tryParse(order?['checkout_expires_at']?.toString() ?? '');
+    return order?['checkout_expired'] == true ||
+        (expiry != null && !expiry.isAfter(DateTime.now()));
+  }
+
+  bool _canPayGroup(Map<String, dynamic> group) {
+    final id = int.tryParse(group['id'].toString());
+    return id != null && order?['status'] != 'cancelled' && group['ready_for_balance'] == true &&
+        group['cash_review_pending'] != true && group['payment_check_pending'] != true &&
+        group['balance_paid'] != true && group['status'] != 'cancelled' &&
+        paise(group['balance_due']) > 0 &&
+        !paymentOnHold(order?['payments'], 'balance', groupId: id);
+  }
+
+  String _serviceName(Map<String, dynamic> row) =>
+      row['service']?['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा');
+
+  List<Widget> _codes(List<Map<String, dynamic>> rows) {
+    final t = AirwayText.tr;
+    final seen = <String>{};
+    final cards = <Widget>[];
+    for (final row in rows) {
+      final status = row['booking_status'];
+      final id = int.tryParse(row['booking_id'].toString());
+      final start = status == 'assigned' || status == 'confirmed';
+      final data = start ? row['service_start_otp']
+          : status == 'in_progress' ? row['completion_otp'] : null;
+      if (id == null || data is! Map) continue;
+      final group = row['appointment_group_id'];
+      if (start && group != null && !seen.add(group.toString())) continue;
+      final members = group == null ? [row] : rows.where((item) =>
+          item['appointment_group_id'] == group && item['booking_status'] != 'cancelled').toList();
+      final ready = members.every((item) => item['service_start_otp'] is Map);
+      final number = row['appointment_group_number'] ?? group;
+      final label = start && members.length > 1
+          ? t('Appointment $number · ${members.map(_serviceName).join(', ')}',
+              'अपॉइंटमेंट $number · ${members.map(_serviceName).join(', ')}')
+          : '${_serviceName(row)} · #$id';
+      if (start && !ready) {
+        cards.add(_notice(Icons.groups_outlined, label,
+            t('The start code will be available when all professionals arrive.',
+                'सभी प्रोफ़ेशनल के पहुँचने पर शुरुआती कोड मिलेगा।'),
+            action: t('Refresh', 'रीफ़्रेश करें'), onTap: () => loadOrder(showLoader: false)));
+        continue;
+      }
+      cards.add(BookingCode(
+        key: ValueKey('otp-$id-$start'), start: start, subject: label,
+        data: Map<String, dynamic>.from(data),
+        reload: () => loadOrder(showLoader: false),
+        issueStart: !start ? null : () async {
+          await BookingApi.request('/api/v1/bookings/$id/service-start-otp/',
+              method: 'POST', data: const {});
+        },
+      ));
+    }
+    return cards;
+  }
+
+  bool _hasRecovery(Map<String, dynamic> row) => disputes.any((item) =>
+      item['booking_id'].toString() == row['booking_id'].toString() &&
+      item['rework_proposal']?['status'] == 'pending_customer');
+
+  bool _needsDecision(Map<String, dynamic> row) =>
+      row['booking_status'] != 'cancelled' &&
+      (_hasRecovery(row) || (row['quote']?['status'] == 'pending_customer' && row['booking_status'] == 'in_progress') ||
+        moneyRows(row['extra_work']).any((p) => p['status'] == 'pending_customer' ||
+            (p['status'] == 'approved' && p['payment_choice'] == 'separate' &&
+                p['payment_status'] == 'pending')));
+
+  Widget _serviceLink(Map<String, dynamic> row) {
+    final t = AirwayText.tr;
+    final status = row['booking_status']?.toString() ?? 'pending';
+    final track = status != 'cancelled' && status != 'completed' &&
+        !_awaitingAdvance && order?['checkout_expired'] != true;
+    return Padding(padding: const EdgeInsets.only(bottom: 9),
+      child: CustomerPanel(padding: const EdgeInsets.fromLTRB(13, 10, 6, 10),
+        onTap: () => _go(1, target: _rowKey(row)),
+        child: Row(children: [
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(_serviceName(row), style: CustomerUi.title),
+            const SizedBox(height: 3),
+            Text([statusLabel(status), if (row['worker']?['name'] != null)
+              row['worker']['name'].toString()].join(' · '), style: CustomerUi.detail),
+          ])),
+          if (track) TextButton(onPressed: _busy ? null : () => trackService(row),
+              child: Text(t('Track', 'ट्रैक करें'))),
+          const Icon(Icons.chevron_right_rounded, size: 20, color: sub),
+        ]),
+      ),
+    );
+  }
+
   Widget orderBody() {
     final rows = (order?['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
     final serviceInProgress = rows.any((row) => row['booking_status'] == 'in_progress');
@@ -1628,9 +1582,16 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final advancePercentage = double.tryParse(order?['advance_percentage']?.toString() ?? '30') ?? 30.0;
     final acceptedInspectionQuote = rows.any((row) =>
         row['quote'] is Map && row['quote']['status'] == 'accepted');
-    final showPayment = footerPaymentReady && !paymentOnHold(order?['payments'],
-              advanceReady ? 'advance' : balanceReady ? 'balance' : 'legacy') && !paid && !cancelled && !(advanceReady && checkoutExpiry != null && checkoutSeconds <= 0);
-    final groupReview = balanceReady && hasAppointmentGroups && !cancelled && !paid;
+    final t = AirwayText.tr;
+    final expired = order?['checkout_expired'] == true || (advanceReady && _holdEnded);
+    final checking = moneyRows(order?['payments']).any(needsPaymentCheck) ||
+        (expired && checkoutExpiryKind == 'payment_attempt');
+    final showPayment = footerPaymentReady && !expired && dueNow > 0 &&
+        !paymentOnHold(order?['payments'], advanceReady ? 'advance' : balanceReady ? 'balance' : 'legacy') &&
+        !paid && !cancelled;
+    final payableGroups = moneyRows(order?['appointment_groups']).where(_canPayGroup).toList();
+    final groupReview = !showPayment && !cancelled && !paid && payableGroups.isNotEmpty;
+    final codes = _section != 0 || cancelled || expired ? <Widget>[] : _codes(rows);
     final inline = MediaQuery.sizeOf(context).height < 480 ||
         MediaQuery.viewInsetsOf(context).bottom > 0 || MediaQuery.textScalerOf(context).scale(14) > 21;
     final actions = !showPayment && !groupReview && widget.fromBookings
@@ -1642,141 +1603,159 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
               if (showPayment)
                 SizedBox(width: double.infinity, child: FilledButton(
                   style: CustomerUi.primary,
-                  onPressed: paying || _checking != null ? null : startPayment,
+                  onPressed: _busy ? null : startPayment,
                   child: paying
                       ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                       : Text(AirwayText.tr('Review payment · ₹${dueNow.toStringAsFixed(2)}', 'भुगतान देखें · ₹${dueNow.toStringAsFixed(2)}')),
                 )),
               if (groupReview)
-                TextButton(
-                  onPressed: () => _jumpTo(_appointments),
-                  child: Text(AirwayText.tr('Review appointment balances', 'अपॉइंटमेंट की शेष राशि देखें')),
-                ),
+                SizedBox(width: double.infinity, child: FilledButton(
+                  style: CustomerUi.primary,
+                  onPressed: _busy ? null : () {
+                    if (payableGroups.length == 1) {
+                      startPayment(appointmentGroupId: int.parse(payableGroups.single['id'].toString()));
+                    } else {
+                      _go(0, target: _appointments);
+                    }
+                  },
+                  child: Text(payableGroups.length == 1
+                      ? '${t('Review balance', 'शेष राशि देखें')} · ${rupees(payableGroups.single['balance_due'])}'
+                      : t('Review appointment balances', 'अपॉइंटमेंट की शेष राशि देखें')),
+                )),
               if (!widget.fromBookings)
                 TextButton(
-                  onPressed: paying || _checking != null ? null : _bookings,
+                  onPressed: _busy ? null : _bookings,
                   child: Text(AirwayText.tr('View My Bookings', 'मेरी बुकिंग देखें')),
                 ),
             ]),
           );
     return Column(children: [
-      if (!inline) _shortcuts(),
+      if (!inline) Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 10), child: _shortcuts()),
       Expanded(child: RefreshIndicator(
         color: accent, onRefresh: () => loadOrder(showLoader: false),
-        notificationPredicate: (n) => n.depth == 0 && !paying && _checking == null,
+        notificationPredicate: (n) => n.depth == 0 && !_busy,
         child: SingleChildScrollView(
+          key: ValueKey(_section),
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (inline) _shortcuts(),
-          SizedBox(key: _payments, height: 2),
-          for (final p in moneyRows(order?['payments']))
-            if (p['can_check'] == true || needsPaymentCheck(p)) _paymentNotice(p),
-          for (final receipt in moneyRows(order?['cash_reviews']))
-            CashReviewCard(receipt: receipt, busy: paying || _checking != null,
-                onDecision: (confirmed) => reviewCash(receipt, confirmed)),
-          OrderMoneyPanel(order!, onStatement: () => showOrderStatement(context, order!)),
-          if (orderSubtotal > 0 || orderDiscount > 0 || orderTax > 0) ...[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: line),
+            if (inline) ...[_shortcuts(), const SizedBox(height: 10)],
+            if (_section == 0) ...[
+              if (cancelled || expired)
+                BookingHeadline(
+                  inactive: true, icon: cancelled ? Icons.event_busy_outlined : Icons.timer_outlined,
+                  eyebrow: t('Order #${widget.orderId}', 'ऑर्डर #${widget.orderId}'),
+                  title: checking ? t('Checking payment', 'भुगतान की जाँच जारी है') : cancelled
+                      ? t('Order cancelled', 'ऑर्डर रद्द हुआ') : t('Checkout expired', 'समय समाप्त हुआ'),
+                  detail: checking
+                      ? t('Wait for confirmation before retrying.', 'दोबारा भुगतान से पहले पुष्टि का इंतज़ार करें।')
+                      : t('See Payments for your payment and refund history.',
+                          'भुगतान और रिफ़ंड का इतिहास भुगतान में देखें।'),
+                )
+              else
+                orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true,
+                    advancePercentage, acceptedInspectionQuote),
+              const SizedBox(height: 10),
+              for (final row in rows.where(_needsDecision))
+                _notice(Icons.fact_check_outlined, _serviceName(row),
+                    _hasRecovery(row)
+                        ? t('Review the proposed recovery visit.', 'दोबारा सेवा के प्रस्ताव की समीक्षा करें।')
+                        : t('Review the estimate or additional work before proceeding.',
+                            'आगे बढ़ने से पहले अनुमान या अतिरिक्त काम देखें।'),
+                    action: t('Review request', 'अनुरोध देखें'), onTap: () => _go(1, target: _rowKey(row))),
+              ...codes,
+              if (!expired && !cancelled && serviceInProgress && codes.isEmpty)
+                _notice(Icons.lock_outline_rounded, t('Completion OTP', 'काम पूरा होने का OTP'),
+                    t('Your code will appear here when requested. Check the work before sharing it.',
+                        'प्रोफ़ेशनल के अनुरोध पर कोड यहाँ दिखेगा। काम जाँचने के बाद ही बताएँ।')),
+            ],
+            if (_section != 1) ...[
+              for (final p in moneyRows(order?['payments']))
+                if (p['can_check'] == true || needsPaymentCheck(p)) _paymentNotice(p),
+              for (final receipt in moneyRows(order?['cash_reviews']))
+                CashReviewCard(receipt: receipt, busy: _busy,
+                    onDecision: (confirmed) => reviewCash(receipt, confirmed)),
+              if ((advanceReady || expired) && !cancelled && checkoutExpiry != null)
+                _notice(Icons.schedule_rounded, expired
+                    ? t('Slot hold ended', 'स्लॉट की अवधि समाप्त')
+                    : t('Slot held until $checkoutTimeLabel', 'स्लॉट $checkoutTimeLabel तक सुरक्षित है'),
+                    checkoutCountdownLabel),
+            ],
+            if (_section == 0) ...[
+              CustomerPanel(onTap: () => _go(2), padding: const EdgeInsets.all(13),
+                child: Row(children: [
+                  const Icon(Icons.receipt_long_outlined, color: accent, size: 21),
+                  const SizedBox(width: 10),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(expired && !cancelled
+                        ? checking ? t('Checking payment', 'भुगतान की जाँच जारी है') : t('Checkout expired', 'समय समाप्त हुआ')
+                        : paymentSummary(order!), style: CustomerUi.title),
+                    Text(hasRefund(money) ? refundSummary(money)
+                        : t('Payments & statement', 'भुगतान और विवरण'), style: CustomerUi.detail),
+                  ])),
+                  const Icon(Icons.chevron_right_rounded, color: sub),
+                ]),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Order price breakdown', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ink)),
-                  const SizedBox(height: 10),
-                  _orderPriceRow('Service subtotal', orderSubtotal),
-                  if (orderDiscount > 0) ...[
-                    _orderPriceRow('Offer savings', -orderDiscount, valueColor: const Color(0xFF2E7D52)),
-                    for (final campaign in campaignRows)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                        offerLine(campaign),
-                          style: const TextStyle(color: sub, fontSize: 11),
-                        ),
-                      ),
-                  ],
-                  _orderPriceRow('Taxes', orderTax),
-                  const Divider(height: 20),
-                  _orderPriceRow('Order total', total, isTotal: true),
-                  if (paise(money['approved_extra_total']) > 0)
-                    _orderPriceRow('Approved extras (additional)', amount(money['approved_extra_total'])),
-                  if (cancelled || order?['status'] == 'partially_cancelled')
-                    const Text('Original prices are shown here. See payments and refunds above for the actual amounts.',
-                        style: TextStyle(color: sub, fontSize: 12)),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-          ],
-          if ((advanceReady || order?['checkout_expired'] == true) && checkoutExpiry != null) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(13),
-              decoration: BoxDecoration(
-                color: checkoutSeconds <= 0 ? const Color(0xFFFFEEEE) : const Color(0xFFFFF5E9),
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(color: checkoutSeconds <= 0 ? const Color(0xFFE7A0A3) : const Color(0xFFE8C99E)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.timer_outlined, color: checkoutSeconds <= 0 ? const Color(0xFFB4232C) : const Color(0xFF80551D), size: 19),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          checkoutExpiryKind == 'payment_attempt'
-                              ? 'Payment attempt expires at $checkoutTimeLabel'
-                              : 'Checkout reservation expires at $checkoutTimeLabel',
-                          style: const TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          checkoutCountdownLabel,
-                          style: const TextStyle(color: sub, fontSize: 11),
-                        ),
-                      ],
-                    ),
+              const SizedBox(height: 16),
+              Text(t('Your services', 'आपकी सेवाएँ'), style: CustomerUi.heading),
+              const SizedBox(height: 9),
+              for (final row in rows) _serviceLink(row),
+              const SizedBox(height: 6),
+              KeyedSubtree(key: _appointments, child: appointmentGroupsOverview(rows)),
+              if (order?['recurring_wash_plan'] is Map) ...[
+                const SizedBox(height: 14),
+                recurringWashSection(Map<String, dynamic>.from(order!['recurring_wash_plan'] as Map)),
+              ],
+            ] else if (_section == 1) ...[
+              for (final row in rows)
+                KeyedSubtree(key: _rowKey(row), child: serviceRow(row)),
+            ] else ...[
+              for (final row in rows.where(_needsDecision))
+                _notice(Icons.fact_check_outlined, _serviceName(row),
+                    t('A service request needs your attention.', 'सेवा का अनुरोध देखें।'),
+                    action: t('Review request', 'अनुरोध देखें'), onTap: () => _go(1, target: _rowKey(row))),
+              OrderMoneyPanel(order!, onStatement: () => showOrderStatement(context, order!)),
+              if (orderSubtotal > 0 || orderDiscount > 0 || orderTax > 0) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: line),
                   ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
-          if (!cancelled && order?['checkout_expired'] != true)
-            orderProgress(rows, paid, advancePaid, order?['is_staged_payment'] == true, advancePercentage, acceptedInspectionQuote),
-          const SizedBox(height: 14),
-          KeyedSubtree(key: _appointments, child: appointmentGroupsOverview(rows)),
-          if (order?['recurring_wash_plan'] is Map) ...[
-            const SizedBox(height: 14),
-            recurringWashSection(Map<String, dynamic>.from(order!['recurring_wash_plan'] as Map)),
-          ],
-          const SizedBox(height: 18),
-          Text(AirwayText.tr('Your services', 'आपकी सेवाएँ'), key: _services, style: CustomerUi.heading),
-          const SizedBox(height: 10),
-          if (serviceInProgress) ...[
-            Container(
-              padding: const EdgeInsets.all(13),
-              decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(13)),
-              child: Text(
-                AirwayText.tr('When your professional requests completion verification, the secure code will appear inside that service below. Share it only after the work is finished.', 'जब आपका प्रोफ़ेशनल सेवा पूरी होने की पुष्टि माँगेगा, सुरक्षित कोड नीचे उस सेवा के अंदर दिखाई देगा। इसे केवल काम पूरा होने के बाद साझा करें।'),
-                style: const TextStyle(color: sub, height: 1.4),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          for (final row in rows) serviceRow(row),
-          if (inline) actions,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Order price breakdown', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ink)),
+                      const SizedBox(height: 10),
+                      _orderPriceRow('Service subtotal', orderSubtotal),
+                      if (orderDiscount > 0) ...[
+                        _orderPriceRow('Offer savings', -orderDiscount, valueColor: const Color(0xFF2E7D52)),
+                        for (final campaign in campaignRows)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                            offerLine(campaign),
+                              style: const TextStyle(color: sub, fontSize: 11),
+                            ),
+                          ),
+                      ],
+                      _orderPriceRow('Taxes', orderTax),
+                      const Divider(height: 20),
+                      _orderPriceRow('Order total', total, isTotal: true),
+                      if (paise(money['approved_extra_total']) > 0)
+                        _orderPriceRow('Approved extras (additional)', amount(money['approved_extra_total'])),
+                      if (cancelled || order?['status'] == 'partially_cancelled')
+                        const Text('Original prices are shown here. See payments and refunds above for the actual amounts.',
+                            style: TextStyle(color: sub, fontSize: 12)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+            ],
+            if (inline) actions,
           ]),
         ),
       )),
@@ -1793,148 +1772,73 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       ..sort((a, b) => (a['group_number'] as int? ?? 0).compareTo(b['group_number'] as int? ?? 0));
     if (groups.isEmpty) return scheduleOverview(rows);
 
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [
-            Icon(Icons.calendar_month_rounded, color: accent, size: 19),
-            const SizedBox(width: 8),
-            Expanded(child: Text(AirwayText.tr('Your appointments', 'आपके अपॉइंटमेंट'),
-                style: CustomerUi.heading)),
-          ]),
-          const SizedBox(height: 8),
-          for (var index = 0; index < groups.length; index++) ...[
-            if (index > 0) const Divider(height: 18),
-            Builder(builder: (context) {
-              final group = groups[index];
-              final groupId = int.tryParse(group['id']?.toString() ?? '');
-              final groupNumber = group['group_number']?.toString() ?? '${index + 1}';
-              final groupRows = rows.where((row) =>
-                  row['appointment_group_id']?.toString() == group['id']?.toString()
-              ).toList();
-              final serviceNames = groupRows.map((row) {
-                final service = row['service'] is Map
-                    ? (row['service']['service_title']?.toString() ?? 'Service')
-                    : 'Service';
-                return service;
-              }).toList();
-              final groupStatus = group['status']?.toString() ?? 'pending';
-              final canCancel = groupId != null &&
-                  ['pending', 'confirmed', 'assigned'].contains(groupStatus) &&
-                  groupRows.isNotEmpty &&
-                  groupRows.every((row) => row['can_cancel'] == true);
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(children: [
-                    Container(
-                      width: 28,
-                      height: 28,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(color: pale, borderRadius: BorderRadius.circular(9)),
-                      child: Text(groupNumber, style: const TextStyle(color: accent, fontWeight: FontWeight.w900)),
-                    ),
-                    const SizedBox(width: 9),
-                    Expanded(child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          AirwayText.tr('Appointment $groupNumber', 'अपॉइंटमेंट $groupNumber'),
-                          style: const TextStyle(fontWeight: FontWeight.w800, color: ink),
-                        ),
-                        Text(
-                          DateFormatForOrder.format(group['scheduled_at']?.toString() ?? ''),
-                          style: const TextStyle(color: sub, fontSize: 12),
-                        ),
-                      ],
-                    )),
-                    Text(statusLabel(groupStatus), style: const TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w700)),
+    final t = AirwayText.tr;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(t('Appointments', 'अपॉइंटमेंट'), style: CustomerUi.heading),
+      for (var index = 0; index < groups.length; index++)
+        Builder(builder: (context) {
+          final group = groups[index];
+          final groupId = int.tryParse(group['id']?.toString() ?? '');
+          final groupNumber = group['group_number']?.toString() ?? '${index + 1}';
+          final groupRows = rows.where((row) =>
+              row['appointment_group_id']?.toString() == group['id']?.toString()
+          ).toList();
+          final serviceNames = groupRows.map((row) {
+            final service = row['service'] is Map
+                ? (row['service']['service_title']?.toString() ?? 'Service')
+                : 'Service';
+            return service;
+          }).toList();
+          final groupStatus = group['status']?.toString() ?? 'pending';
+          final canCancel = ['pending', 'confirmed', 'assigned'].contains(groupStatus) &&
+              groupRows.isNotEmpty &&
+              groupRows.every((row) => row['can_cancel'] == true);
+          final pendingCash = group['cash_review_pending'] == true;
+          final checking = group['payment_check_pending'] == true ||
+              paymentOnHold(order?['payments'], 'balance', groupId: groupId);
+          final balance = rupees(group['balance_due']);
+          return Padding(padding: const EdgeInsets.only(top: 9),
+            child: CustomerPanel(padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Wrap(spacing: 8, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    Text(t('Appointment $groupNumber', 'अपॉइंटमेंट $groupNumber'), style: CustomerUi.title),
+                    BookingTag(statusLabel(groupStatus), tone: groupStatus == 'cancelled' ? sub : accent),
                   ]),
-                  if (serviceNames.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 37, top: 5),
-                      child: Text(serviceNames.join(' • '), style: const TextStyle(color: sub, fontSize: 12)),
-                    ),
-                  if (group['customer_message']?.toString().trim().isNotEmpty == true)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 37, top: 5),
-                      child: Text(
-                        AirwayText.tr(
-                          'Message to professional: ${group['customer_message']}',
-                          'प्रोफेशनल के लिए संदेश: ${group['customer_message']}',
-                        ),
-                        style: const TextStyle(color: sub, fontSize: 12),
-                      ),
-                    ),
-                  if (group['cash_review_pending'] == true)
-                    Padding(padding: const EdgeInsets.only(left: 37, top: 6),
-                      child: Text(AirwayText.tr('Review the cash report above', 'ऊपर नकद भुगतान जाँचें'),
-                          style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700)))
-                  else if (group['payment_check_pending'] == true)
-                    Padding(padding: const EdgeInsets.only(left: 37, top: 6),
-                      child: Text(AirwayText.tr('Checking payment · Do not pay again', 'भुगतान की जाँच जारी है · दोबारा भुगतान न करें'),
-                          style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700)))
-                  else if (paise(group['balance_due']) > 0 && group['ready_for_balance'] != true)
-                    Padding(padding: const EdgeInsets.only(left: 37, top: 6),
-                      child: Text('Due later · ${rupees(group['balance_due'])}',
-                          style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700))),
-                  if (group['ready_for_balance'] == true && groupId != null &&
-                      !paymentOnHold(order?['payments'], 'balance', groupId: groupId))
-                    Padding(
-                      padding: const EdgeInsets.only(left: 37, top: 5),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton.tonalIcon(
-                          onPressed: paying || _checking != null
-                              ? null
-                              : () => startPayment(appointmentGroupId: groupId),
-                          icon: const Icon(Icons.payment_rounded, size: 16),
-                          label: Text(AirwayText.tr(
-                            'Pay balance ₹${amount(group['balance_due']).toStringAsFixed(2)}',
-                            'शेष ₹${amount(group['balance_due']).toStringAsFixed(2)} दें',
-                          )),
-                        ),
-                      ),
-                    ),
-                  if (group['balance_paid'] == true)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 37, top: 5),
-                      child: Text(
-                        AirwayText.tr('Appointment balance paid', 'अपॉइंटमेंट का शेष भुगतान हो गया'),
-                        style: const TextStyle(color: Color(0xFF2E7D52), fontSize: 11, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  if (canCancel)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 37, top: 5),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: () => cancelAppointmentGroup(groupId!, groupRows),
-                          icon: const Icon(Icons.cancel_outlined, size: 15),
-                          label: Text(AirwayText.tr('Cancel this appointment', 'यह अपॉइंटमेंट रद्द करें')),
-                          style: TextButton.styleFrom(
-                            foregroundColor: const Color(0xFFB3261E),
-                            padding: EdgeInsets.zero,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ),
-                      ),
-                    ),
+                const SizedBox(height: 8),
+                if (group['scheduled_at'] != null)
+                  Text(DateFormatForOrder.format(group['scheduled_at'].toString()), style: CustomerUi.title),
+                if (serviceNames.isNotEmpty) Text(serviceNames.join(' · '), style: CustomerUi.detail),
+                if (group['customer_message']?.toString().trim().isNotEmpty == true)
+                  Text(t('Your note · ${group['customer_message']}', 'आपका संदेश · ${group['customer_message']}'),
+                      style: CustomerUi.detail),
+                if (pendingCash || checking) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(onPressed: () => _go(2),
+                    icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                    label: Text(pendingCash ? t('Review cash payment', 'नकद भुगतान देखें')
+                        : t('Check payment status', 'भुगतान की स्थिति देखें'))),
+                ] else if (_canPayGroup(group)) ...[
+                  const SizedBox(height: 10),
+                  FilledButton(style: CustomerUi.primary,
+                    onPressed: _busy ? null : () => startPayment(appointmentGroupId: groupId),
+                    child: Text(t('Review balance · $balance', 'शेष राशि देखें · $balance'))),
+                ] else if (group['balance_paid'] == true || (paise(group['balance_due']) > 0 && groupStatus != 'cancelled')) ...[
+                  const SizedBox(height: 8),
+                  Text(group['balance_paid'] == true ? t('Balance paid', 'शेष भुगतान पूरा')
+                      : t('Due later · $balance', 'बाद में देय · $balance'), style: CustomerUi.action),
                 ],
-              );
-            }),
-          ],
-        ],
-      ),
-    );
+                if (canCancel && groupId != null)
+                  Align(alignment: Alignment.centerLeft, child: TextButton(
+                    onPressed: _busy ? null : () => _edit(() => cancelAppointmentGroup(groupId, groupRows)),
+                    style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                    child: Text(t('Cancel appointment', 'अपॉइंटमेंट रद्द करें')),
+                  )),
+              ]),
+            ),
+          );
+        }),
+    ]);
   }
 
   Widget scheduleOverview(List<Map<String, dynamic>> rows) {
@@ -2012,35 +1916,57 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           ];
     final done = steps.where((step) => step.$3).length;
     final next = steps.where((step) => !step.$3).firstOrNull;
-    return CustomerPanel(
-      padding: EdgeInsets.zero,
+    final t = AirwayText.tr;
+    final checking = moneyRows(order?['payments']).any(needsPaymentCheck);
+    final cash = moneyRows(order?['cash_reviews']).isNotEmpty;
+    final active = activeRows.any((row) => row['booking_status'] == 'in_progress');
+    final arrived = activeRows.any((row) => row['service_start_otp'] is Map);
+    final delayed = activeRows.any((row) => const ['slot_passed', 'no_match'].contains(row['follow_up']));
+    final balance = moneyRows(order?['appointment_groups']).any(_canPayGroup) ||
+        (moneyRows(order?['appointment_groups']).isEmpty && order?['ready_for_balance'] == true);
+    final (title, detail) = switch (true) {
+      _ when cash => (t('Review cash payment', 'नकद भुगतान देखें'),
+          t('Confirm only the cash you handed over.', 'केवल दिए गए नकद की पुष्टि करें।')),
+      _ when checking => (t('Checking your payment', 'भुगतान की जाँच जारी है'),
+          t('Wait for confirmation before paying again.', 'दोबारा भुगतान से पहले पुष्टि का इंतज़ार करें।')),
+      _ when order?['ready_for_advance'] == true => (t('Confirm your booking', 'बुकिंग पक्की करें'),
+          t('Review the $firstPaymentLabel to start matching.', 'प्रोफ़ेशनल खोजने के लिए पहला भुगतान देखें।')),
+      _ when activeRows.any(_needsDecision) => (t('Your approval is needed', 'आपकी मंज़ूरी चाहिए'),
+          t('Check the request in Services.', 'सेवाओं में अनुरोध देखें।')),
+      _ when balance => (t('Balance ready for review', 'शेष राशि देखें'),
+          t('Review the amount for your appointment.', 'अपने अपॉइंटमेंट की राशि जाँचें।')),
+      _ when delayed => (t('Still finding a professional', 'प्रोफ़ेशनल की तलाश जारी है'),
+          t('Open Services to ask for help.', 'सहायता के लिए सेवाएँ खोलें।')),
+      _ when active => (t('Work in progress', 'काम जारी है'),
+          t('Track each service or view progress photos in Services.', 'सेवाओं में काम की स्थिति और फ़ोटो देखें।')),
+      _ when arrived => (t('Professional arrived', 'प्रोफ़ेशनल पहुँच गए हैं'),
+          t('Check the appointment before starting.', 'काम शुरू करने से पहले अपॉइंटमेंट जाँचें।')),
+      _ when completed && paid => (t('All done', 'काम पूरा हुआ'),
+          t('Rate your professional in Services.', 'सेवाओं में प्रोफ़ेशनल को रेटिंग दें।')),
+      _ when assigned && !completed && order?['ready_for_legacy_payment'] != true =>
+          (t('Professional assigned', 'प्रोफ़ेशनल मिला'), t('Track arrival below.', 'नीचे आने की स्थिति देखें।')),
+      _ => (next?.$1 ?? t('Order complete', 'ऑर्डर पूरा हुआ'), next?.$2 ?? paymentSummary(order!)),
+    };
+    return BookingHeadline(
+      icon: completed && paid ? Icons.check_circle_outline : Icons.event_available_outlined,
+      eyebrow: t('Order progress · $done of ${steps.length}', 'ऑर्डर की प्रगति · $done / ${steps.length}'),
+      title: title, detail: detail, progress: done / steps.length,
       child: ExpansionTile(
+        tilePadding: EdgeInsets.zero, childrenPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact, dense: true,
+        iconColor: Colors.white, collapsedIconColor: Colors.white,
         shape: const Border(), collapsedShape: const Border(),
-        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
-        title: Text(AirwayText.tr('Order progress · $done/${steps.length}',
-            'ऑर्डर की प्रगति · $done/${steps.length}'), style: CustomerUi.title),
-        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const SizedBox(height: 6),
-          LinearProgressIndicator(value: done / steps.length, color: accent,
-              backgroundColor: pale, borderRadius: BorderRadius.circular(6)),
-          const SizedBox(height: 6),
-          Text(next?.$2 ?? AirwayText.tr('All steps complete', 'सभी चरण पूरे हुए'),
-              style: CustomerUi.detail),
-        ]),
+        title: Text(t('View milestones', 'सभी चरण देखें'), style: CustomerUi.title.copyWith(color: Colors.white)),
         children: [
-        for (var i = 0; i < steps.length; i++) ...[
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(steps[i].$3 ? Icons.check_circle : Icons.radio_button_unchecked,
-                size: 20, color: steps[i].$3 ? const Color(0xFF2E7D52) : sub),
-            const SizedBox(width: 10),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(steps[i].$1, style: const TextStyle(fontWeight: FontWeight.w800, color: ink)),
-              Text(steps[i].$2, style: const TextStyle(color: sub, fontSize: 12)),
+          for (final step in steps)
+            Padding(padding: const EdgeInsets.only(bottom: 9), child: Row(children: [
+              Icon(step.$3 ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
+                  size: 16, color: step.$3 ? const Color(0xFFC9E8BC) : Colors.white70),
+              const SizedBox(width: 9),
+              Expanded(child: Text(step.$1, style: CustomerUi.detail.copyWith(color: Colors.white))),
             ])),
-          ]),
-          if (i != steps.length - 1) const SizedBox(height: 12),
         ],
-      ]),
+      ),
     );
   }
 
@@ -2049,264 +1975,118 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final status = row['booking_status']?.toString() ?? 'pending';
     final worker = row['worker'] is Map ? Map<String, dynamic>.from(row['worker']) : null;
     final scheduled = row['scheduled_at'] == null ? '' : DateFormatForOrder.format(row['scheduled_at'].toString());
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+    final t = AirwayText.tr;
+    final refunds = _bookingLevelRefunds(row);
+    final entries = moneyRows(row['form_responses']);
+    final photos = moneyRows(row['work_evidence']);
+    final complete = status == 'completed';
+    final noShow = status == 'assigned' && row['can_report_no_show'] == true;
+    final variant = [
+      if (snapshot['variant_title'] != null) snapshot['variant_title'],
+      if (snapshot['unit_label']?.toString().isNotEmpty == true)
+        '${row['quantity']} ${snapshot['unit_label']}',
+    ].join(' · ');
+    return Padding(padding: const EdgeInsets.only(bottom: 12), child: CustomerPanel(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: line)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(child: Text(snapshot['service_title']?.toString() ?? 'Service',
-              style: const TextStyle(fontWeight: FontWeight.w800, color: ink))),
-          Text('₹' + amount(row['line_total']).toStringAsFixed(2),
-              style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Wrap(spacing: 8, runSpacing: 6, alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text([if (row['appointment_group_number'] != null)
+                t('Appointment ${row['appointment_group_number']}', 'अपॉइंटमेंट ${row['appointment_group_number']}'),
+                '#${row['booking_id']}'].join(' · '), style: CustomerUi.detail),
+            BookingTag(statusLabel(status), tone: status == 'cancelled' ? sub : accent),
+          ]),
+        const SizedBox(height: 9),
+        Wrap(alignment: WrapAlignment.spaceBetween, spacing: 8, runSpacing: 5, children: [
+          Text(_serviceName(row), style: CustomerUi.heading),
+          Text(rupees(row['line_total']), style: CustomerUi.title),
         ]),
-          if (paise(row['discount_amount']) > 0)
-            Text('Offer included · −${rupees(row['discount_amount'])}',
-                style: const TextStyle(fontSize: 12, color: accent)),
-        if (row['appointment_group_number'] != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Text(
-              AirwayText.tr(
-                'Appointment ${row['appointment_group_number']}',
-                'अपॉइंटमेंट ${row['appointment_group_number']}',
-              ),
-              style: const TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w800),
-            ),
-          ),
+        if (variant.isNotEmpty) Text(variant, style: CustomerUi.detail),
+        if (paise(row['discount_amount']) > 0)
+          Text(t('Offer included · −${rupees(row['discount_amount'])}', 'ऑफ़र · −${rupees(row['discount_amount'])}'),
+              style: CustomerUi.action),
+        if (row['advance_amount'] != null && row['balance_amount'] != null)
+          Text(t('Advance ${rupees(row['advance_amount'])} · Balance ${rupees(row['balance_amount'])}',
+              'अग्रिम ${rupees(row['advance_amount'])} · शेष ${rupees(row['balance_amount'])}'), style: CustomerUi.detail),
+        const Divider(height: 22, color: line),
+        if (scheduled.isNotEmpty) Text(scheduled, style: CustomerUi.title),
+        if (row['drop_scheduled_at']?.toString().isNotEmpty == true)
+          Text('${t('Expected drop-off', 'अपेक्षित ड्रॉप-ऑफ़')} · ${moneyDate(row['drop_scheduled_at'])}', style: CustomerUi.detail),
         if (row['appointment_group_message']?.toString().trim().isNotEmpty == true)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Text(
-              AirwayText.tr(
-                'Message for professional: ${row['appointment_group_message']}',
-                'प्रोफेशनल के लिए संदेश: ${row['appointment_group_message']}',
-              ),
-              style: const TextStyle(color: sub, fontSize: 12),
-            ),
-          ),
-        if (snapshot['variant_title'] != null) Text(snapshot['variant_title'].toString(), style: const TextStyle(color: sub, fontSize: 12)),
-        if (snapshot['unit_label']?.toString().isNotEmpty ?? false)
-          Text('${row['quantity']} ${snapshot['unit_label']}', style: const TextStyle(color: sub, fontSize: 12)),
-        const SizedBox(height: 6),
-        Text(row['follow_up'] == 'matching'
-            ? AirwayText.tr('Advance received · Finding a professional', 'अग्रिम भुगतान मिला · प्रोफ़ेशनल की तलाश जारी है')
-            : statusLabel(status), style: const TextStyle(color: accent, fontWeight: FontWeight.w700, fontSize: 12)),
-        if (row['follow_up'] != null && row['follow_up'] != 'matching') _followUpNotice(row),
-        if (row['form_responses'] is List && (row['form_responses'] as List).isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Text(AirwayText.tr('Service details', 'सेवा का विवरण'), style: TextStyle(fontWeight: FontWeight.w800, color: ink)),
-          const SizedBox(height: 6),
-          for (final answer in (row['form_responses'] as List).whereType<Map>())
-            Padding(
-              padding: const EdgeInsets.only(bottom: 9),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('${answer['label'] ?? answer['key']}: ${answer['value'] ?? ''}',
-                      style: const TextStyle(color: sub, fontSize: 12)),
-                  if (answer['photo_url']?.toString().isNotEmpty == true)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: FutureBuilder<Map<String, String>>(
-                        future: BookingApi.getAuthHeaders(),
-                        builder: (context, snapshot) {
-                          if (!snapshot.hasData) {
-                            return const SizedBox(height: 55, child: Center(child: CircularProgressIndicator()));
-                          }
-                          if (snapshot.hasError) return Text(AirwayText.tr('Could not load the attached photo.', 'संलग्न फ़ोटो लोड नहीं हो सकी।'));
-                          return ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: Image.network(
-                              answer['photo_url'].toString(),
-                              headers: snapshot.data,
-                              height: 130,
-                              width: double.infinity,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Text(AirwayText.tr('Attached photo is unavailable.', 'संलग्न फ़ोटो उपलब्ध नहीं है।')),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            ),
-        ],
-        if (row['work_evidence'] is List && (row['work_evidence'] as List).isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Text(AirwayText.tr('Work progress photos', 'काम की प्रगति की फ़ोटो'), style: TextStyle(fontWeight: FontWeight.w800, color: ink)),
+          Text('${t('Your note', 'आपका संदेश')} · ${row['appointment_group_message']}', style: CustomerUi.detail),
+        if (worker != null) ...[
           const SizedBox(height: 7),
-          for (final evidence in (row['work_evidence'] as List).whereType<Map>())
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    evidence['stage'] == 'before' ? 'Before work' : 'After work',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: sub),
-                  ),
-                  if (evidence['note']?.toString().isNotEmpty == true)
-                    Text(evidence['note'].toString(), style: const TextStyle(fontSize: 12, color: sub)),
-                  if (DateTime.tryParse(evidence['created_at']?.toString() ?? '') case final capturedAt?)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3, bottom: 5),
-                      child: Text(
-                        'Captured: ${capturedAt.toLocal()}',
-                        style: const TextStyle(fontSize: 11, color: sub),
-                      ),
-                    ),
-                  const SizedBox(height: 5),
-                  FutureBuilder<Map<String, String>>(
-                    future: BookingApi.getAuthHeaders(),
-                    builder: (context, snapshot) {
-                      if (!snapshot.hasData) return const SizedBox(height: 55, child: Center(child: CircularProgressIndicator()));
-                      if (snapshot.hasError) return Text(AirwayText.tr('Could not load work photo.', 'काम की फ़ोटो लोड नहीं हो सकी।'));
-                      return ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Image.network(
-                          evidence['photo_url'].toString(),
-                          headers: snapshot.data,
-                          height: 130,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Text(AirwayText.tr('Work photo unavailable.', 'काम की फ़ोटो उपलब्ध नहीं है।')),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-        ],
-        if (row['quote'] is Map) ...[
-          const SizedBox(height: 12),
-          _quoteCard(row),
-        ],
-        extraWorkSection(row),
-        disputeSection(row),
-        if (row['completion_otp'] is Map &&
-            (row['completion_otp']['code']?.toString().isNotEmpty ?? false)) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEAF1EA),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFB9D4C0)),
-            ),
-            child: Row(children: [
-              const Icon(Icons.lock_clock_outlined, color: accent),
-              const SizedBox(width: 10),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(AirwayText.tr('Service completion code', 'सेवा पूरी करने का कोड'), style: TextStyle(fontWeight: FontWeight.w800, color: ink, fontSize: 12)),
-                const SizedBox(height: 3),
-                SelectableText(
-                  row['completion_otp']['code'].toString(),
-                  style: const TextStyle(fontSize: 24, letterSpacing: 5, fontWeight: FontWeight.w900, color: accent),
-                ),
-                Text(AirwayText.tr('Share with your assigned professional after the service is finished.', 'सेवा पूरी होने के बाद यह कोड अपने असाइन किए गए प्रोफ़ेशनल को बताएँ।'), style: TextStyle(fontSize: 11, color: sub)),
-              ])),
-              IconButton(
-                tooltip: AirwayText.tr('Copy code', 'कोड कॉपी करें'),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: row['completion_otp']['code'].toString()));
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Completion code copied.', 'सेवा पूरी करने का कोड कॉपी हो गया।'))));
-                },
-                icon: const Icon(Icons.copy_rounded),
-              ),
-            ]),
-          ),
-        ],
-        if (scheduled.isNotEmpty) ...[
-          const SizedBox(height: 8),
           Row(children: [
-            const Icon(Icons.event_available_rounded, size: 15, color: accent),
+            const Icon(Icons.person_outline_rounded, size: 18, color: accent),
             const SizedBox(width: 6),
-            Expanded(child: Text(AirwayText.tr('Service time: $scheduled', 'सेवा का समय: $scheduled'), style: const TextStyle(color: sub, fontSize: 12, fontWeight: FontWeight.w600))),
+            Expanded(child: Text(worker['name']?.toString() ?? t('Professional assigned', 'प्रोफ़ेशनल मिला'),
+                style: CustomerUi.title)),
           ]),
         ],
-        if (row['drop_scheduled_at']?.toString().isNotEmpty == true)
-          Padding(
-            padding: const EdgeInsets.only(top: 4, left: 21),
-            child: Text(AirwayText.tr('Expected drop-off: ${DateFormatForOrder.format(row['drop_scheduled_at'].toString())}', 'अपेक्षित ड्रॉप-ऑफ़: ${DateFormatForOrder.format(row['drop_scheduled_at'].toString())}'), style: const TextStyle(color: sub, fontSize: 12)),
-          ),
-        if (worker != null) Text(AirwayText.tr('Professional: ${worker['name']?.toString() ?? 'Assigned'}', 'प्रोफ़ेशनल: ${worker['name']?.toString() ?? 'असाइन किया गया'}'), style: const TextStyle(color: sub, fontSize: 12)),
-        if (row['advance_amount'] != null && row['balance_amount'] != null) ...[
-          const SizedBox(height: 7),
-          Row(
+        if (row['follow_up'] != null && row['follow_up'] != 'matching') _followUpNotice(row),
+        if (row['quote'] is Map) ...[const SizedBox(height: 10), _quoteCard(row)],
+        extraWorkSection(row),
+        if (row['completion_otp'] is Map || row['service_start_otp'] is Map)
+          OutlinedButton.icon(onPressed: () => _go(0),
+              icon: const Icon(Icons.lock_outline_rounded, size: 17),
+              label: Text(t('View OTP in Overview', 'सारांश में OTP देखें'))),
+        if (complete && worker != null) ...[
+          const SizedBox(height: 9),
+          if (row['customer_has_rated'] == true)
+            Text(t('Thanks for your rating', 'रेटिंग के लिए धन्यवाद'), style: CustomerUi.action)
+          else
+            FilledButton.icon(style: CustomerUi.primary, icon: const Icon(Icons.star_outline_rounded, size: 19),
+              onPressed: _busy ? null : () => _edit(() => rateProfessional(row)),
+              label: Text(t('Rate professional', 'रेटिंग दें'))),
+        ],
+        if (status != 'cancelled' && order?['checkout_expired'] != true) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            if (!_awaitingAdvance)
+              OutlinedButton.icon(onPressed: _busy ? null : () => trackService(row),
+                icon: const Icon(Icons.route_outlined, size: 17),
+                label: Text(complete ? t('Service timeline', 'सेवा के चरण') : t('Track service', 'सेवा ट्रैक करें'))),
+            if (row['can_reschedule'] == true)
+              OutlinedButton.icon(onPressed: _busy || _rescheduling ? null : () => _edit(() => rescheduleService(row)),
+                icon: const Icon(Icons.edit_calendar_outlined, size: 17),
+                label: Text(t('Reschedule', 'समय बदलें'))),
+          ]),
+        ],
+        if (entries.isNotEmpty || photos.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero, shape: const Border(), collapsedShape: const Border(),
+            title: Text(t('Service details & photos', 'सेवा की जानकारी और फ़ोटो'), style: CustomerUi.title),
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: Text(AirwayText.tr('Advance ₹${amount(row['advance_amount']).toStringAsFixed(2)}', 'अग्रिम ₹${amount(row['advance_amount']).toStringAsFixed(2)}'), style: const TextStyle(color: sub, fontSize: 11))),
-              Expanded(child: Text(AirwayText.tr('Balance ₹${amount(row['balance_amount']).toStringAsFixed(2)}', 'शेष ₹${amount(row['balance_amount']).toStringAsFixed(2)}'), textAlign: TextAlign.end, style: const TextStyle(color: sub, fontSize: 11))),
+              for (final answer in entries) ...[
+                Text('${answer['label'] ?? answer['key']} · ${answer['value'] ?? ''}', style: CustomerUi.detail),
+                if (answer['photo_url']?.toString().isNotEmpty == true) BookingPhoto(answer['photo_url'].toString()),
+                const SizedBox(height: 8),
+              ],
+              for (final photo in photos) ...[
+                Text(photo['stage'] == 'before' ? t('Before work', 'काम से पहले') : t('After work', 'काम के बाद'),
+                    style: CustomerUi.title),
+                if (photo['created_at'] != null) Text(moneyDate(photo['created_at']), style: CustomerUi.detail),
+                if (photo['note']?.toString().isNotEmpty == true) Text(photo['note'].toString(), style: CustomerUi.detail),
+                if (photo['photo_url']?.toString().isNotEmpty == true) BookingPhoto(photo['photo_url'].toString()),
+                const SizedBox(height: 10),
+              ],
             ],
           ),
-        ],
-        if (_bookingLevelRefunds(row).isNotEmpty) ...[
-          const SizedBox(height: 10),
-          refundSection(_bookingLevelRefunds(row)),
-        ],
-        const SizedBox(height: 8),
-        SizedBox(width: double.infinity, child: OutlinedButton.icon(
-          onPressed: status == 'cancelled' ? null : () => trackService(row),
-          icon: const Icon(Icons.location_searching_rounded, size: 17),
-          label: Text(AirwayText.tr('Track this service', 'यह सेवा ट्रैक करें')),
-        )),
-        if (row['can_reschedule'] == true) ...[
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: OutlinedButton.icon(
-            onPressed: _rescheduling ? null : () => rescheduleService(row),
-            icon: const Icon(Icons.edit_calendar_outlined, size: 17),
-            label: Text(_rescheduling
-                ? AirwayText.tr('Updating time…', 'समय अपडेट हो रहा है…')
-                : AirwayText.tr('Reschedule service', 'सेवा का समय बदलें')),
-          )),
-        ],
-        if (row['can_cancel'] == true) ...[
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: OutlinedButton.icon(
-            onPressed: () => cancelService(row),
-            icon: const Icon(Icons.cancel_outlined, size: 17),
-            label: Text(AirwayText.tr('Cancel this service', 'यह सेवा रद्द करें')),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFFB3261E),
-              side: const BorderSide(color: Color(0xFFE7B9B6)),
-            ),
-          )),
-        ],
-        if (status == 'in_progress' || status == 'completed' || row['can_report_no_show'] == true) ...[
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: OutlinedButton.icon(
-            onPressed: () => raiseDispute(
-              row,
-              isNoShow: status == 'assigned' && row['can_report_no_show'] == true,
-            ),
-            icon: const Icon(Icons.support_agent_rounded, size: 18),
-            label: Text(
-              status == 'assigned'
-                  ? 'Report worker no-show'
-                  : 'Report a problem',
-            ),
-          )),
-        ],
-        if (status == 'completed' && worker != null) ...[
-          const SizedBox(height: 8),
-          if (row['customer_has_rated'] == true)
-            Row(children: [
-              Icon(Icons.verified_rounded, size: 17, color: Color(0xFF2E7D52)),
-              SizedBox(width: 7),
-              Text(AirwayText.tr('Thank you for rating this professional.', 'इस प्रोफ़ेशनल को रेट करने के लिए धन्यवाद।'),
-                  style: TextStyle(color: Color(0xFF2E7D52), fontSize: 12, fontWeight: FontWeight.w700)),
-            ])
-          else
-            SizedBox(width: double.infinity, child: OutlinedButton.icon(
-              onPressed: () => rateProfessional(row),
-              icon: const Icon(Icons.star_rounded, size: 18),
-              label: Text(AirwayText.tr('Rate professional', 'प्रोफ़ेशनल को रेट करें')),
-            )),
-        ],
+        if (refunds.isNotEmpty) refundSection(refunds),
+        disputeSection(row),
+        Wrap(spacing: 6, children: [
+          if (status == 'in_progress' || complete || row['can_report_no_show'] == true)
+            TextButton.icon(icon: const Icon(Icons.support_agent_rounded, size: 18),
+              onPressed: _busy ? null : () => _edit(() => raiseDispute(row, isNoShow: noShow)),
+              label: Text(noShow ? t('Report no-show', 'न आने की रिपोर्ट करें') : t('Report a problem', 'समस्या बताएँ'))),
+          if (row['can_cancel'] == true)
+            TextButton(onPressed: _busy ? null : () => _edit(() => cancelService(row)),
+              style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+              child: Text(t('Cancel service', 'सेवा रद्द करें'))),
+        ]),
       ]),
-    );
+    ));
   }
 
   Widget _quoteCard(Map<String, dynamic> row) {
@@ -2471,54 +2251,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   Future<void> rateProfessional(Map<String, dynamic> row) async {
     final bookingId = int.tryParse(row['booking_id']?.toString() ?? '');
     if (bookingId == null) return;
-    var selectedRating = 5;
-    final commentController = TextEditingController();
-    final result = await showDialog<({int rating, String comment})>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text(AirwayText.tr('Rate your professional', 'अपने प्रोफ़ेशनल को रेट करें')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(AirwayText.tr('How was your service experience?', 'आपका सेवा अनुभव कैसा रहा?')),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(5, (index) => IconButton(
-                  onPressed: () => setDialogState(() => selectedRating = index + 1),
-                  icon: Icon(
-                    index < selectedRating ? Icons.star_rounded : Icons.star_outline_rounded,
-                    color: const Color(0xFFFFB020),
-                    size: 30,
-                  ),
-                )),
-              ),
-              TextField(
-                controller: commentController,
-                maxLength: 500,
-                maxLines: 3,
-                decoration: InputDecoration(
-                  labelText: AirwayText.tr('Comment (optional)', 'टिप्पणी (वैकल्पिक)'),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(AirwayText.tr('Not now', 'अभी नहीं'))),
-            FilledButton(
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                (rating: selectedRating, comment: commentController.text.trim()),
-              ),
-              child: Text(AirwayText.tr('Submit rating', 'रेटिंग भेजें')),
-            ),
-          ],
-        ),
-      ),
-    );
-    commentController.dispose();
+    final result = await reviewProfessional(context, row);
     if (result == null || !mounted) return;
     try {
       await RatingApi.submitRating(

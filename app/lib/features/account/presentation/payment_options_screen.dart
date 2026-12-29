@@ -5,6 +5,7 @@ import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:airway/features/booking/presentation/customer_order_screen.dart';
 import 'package:airway/features/payment/data/customer_money.dart';
 import 'package:airway/features/wallet/presentation/wallet_screen.dart';
+import 'package:airway/core/widgets/customer_ui.dart';
 
 class PaymentOptionsScreen extends StatefulWidget {
   const PaymentOptionsScreen({super.key});
@@ -21,6 +22,7 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
   bool loading = true;
   bool failed = false;
   int filter = 0;
+  int _loadVersion = 0;
   final search = TextEditingController();
 
   @override
@@ -37,12 +39,13 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
   }
 
   Future<void> refresh() async {
+    final version = ++_loadVersion;
     try {
       final data = await BookingApi.listOrders();
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() { orders = data; loading = false; failed = false; });
     } catch (_) {
-      if (mounted) setState(() { loading = false; failed = true; });
+      if (mounted && version == _loadVersion) setState(() { loading = false; failed = true; });
     }
   }
 
@@ -62,22 +65,28 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
     };
   }
 
-  Widget total(String label, int amount, int tab) => Material(
-    color: Colors.transparent,
-    child: InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: () {
-        FocusScope.of(context).unfocus();
-        setState(() { search.clear(); filter = tab; });
-      },
-      child: Padding(padding: const EdgeInsets.all(10), child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: detail.copyWith(color: AirwayColors.ink)),
-          const SizedBox(height: 4),
-          FittedBox(fit: BoxFit.scaleDown, child: Text('₹${decimalAmount(amount)}',
-            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: green))),
-        ],
+  Widget total(String label, int amount, int tab) => Semantics(
+    button: true, selected: filter == tab,
+    child: AnimatedContainer(duration: CustomerUi.motion(context), curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(color: filter == tab ? Colors.white : Colors.transparent,
+        borderRadius: BorderRadius.circular(13)),
+      child: Material(type: MaterialType.transparency, child: InkWell(
+        borderRadius: BorderRadius.circular(13),
+        onTap: () {
+          FocusScope.of(context).unfocus();
+          setState(() { search.clear(); filter = filter == tab ? 0 : tab; });
+        },
+        child: Padding(padding: const EdgeInsets.all(11), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: Text(label, style: CustomerUi.detail.copyWith(color: CustomerUi.ink))),
+              const Icon(Icons.arrow_forward_ios_rounded, size: 12, color: green),
+            ]),
+            const SizedBox(height: 5),
+            Align(alignment: Alignment.centerLeft, child: FittedBox(fit: BoxFit.scaleDown,
+              child: Text('₹${decimalAmount(amount)}', style: CustomerUi.page.copyWith(color: green)))),
+          ],
+        )),
       )),
     ),
   );
@@ -104,10 +113,10 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
       return paise(m['refund_review']) + paise(m['reversal_review']) > 0;
     }).length;
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(title: Text(AirwayText.tr('Payments & refunds', 'भुगतान और रिफ़ंड'),
-        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18))),
-      body: SafeArea(child: RefreshIndicator(onRefresh: refresh, child: ListView.builder(
+      backgroundColor: CustomerUi.soft,
+      appBar: CustomerUi.bar(AirwayText.tr('Payments & refunds', 'भुगतान और रिफ़ंड')),
+      body: SafeArea(top: false, child: CustomerUi.frame(RefreshIndicator(onRefresh: refresh, child: ListView.builder(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         itemCount: (loading || failed || shown.isEmpty) ? 2 : shown.length + 1,
@@ -117,11 +126,19 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(color: AirwayColors.primarySoft, borderRadius: BorderRadius.circular(16)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Row(children: [
-                  Expanded(child: total(AirwayText.tr('Total due now', 'अभी कुल देय'), due, 1)),
-                  Container(width: 1, height: 38, color: AirwayColors.sage.withOpacity(.32)),
-                  Expanded(child: total(AirwayText.tr('Refunds pending', 'रिफ़ंड बाकी'), pending, 2)),
-                ]),
+                LayoutBuilder(builder: (context, box) {
+                  final amounts = [
+                    total(AirwayText.tr('Total due now', 'अभी कुल देय'), due, 1),
+                    total(AirwayText.tr('Refunds pending', 'रिफ़ंड बाकी'), pending, 2),
+                  ];
+                  return box.maxWidth < 300 || MediaQuery.textScalerOf(context).scale(14) > 18
+                      ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: amounts)
+                      : Row(children: [
+                          Expanded(child: amounts.first),
+                          Container(width: 1, height: 38, color: CustomerUi.line),
+                          Expanded(child: amounts.last),
+                        ]);
+                }),
                 if (review > 0)
                   Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 6), child: Text(
                     AirwayText.tr('Refunds under review · $review orders', 'रिफ़ंड की जाँच · $review ऑर्डर'),
@@ -178,20 +195,21 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
                 textAlign: TextAlign.center, style: detail));
           return orderTile(shown[index - 1]);
         },
-      ))),
+      )))),
     );
   }
 
   Widget orderTile(Map<String, dynamic> order) {
     final id = int.tryParse(order['id'].toString());
     final m = moneySummary(order);
-    final services = moneyRows(order['items']).map((row) => row['service_title']).whereType<String>().join(' · ');
+    final services = moneyRows(order['items'])
+        .map((row) => row['service_title'] ?? row['service']?['service_title']).whereType<String>().join(' · ');
     return Padding(padding: const EdgeInsets.only(bottom: 10), child: Material(
       color: Colors.white,
       shape: RoundedRectangleBorder(side: const BorderSide(color: AirwayColors.border), borderRadius: BorderRadius.circular(14)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: id == null ? null : () => open(CustomerOrderScreen(orderId: id)),
+        onTap: id == null ? null : () => open(CustomerOrderScreen(orderId: id, openPayments: true)),
         child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
             Expanded(child: Text('Order #$id · ${moneyDate(order['created_at'])}', style: detail)),

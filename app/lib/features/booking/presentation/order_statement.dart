@@ -5,6 +5,8 @@ import 'package:cross_file/cross_file.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:airway/features/payment/data/customer_money.dart';
+import 'package:airway/core/widgets/customer_ui.dart';
+import 'package:airway/core/localization/airway_text.dart';
 
 String orderStatement(Map<String, dynamic> order) {
   final currency = order['currency'] ?? 'INR';
@@ -68,26 +70,51 @@ String orderStatement(Map<String, dynamic> order) {
 
 Future<void> showOrderStatement(BuildContext context, Map<String, dynamic> order) async {
   final statement = orderStatement(order);
-  await showDialog<void>(context: context, builder: (dialog) => AlertDialog(
-    title: const Text('Order statement'),
-    content: SingleChildScrollView(child: SelectableText(statement)),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
-      TextButton.icon(icon: const Icon(Icons.share), label: const Text('Save or share'),
-        onPressed: () async {
-          final name = 'AIRway-order-${order['id']}.txt';
-          final box = dialog.findRenderObject() as RenderBox?;
-          try {
-            await SharePlus.instance.share(ShareParams(
-              files: [XFile.fromData(Uint8List.fromList(utf8.encode(statement)), mimeType: 'text/plain', name: name)],
-              fileNameOverrides: [name],
-              sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
-            ));
-          } catch (_) {
-            if (dialog.mounted) ScaffoldMessenger.of(dialog).showSnackBar(
-              const SnackBar(content: Text('Could not share the order statement. Please try again.')));
-          }
-        }),
-    ],
-  ));
+  final t = AirwayText.tr;
+  final groups = statement.split(RegExp(r'\n{2,}')).where((part) => part.trim().isNotEmpty).toList();
+  await showModalBottomSheet<void>(
+    context: context, useSafeArea: true, isScrollControlled: true,
+    backgroundColor: CustomerUi.soft, showDragHandle: true,
+    builder: (dialog) => FractionallySizedBox(heightFactor: .92, child: SafeArea(top: false,
+      child: Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(child: Text(t('Order statement', 'ऑर्डर विवरण'), style: CustomerUi.heading)),
+            IconButton(icon: const Icon(Icons.close_rounded), tooltip: t('Close', 'बंद करें'),
+                onPressed: () => Navigator.pop(dialog)),
+          ]),
+          Expanded(child: ListView.separated(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            itemCount: groups.length, separatorBuilder: (_, _) => const SizedBox(height: 9),
+            itemBuilder: (context, index) {
+              final lines = groups[index].split('\n');
+              return CustomerPanel(color: index == 0 ? CustomerUi.wash : Colors.white,
+                child: SelectableText.rich(TextSpan(children: [
+                  TextSpan(text: lines.first, style: CustomerUi.title),
+                  if (lines.length > 1)
+                    TextSpan(text: '\n${lines.skip(1).join('\n')}',
+                        style: CustomerUi.detail.copyWith(color: CustomerUi.ink, height: 1.7)),
+                ])));
+            },
+          )),
+          FilledButton.icon(style: CustomerUi.primary, icon: const Icon(Icons.ios_share_rounded, size: 18),
+            label: Text(t('Save or share', 'सेव या शेयर करें')),
+            onPressed: () async {
+              final name = 'AIRway-order-${order['id']}.txt';
+              final box = dialog.findRenderObject() as RenderBox?;
+              try {
+                await SharePlus.instance.share(ShareParams(
+                  files: [XFile.fromData(Uint8List.fromList(utf8.encode(statement)), mimeType: 'text/plain', name: name)],
+                  fileNameOverrides: [name],
+                  sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+                ));
+              } catch (_) {
+                if (dialog.mounted) ScaffoldMessenger.of(dialog).showSnackBar(
+                  const SnackBar(content: Text('Could not share the order statement. Please try again.')));
+              }
+            }),
+        ]),
+      ),
+    )),
+  );
 }

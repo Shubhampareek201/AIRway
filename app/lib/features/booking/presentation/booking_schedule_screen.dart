@@ -66,6 +66,7 @@ class _ScheduleSlotOption {
 
 class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
   int _slotRequest = 0;
+  int _calendarVersion = 0;
 
   late DateTime _selectedDate;
   TimeOfDay? _selectedTime;
@@ -273,7 +274,8 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
     final datePage = _page == 0;
 
     final today = DateUtils.dateOnly(DateTime.now());
-    final selected = _selectedDate.isBefore(today) ? today : _selectedDate;
+    final last = DateUtils.addDaysToDate(today, 90);
+    final selected = _selectedDate.isBefore(today) ? today : _selectedDate.isAfter(last) ? last : _selectedDate;
     final day = DateFormat('EEE, d MMM yyyy').format(selected);
     return PopScope(
       canPop: datePage && !_updatingPreference,
@@ -314,11 +316,25 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
                   style: CustomerUi.detail),
               const SizedBox(height: 14),
               if (datePage) ...[
+                Wrap(spacing: 8, runSpacing: 4, children: [
+                  for (final entry in [(today, t('Today', 'आज')),
+                      (DateUtils.addDaysToDate(today, 1), t('Tomorrow', 'कल'))])
+                    ChoiceChip(
+                      label: Text(entry.$2, style: CustomerUi.title),
+                      selected: DateUtils.isSameDay(selected, entry.$1),
+                      selectedColor: CustomerUi.wash,
+                      onSelected: (_) => setState(() {
+                        _selectedDate = entry.$1;
+                        _calendarVersion++;
+                      }),
+                    ),
+                ]),
+                const SizedBox(height: 8),
                 CustomerPanel(
                   padding: const EdgeInsets.symmetric(vertical: 5),
                   child: CalendarDatePicker(
-                    initialDate: selected, firstDate: today,
-                    lastDate: DateUtils.addDaysToDate(today, 90),
+                    key: ValueKey(_calendarVersion),
+                    initialDate: selected, firstDate: today, lastDate: last,
                     onDateChanged: (date) => setState(() => _selectedDate = DateUtils.dateOnly(date)),
                   ),
                 ),
@@ -398,42 +414,61 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
     final font = MediaQuery.textScalerOf(context).scale(12);
     final columns = (box.maxWidth / (font * 6.4 + 20)).floor().clamp(1, 4).toInt();
     final t = AirwayText.tr;
-    return Wrap(spacing: 10, runSpacing: 10, children: [
-      for (final option in _slotOptions)
-        Semantics(
-          selected: _selectedTime == option.time, enabled: option.available, button: true,
-          child: Tooltip(
-            message: option.available ? t('Available', 'उपलब्ध')
-                : option.message.isEmpty ? t('Unavailable', 'अनुपलब्ध') : option.message,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(13),
-              onTap: !option.available ? null : () => setState(() {
-                _selectedTime = option.time;
-                _slotError = null;
-              }),
-              child: AnimatedContainer(
-                duration: CustomerUi.motion(context),
-                width: (box.maxWidth - 10 * (columns - 1)) / columns,
-                constraints: const BoxConstraints(minHeight: 48),
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-                decoration: BoxDecoration(
-                  color: _selectedTime == option.time ? CustomerUi.accent :
-                      option.available ? Colors.white : CustomerUi.soft,
-                  borderRadius: BorderRadius.circular(13),
-                  border: Border.all(color: _selectedTime == option.time
-                      ? CustomerUi.accent : CustomerUi.line),
-                ),
-                child: Text(option.time.format(context), textAlign: TextAlign.center,
-                  style: CustomerUi.action.copyWith(
-                    color: _selectedTime == option.time ? Colors.white :
-                        option.available ? CustomerUi.ink : CustomerUi.sub,
-                    decoration: option.available ? null : TextDecoration.lineThrough,
-                  )),
-              ),
-            ),
+    final periods = [
+      (t('Morning', 'सुबह'), Icons.wb_twilight_rounded, 0, 12),
+      (t('Afternoon', 'दोपहर'), Icons.wb_sunny_outlined, 12, 17),
+      (t('Evening', 'शाम'), Icons.nights_stay_outlined, 17, 24),
+    ];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final period in periods)
+        if (_slotOptions.any((slot) => slot.time.hour >= period.$3 && slot.time.hour < period.$4)) ...[
+          Padding(padding: const EdgeInsets.only(top: 7, bottom: 9),
+            child: Row(children: [
+              Icon(period.$2, color: CustomerUi.accent, size: 17),
+              const SizedBox(width: 7),
+              Expanded(child: Text(period.$1, style: CustomerUi.title)),
+            ]),
           ),
-        ),
+          Wrap(spacing: 10, runSpacing: 10, children: [
+            for (final option in _slotOptions.where((slot) =>
+                slot.time.hour >= period.$3 && slot.time.hour < period.$4))
+              Semantics(
+                selected: _selectedTime == option.time, enabled: option.available, button: true,
+                child: Tooltip(
+                  message: option.available ? t('Available', 'उपलब्ध')
+                      : option.message.isEmpty ? t('Unavailable', 'अनुपलब्ध') : option.message,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(13),
+                    onTap: !option.available ? null : () => setState(() {
+                      _selectedTime = option.time;
+                      _slotError = null;
+                    }),
+                    child: AnimatedContainer(
+                      duration: CustomerUi.motion(context),
+                      width: (box.maxWidth - 10 * (columns - 1)) / columns,
+                      constraints: const BoxConstraints(minHeight: 48),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: _selectedTime == option.time ? CustomerUi.accent :
+                            option.available ? Colors.white : CustomerUi.soft,
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(color: _selectedTime == option.time
+                            ? CustomerUi.accent : CustomerUi.line),
+                      ),
+                      child: Text(option.time.format(context), textAlign: TextAlign.center,
+                        style: CustomerUi.action.copyWith(
+                          color: _selectedTime == option.time ? Colors.white :
+                              option.available ? CustomerUi.ink : CustomerUi.sub,
+                          decoration: option.available ? null : TextDecoration.lineThrough,
+                        )),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+          const SizedBox(height: 8),
+        ],
     ]);
   });
 }

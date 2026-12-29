@@ -5,6 +5,7 @@ import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/features/payment/data/customer_money.dart';
 import 'package:airway/features/wallet/wallet_policy.dart';
+import 'package:airway/core/widgets/customer_ui.dart';
 
 const _green = AirwayColors.primary;
 const _muted = AirwayColors.textSecondary;
@@ -32,10 +33,22 @@ class RefundRecord extends StatelessWidget {
   const RefundRecord(this.refund, {super.key});
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 5),
-    child: SelectableText(refundDetails(refund), style: _detail.copyWith(color: AirwayColors.ink)),
-  );
+  Widget build(BuildContext context) {
+    final lines = refundDetails(refund).split('\n');
+    return Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.undo_rounded, color: _green, size: 17),
+          const SizedBox(width: 7),
+          Expanded(child: SelectableText(lines.first, style: CustomerUi.title)),
+        ]),
+        if (lines.length > 1) ...[
+          const SizedBox(height: 6),
+          SelectableText(lines.skip(1).join('\n'), style: _detail.copyWith(color: CustomerUi.ink)),
+        ],
+      ]),
+    );
+  }
 }
 
 class CashReviewCard extends StatelessWidget {
@@ -95,36 +108,48 @@ class OrderMoneyPanel extends StatelessWidget {
     final activity = paymentHistory(order);
     final refunds = moneyRows(order['refunds']);
     final due = paise(m['due_now']) > 0;
-    final cancelled = m['cancelled'] == true;
+    final cancelled = m['cancelled'] == true || order['status'] == 'cancelled';
     final hasGroups = moneyRows(order['appointment_groups']).isNotEmpty;
     final hint = cancelled
         ? 'No further payment is due for this order.'
         : order['ready_for_advance'] == true
             ? WalletPolicy.advance
             : due && hasGroups
-                ? 'Review each amount under its appointment or approved extra work below.'
+                ? 'Review appointment balances in Overview and approved extras in Services.'
                 : paise(m['due_later']) > 0
                     ? 'Balances become payable after service verification or approval of an inspection quote.'
                     : '';
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-      decoration: BoxDecoration(color: AirwayColors.primarySoft, borderRadius: BorderRadius.circular(18)),
+      padding: const EdgeInsets.fromLTRB(16, 15, 16, 6),
+      decoration: BoxDecoration(color: Colors.white, border: Border.all(color: CustomerUi.line),
+          borderRadius: BorderRadius.circular(18)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Icon(cancelled ? Icons.event_busy_outlined : m['fully_paid'] == true
-              ? Icons.check_circle_outline : Icons.receipt_long_outlined, size: 21, color: _green),
-          const SizedBox(width: 8),
-          Expanded(child: Text(paymentSummary(order),
-              style: const TextStyle(fontSize: 17, color: _green, fontWeight: FontWeight.w800))),
-        ]),
-        if (hint.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(hint, style: _detail)),
-        const SizedBox(height: 8),
+        Text(AirwayText.tr('Payment status', 'भुगतान की स्थिति'), style: CustomerUi.detail),
+        const SizedBox(height: 5),
+        AnimatedSwitcher(
+          duration: CustomerUi.motion(context),
+          child: Row(key: ValueKey(paymentSummary(order)), children: [
+            Icon(cancelled ? Icons.event_busy_outlined : m['fully_paid'] == true
+                ? Icons.check_circle_outline : Icons.receipt_long_outlined, size: 21, color: _green),
+            const SizedBox(width: 8),
+            Expanded(child: Text(paymentSummary(order), style: CustomerUi.heading.copyWith(color: _green))),
+          ]),
+        ),
+        if (hint.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(hint, style: _detail)),
+        const Divider(height: 22, color: CustomerUi.line),
         if (m.isNotEmpty) ...[
           _Line('Payments received', rupees(m['paid'])),
-          if (paise(m['wallet_amount']) > 0) _Line('From wallet', rupees(m['wallet_amount'])),
-          if (paise(m['online_amount']) > 0) _Line('Paid online', rupees(m['online_amount'])),
-          if (paise(m['cash_amount']) > 0) _Line('Cash', rupees(m['cash_amount'])),
+          if (['wallet_amount', 'online_amount', 'cash_amount'].any((key) => paise(m[key]) > 0))
+            Container(margin: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(color: CustomerUi.soft, borderRadius: BorderRadius.circular(12)),
+              child: Column(children: [
+                if (paise(m['wallet_amount']) > 0) _Line('From wallet', rupees(m['wallet_amount'])),
+                if (paise(m['online_amount']) > 0) _Line('Paid online', rupees(m['online_amount'])),
+                if (paise(m['cash_amount']) > 0) _Line('Cash', rupees(m['cash_amount'])),
+              ]),
+            ),
           if (paise(m['checking']) > 0)
             _Line(AirwayText.tr('Awaiting payment confirmation', 'भुगतान की पुष्टि बाकी है'), rupees(m['checking'])),
           if (paise(m['cash_pending']) > 0)
@@ -141,18 +166,20 @@ class OrderMoneyPanel extends StatelessWidget {
           ],
         ],
         if (refunds.isNotEmpty)
-          _History('Refunds', [for (final r in refunds) RefundRecord(r)]),
+          _History(AirwayText.tr('Refunds', 'रिफ़ंड'), [for (final r in refunds) RefundRecord(r)], open: true),
         if (activity.isNotEmpty)
-          _History('Payment history', [
+          _History(AirwayText.tr('Payment history', 'भुगतान इतिहास'), [
             for (final line in activity) Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: SelectableText(line, style: _detail.copyWith(color: AirwayColors.ink)),
             ),
           ]),
-        Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
           onPressed: onStatement, icon: const Icon(Icons.receipt_long_outlined, size: 17),
           label: Text(AirwayText.tr('Order statement', 'ऑर्डर विवरण')),
-        )),
+        ),
+        const SizedBox(height: 8),
       ]),
     );
   }
@@ -161,10 +188,12 @@ class OrderMoneyPanel extends StatelessWidget {
 class _History extends StatelessWidget {
   final String title;
   final List<Widget> records;
-  const _History(this.title, this.records);
+  final bool open;
+  const _History(this.title, this.records, {this.open = false});
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
+    key: ValueKey(title), initiallyExpanded: open,
     tilePadding: EdgeInsets.zero, expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
     shape: const Border(), collapsedShape: const Border(),
     title: Text('$title (${records.length})', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
@@ -223,10 +252,15 @@ class _ReviewState extends State<_Review> {
     return SafeArea(top: false, child: SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(22, 0, 22, 18 + MediaQuery.viewInsetsOf(context).bottom),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text(widget.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
-        const SizedBox(height: 8),
-        _Line('Payment total', '₹${decimalAmount(widget.due)}'),
-        const Divider(height: 24),
+        Text(widget.title, style: CustomerUi.heading),
+        const SizedBox(height: 12),
+        CustomerPanel(color: CustomerUi.wash,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(AirwayText.tr('Payment total', 'कुल भुगतान'), style: CustomerUi.detail),
+            const SizedBox(height: 5),
+            Text('₹${decimalAmount(widget.due)}', style: CustomerUi.page.copyWith(color: _green)),
+          ])),
+        const SizedBox(height: 14),
         if (!eligible)
           Text(widget.stage == 'advance' ? WalletPolicy.advance : WalletPolicy.onlineOnly,
               style: _detail.copyWith(color: _green, fontWeight: FontWeight.w600)),
@@ -252,7 +286,8 @@ class _ReviewState extends State<_Review> {
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: AirwayText.tr('Use wallet', 'वॉलेट से भुगतान'), prefixText: '₹ ', hintText: '0.00',
-                border: const OutlineInputBorder(),
+                filled: true, fillColor: CustomerUi.soft,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
                 errorText: valid ? null : 'Enter up to ₹${decimalAmount(limit)} with at most 2 decimals.',
                 errorMaxLines: 2,
                 suffixIcon: TextButton(onPressed: () => setState(() {
@@ -263,12 +298,28 @@ class _ReviewState extends State<_Review> {
           ],
         ],
         const SizedBox(height: 12),
-        if (valid) ...[
-          if (eligible) _Line('From AIRway wallet', '₹${decimalAmount(applied)}'),
-          _Line('Online payment', '₹${decimalAmount(online)}'),
-        ],
+        AnimatedSize(duration: CustomerUi.motion(context), curve: Curves.easeOutCubic,
+          child: valid ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (eligible) ...[
+              _Line(AirwayText.tr('From AIRway wallet', 'AIRway वॉलेट से'), '₹${decimalAmount(applied)}'),
+              if (widget.due > 0)
+                Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: TweenAnimationBuilder<double>(
+                    duration: CustomerUi.motion(context), curve: Curves.easeOutCubic,
+                    tween: Tween<double>(begin: 0, end: applied / widget.due),
+                    builder: (_, ratio, _) => LinearProgressIndicator(
+                      value: ratio, color: _green, minHeight: 6, backgroundColor: CustomerUi.line,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+            ],
+            _Line(AirwayText.tr('Online payment', 'ऑनलाइन भुगतान'), '₹${decimalAmount(online)}'),
+          ]) : const SizedBox.shrink(),
+        ),
         const SizedBox(height: 14),
         FilledButton(
+          style: CustomerUi.primary,
           onPressed: valid ? () => Navigator.pop(context, wallet) : null,
           child: Text(!valid ? 'Review amount' : online == 0
               ? 'Pay ₹${decimalAmount(widget.due)} from wallet'
