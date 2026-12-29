@@ -539,7 +539,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       if (!mounted || version != _dashboardVersion) return;
 
       setState(() {
-        // A profile fetched before a UPI update must not replace the saved ID.
+        // A refresh started before a bank change must not restore the previous account.
         if (payoutAccountRevision == _payoutAccountRevision) _profile = profile;
         if (offerVersion == _offerVersion) {
           _offersError = offersError;
@@ -596,7 +596,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             status: _profile!.status,
             name: _profile!.name,
             phone: _profile!.phone,
-            upiId: _profile!.upiId,
+            bank: _profile!.bank,
             isOnline: actual,
             ratingAvg: _profile!.ratingAvg,
             experienceYears: _profile!.experienceYears,
@@ -1022,13 +1022,16 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   WorkerPayoutAccount _payoutAccount() => WorkerPayoutAccount(
-    upi: _profile?.upiId?.trim() ?? '',
+    bank: _profile?.bank,
     enabled: !_earningsWithdrawalSubmitting && !_missionWithdrawalSaving,
     onApply: _savePayoutAccount,
   );
 
-  Future<void> _savePayoutAccount(String upi) async {
-    final updated = await WorkerApi.updateMyProfile({'upi_id': upi});
+  Future<void> _savePayoutAccount(WorkerBank preview) async {
+    final updated = await WorkerApi.updateMyProfile({'bank_verification': preview.verification!});
+    if (updated.bank?.version == null || updated.bank?.last4 != preview.last4) {
+      throw const BankRequestError(409);
+    }
     if (!mounted) return;
     setState(() {
       _payoutAccountRevision++;
@@ -1036,9 +1039,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     });
     final t = AirwayText.tr;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(upi.isEmpty ? t('UPI ID removed.', 'UPI ID हटा दी गई।')
-          : t('UPI ID saved for future payouts.', 'आगे के भुगतान के लिए UPI ID सेव हो गई।')),
+      content: Text(t('Bank saved for future payouts.', 'आगे के भुगतान के लिए बैंक सेव हो गया।')),
     ));
+    unawaited(_refresh());
   }
 
   JobPayout get _payout => JobPayout(_earningsSummary, _withdrawalSummary);
@@ -1046,13 +1049,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   Future<void> _requestEarningsWithdrawal() async {
     final payout = _payout;
     if (_earningsWithdrawalSubmitting || !payout.canRequest || _earningsError != null) return;
-    final upi = _profile?.upiId?.trim() ?? '';
-    final confirmed = await payout.review(context, upi);
+    final bank = _profile?.bank;
+    if (bank == null || bank.version == null) return;
+    final confirmed = await reviewBankPayout(context, bank, payout.balance);
     if (!confirmed || !mounted || _earningsWithdrawalSubmitting) return;
     final t = AirwayText.tr;
     final current = _payout;
     if (_earningsError != null || !current.canRequest || current.available != payout.available ||
-        upi != (_profile?.upiId?.trim() ?? '')) {
+        bank.version != _profile?.bank?.version) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(t('Payout details changed. Review them before requesting again.',
             'भुगतान की जानकारी बदली है। अनुरोध से पहले उसे फिर जाँचें।')),
@@ -1061,7 +1065,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
     setState(() => _earningsWithdrawalSubmitting = true);
     try {
-      final result = await WorkerApi.requestEarningsWithdrawal();
+      final result = await WorkerApi.requestEarningsWithdrawal(bank.version!);
       if (!mounted) return;
       final value = (result['withdrawal'] as Map?)?['amount'];
       final amount = value == null ? payout.balance : '₹$value';
@@ -1141,14 +1145,24 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (_missionWithdrawalSaving || _missionWallet == null) return;
     final balance = double.tryParse('${_missionWallet!['balance'] ?? '0'}') ?? 0;
     if (balance <= 0) return;
-    if (_profile?.upiId?.trim().isNotEmpty != true) return;
+    final bank = _profile?.bank;
+    if (bank == null || bank.version == null) return;
+    final amount = _missionWithdrawalAmount ?? balance.toStringAsFixed(2);
+    final confirmed = await reviewBankPayout(context, bank, '₹$amount', rewards: true);
+    if (!confirmed || !mounted || _missionWithdrawalSaving) return;
+    if (_profile?.bank?.version != bank.version) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr(
+        'Bank changed. Review the payout again.', 'बैंक बदल गया है। भुगतान फिर जाँचें।'))));
+      return;
+    }
     _missionWithdrawalRequestKey ??= DateTime.now().microsecondsSinceEpoch.toString();
-    _missionWithdrawalAmount ??= balance.toStringAsFixed(2);
+    _missionWithdrawalAmount ??= amount;
     setState(() => _missionWithdrawalSaving = true);
     try {
       await WorkerApi.requestMissionWithdrawal(
         _missionWithdrawalAmount!,
         idempotencyKey: _missionWithdrawalRequestKey!,
+        bankVersion: bank.version!,
       );
       _missionWithdrawalRequestKey = null;
       _missionWithdrawalAmount = null;
@@ -1160,8 +1174,10 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AirwayText.tr('Could not request withdrawal: $error', 'निकासी अनुरोध नहीं भेज सके: $error'))),
+          SnackBar(content: Text(AirwayText.tr('Could not confirm the withdrawal. Check your bank and reward history.',
+            'निकासी की पुष्टि नहीं हुई। बैंक और रिवॉर्ड इतिहास जाँचें।'))),
         );
+        await _refresh();
       }
     } finally {
       if (mounted) setState(() => _missionWithdrawalSaving = false);
@@ -1194,7 +1210,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
-    final hasUpi = _profile?.upiId?.trim().isNotEmpty == true;
+    final hasBank = _profile?.bank?.version != null;
     final referralCode = data['referral_code']?.toString() ?? '';
     final workerReferrals = (data['worker_referrals'] as List? ?? const [])
         .whereType<Map>()
@@ -1328,7 +1344,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           const SizedBox(height: 12),
           _payoutAccount(),
           const SizedBox(height: 10),
-          if (hasUpi)
+          if (hasBank)
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
@@ -1370,7 +1386,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: Text('₹${withdrawal['amount'] ?? '0'}'),
-                subtitle: Text(maskedWorkerUpi(withdrawal['payout_upi_id']?.toString() ?? '')),
+                subtitle: Text(withdrawal['payout_destination']?.toString().isNotEmpty == true
+                    ? withdrawal['payout_destination'].toString()
+                    : maskedWorkerUpi(withdrawal['payout_upi_id']?.toString() ?? '')),
                 trailing: Text(withdrawal['status']?.toString().toUpperCase() ?? 'PENDING',
                     style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
               ),
@@ -1508,17 +1526,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       if (mounted) await _refresh();
     }
 
-    Widget shortcut(IconData icon, String label, VoidCallback action) => InkWell(
-      onTap: action, borderRadius: BorderRadius.circular(12),
-      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 12),
-        child: Column(children: [
-          Icon(icon, color: WorkerLook.green, size: 21),
-          const SizedBox(height: 6),
-          Text(label, textAlign: TextAlign.center,
-              style: WorkerLook.small.copyWith(fontWeight: FontWeight.w700, color: WorkerLook.green)),
-        ]),
-      ),
+    Widget option(IconData icon, String title, VoidCallback action) => ListTile(
+      leading: Icon(icon),
+      title: Text(title, style: WorkerLook.title),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: action,
     );
+
     return _page([
       Card(clipBehavior: Clip.antiAlias, child: Column(children: [
         Ink(
@@ -1549,24 +1563,20 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             ]),
           )),
         ),
-        const Divider(height: 1),
-        LayoutBuilder(builder: (context, bounds) {
-          final cols = bounds.maxWidth < 346 || WorkerLook.narrow(context, bounds.maxWidth) ? 2 : 4;
-          return Wrap(children: [
-            for (final tile in [
-              shortcut(Icons.schedule_outlined, t('Hours', 'कार्य समय'),
-                  () => settings(const WorkerAvailabilitySettingsScreen())),
-              shortcut(Icons.event_busy_outlined, t('Leave', 'छुट्टी'),
-                  () => settings(const WorkerLeaveScreen())),
-              shortcut(Icons.inbox_outlined, t('Requests', 'रिक्वेस्ट'), _openOffers),
-              shortcut(Icons.account_balance_wallet_outlined, t('Payouts', 'भुगतान'), _showPayouts),
-            ]) SizedBox(width: bounds.maxWidth / cols, child: tile),
-          ]);
-        }),
       ])),
       _sectionHeading(t('Work settings', 'काम की सेटिंग')),
       Card(
         child: Column(children: [
+          option(Icons.schedule_outlined, t('Working hours', 'कार्य समय'),
+              () => settings(const WorkerAvailabilitySettingsScreen())),
+          const Divider(height: 1, indent: 56),
+          option(Icons.event_busy_outlined, t('Leave management', 'छुट्टी प्रबंधन'),
+              () => settings(const WorkerLeaveScreen())),
+          const Divider(height: 1, indent: 56),
+          option(Icons.inbox_outlined, t('Job requests', 'काम के अनुरोध'), _openOffers),
+          const Divider(height: 1, indent: 56),
+          option(Icons.account_balance_wallet_outlined, t('Earnings & payouts', 'कमाई और भुगतान'), _showPayouts),
+          const Divider(height: 1, indent: 56),
           ListTile(
             leading: const Icon(Icons.category_outlined),
             title: Text(t('My services', 'मेरी सेवाएँ'), style: TextStyle(fontWeight: FontWeight.w700)),

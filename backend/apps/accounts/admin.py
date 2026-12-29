@@ -153,6 +153,8 @@ class AccountDeletionRequestAdmin(ModelAdmin):
                 worker_profile.longitude = None
                 worker_profile.landmark = ""
                 worker_profile.upi_id = ""
+                from apps.workers.models import WorkerPayoutBank
+                WorkerPayoutBank.objects.filter(worker=worker_profile).delete()
                 worker_profile.is_online = False
                 worker_profile.save(update_fields=[
                     "status", "gender", "bio", "qualification",

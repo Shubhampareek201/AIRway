@@ -375,6 +375,22 @@ class WorkerLeaveHistory(TimeStampedModel):
         return f"Leave #{self.leave_id}: {self.to_status}"
 
 
+class WorkerPayoutBank(models.Model):
+    """Confirmed beneficiary. Keep only the provider reference and display fields."""
+    worker = models.OneToOneField(WorkerProfile, related_name="payout_bank", on_delete=models.CASCADE)
+    version = models.UUIDField(default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=24)
+    reference = models.CharField(max_length=100)
+    holder_name = models.CharField(max_length=100)
+    bank_name = models.CharField(max_length=80)
+    ifsc = models.CharField(max_length=11)
+    last4 = models.CharField(max_length=4)
+    confirmed_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.provider.upper()} · {self.bank_name} ••{self.last4} · {self.holder_name}"
+
+
 class WorkerWithdrawalRequest(TimeStampedModel):
     """A worker-initiated request reserving all currently available job earnings."""
 
@@ -392,7 +408,7 @@ class WorkerWithdrawalRequest(TimeStampedModel):
     payout_destination = models.CharField(
         max_length=255,
         blank=True,
-        help_text="UPI ID snapshot at request time; admin may coordinate another verified bank destination.",
+        help_text="Destination at request time. Legacy requests may show a UPI ID.",
     )
     status = models.CharField(
         max_length=12,
@@ -729,7 +745,8 @@ class WorkerRewardWithdrawal(TimeStampedModel):
     )
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     request_key = models.CharField(max_length=120, unique=True, default=uuid.uuid4, editable=False)
-    payout_upi_id = models.CharField(max_length=100)
+    payout_upi_id = models.CharField(max_length=100, blank=True)  # Historical requests only.
+    payout_destination = models.CharField(max_length=255, blank=True)
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True)
     payout_reference = models.CharField(max_length=120, blank=True)
     admin_note = models.TextField(blank=True)

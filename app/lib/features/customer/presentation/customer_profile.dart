@@ -57,17 +57,6 @@ extension _CustomerProfile on _CustomerHomeScreenState {
       ]),
     );
 
-    Widget shortcut(IconData icon, String label, VoidCallback onTap) => InkWell(
-      onTap: onTap, borderRadius: BorderRadius.circular(12),
-      child: Padding(padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-        child: Column(children: [
-          Icon(icon, color: _Ui.green, size: 21),
-          const SizedBox(height: 6),
-          Text(label, textAlign: TextAlign.center, style: CustomerUi.action),
-        ]),
-      ),
-    );
-
     final approved = _workerStatus == 'approved';
     final pending = _workerStatus == 'pending';
     final rejected = _workerStatus == 'rejected';
@@ -125,23 +114,18 @@ extension _CustomerProfile on _CustomerHomeScreenState {
                   ]),
                 )),
               ),
-              const Divider(height: 1, color: _Ui.line),
-              LayoutBuilder(builder: (context, box) {
-                final columns = box.maxWidth < 350 || MediaQuery.textScalerOf(context).scale(12) > 15 ? 2 : 4;
-                return Wrap(children: [
-                  for (final tile in [
-                    shortcut(Icons.calendar_month_outlined, t('Bookings', 'बुकिंग'), () => _selectTab(2)),
-                    shortcut(Icons.account_balance_wallet_outlined, t('Wallet', 'वॉलेट'), () => _selectTab(3)),
-                    shortcut(Icons.favorite_border_rounded, t('Favorites', 'पसंदीदा'), favorites),
-                    shortcut(Icons.star_outline_rounded, t('Ratings', 'रेटिंग'), () => open(const RatingsScreen())),
-                  ]) SizedBox(width: box.maxWidth / columns, child: tile),
-                ]);
-              }),
             ]),
           ),
-          section(t('Your services', 'आपकी सेवाएँ'), [
+          section(t('Your account', 'आपका खाता'), [
+            row(Icons.person_outline_rounded, t('Personal information', 'व्यक्तिगत जानकारी'), _editAccountProfile),
+            row(Icons.calendar_month_outlined, t('My bookings', 'मेरी बुकिंग'), () => _selectTab(2)),
+            row(Icons.favorite_border_rounded, t('Favorite services', 'पसंदीदा सेवाएँ'), favorites),
+            row(Icons.star_outline_rounded, t('My ratings', 'मेरी रेटिंग'), () => open(const RatingsScreen())),
             row(Icons.location_on_outlined, t('Saved addresses ($count)', 'सहेजे गए पते ($count)'),
                 _selectAddress, subtitle: place.isEmpty ? address['full_address']?.toString() : place),
+          ]),
+          section(t('Payments & rewards', 'भुगतान और रिवॉर्ड'), [
+            row(Icons.account_balance_wallet_outlined, t('Wallet', 'वॉलेट'), () => _selectTab(3)),
             row(Icons.receipt_long_outlined, t('Payments & refunds', 'भुगतान और रिफ़ंड'),
                 () => open(const PaymentOptionsScreen()),
                 subtitle: t('Dues, offers and order statements', 'बकाया, ऑफ़र और ऑर्डर विवरण')),
@@ -149,14 +133,13 @@ extension _CustomerProfile on _CustomerHomeScreenState {
                 () => open(const AccountReferralsScreen()),
                 subtitle: t('Earn ₹200 in wallet credit on a friend’s first eligible service over ₹500. They get ₹100.',
                     'दोस्त की ₹500 से अधिक की पहली योग्य सेवा पर आपको ₹200 और दोस्त को ₹100 वॉलेट क्रेडिट।')),
+          ]),
+          section(t('Settings & help', 'सेटिंग और सहायता'), [
             row(Icons.support_agent_outlined, t('Help & support', 'मदद और सहायता'),
                 () => open(HelpSupportScreen(
                   onPrimaryAction: () => _selectTab(2),
                   onSecondaryAction: () => open(const PaymentOptionsScreen()),
                 ))),
-          ]),
-          section(t('Account settings', 'खाते की सेटिंग'), [
-            row(Icons.person_outline_rounded, t('Personal information', 'व्यक्तिगत जानकारी'), _editAccountProfile),
             row(Icons.notifications_outlined, t('Notifications', 'सूचनाएँ'), _openNotificationPreferences),
             row(Icons.language_rounded, t('App language', 'ऐप की भाषा'),
                 () => open(const AccountPreferencesScreen()), subtitle: language),

@@ -219,7 +219,7 @@ class WorkerAppApi {
     double? latitude,
     double? longitude,
     String? landmark,
-    String? upiId,
+    String? bankVerification,
     required Map<int, Map<String, String>> schedule,
     File? profilePhoto,
     String? referralCode,
@@ -247,9 +247,7 @@ class WorkerAppApi {
     if (landmark != null && landmark.trim().isNotEmpty) {
       data['landmark'] = landmark.trim();
     }
-    if (upiId != null && upiId.trim().isNotEmpty) {
-      data['upi_id'] = upiId.trim();
-    }
+    if (bankVerification != null) data['bank_verification'] = bankVerification;
 
     if (experienceYears != null && experienceYears > 0) {
       data['experience_years'] = experienceYears;

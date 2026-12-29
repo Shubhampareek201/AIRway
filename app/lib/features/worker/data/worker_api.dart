@@ -4,6 +4,11 @@ import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/worker/data/worker_models.dart';
 
+class BankRequestError implements Exception {
+  const BankRequestError(this.status);
+  final int status;
+}
+
 class WorkerApi {
   WorkerApi._();
 
@@ -65,6 +70,9 @@ class WorkerApi {
       result = await call(access);
     }
     if (result.status < 200 || result.status >= 300) {
+      if (path.contains('/payout-bank/') || data?.containsKey('bank_verification') == true) {
+        throw BankRequestError(result.status);
+      }
       throw Exception(
         'AIRway request failed (${result.status}): ${result.body}',
       );
@@ -83,6 +91,20 @@ class WorkerApi {
       await _request('/api/v1/workers/me/') as Map,
     );
     return WorkerProfile.fromMap(result);
+  }
+
+  static Future<WorkerBank> verifyBank(String account, String confirmation, String ifsc) async {
+    final result = await _request(
+      '/api/v1/workers/payout-bank/verify/',
+      method: 'POST',
+      data: {'account_number': account, 'confirm_account_number': confirmation, 'ifsc': ifsc},
+    );
+    final preview = WorkerBank.fromMap(result as Map);
+    if (preview.verification?.isNotEmpty != true || preview.holder.trim().isEmpty ||
+        preview.ifsc != ifsc || preview.last4 != account.substring(account.length - 4)) {
+      throw const BankRequestError(422);
+    }
+    return preview;
   }
 
   static Future<WorkerProfile> updateMyProfile(Map<String, dynamic> data) async {
@@ -383,11 +405,11 @@ class WorkerApi {
     return Map<String, dynamic>.from(result);
   }
 
-  static Future<Map<String, dynamic>> requestEarningsWithdrawal() async {
+  static Future<Map<String, dynamic>> requestEarningsWithdrawal(String bankVersion) async {
     final result = await _request(
       '/api/v1/workers/earnings/',
       method: 'POST',
-      data: const {},
+      data: {'bank_version': bankVersion},
     );
     if (result is! Map) {
       throw const FormatException('Unexpected withdrawal response');
@@ -413,11 +435,12 @@ class WorkerApi {
   static Future<Map<String, dynamic>> requestMissionWithdrawal(
     String amount, {
     required String idempotencyKey,
+    required String bankVersion,
   }) async {
     final result = await _request(
       '/api/v1/workers/reward-wallet/',
       method: 'POST',
-      data: {'amount': amount, 'idempotency_key': idempotencyKey},
+      data: {'amount': amount, 'idempotency_key': idempotencyKey, 'bank_version': bankVersion},
     );
     return Map<String, dynamic>.from(result as Map);
   }

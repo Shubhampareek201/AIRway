@@ -385,10 +385,16 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
         const SizedBox(height: 18),
         Text(t('Payout account (optional)', 'भुगतान खाता (वैकल्पिक)'), style: CustomerUi.heading),
         const SizedBox(height: 8),
-        WorkerPayoutAccount(upi: _upi, draft: true, enabled: !_busy,
+        WorkerPayoutAccount(key: _anchor('bank'), bank: _bank, draft: true, enabled: !_busy,
           onApply: (value) async {
-            if (mounted) _change(() => _upi = value.trim());
+            if (mounted) _change(() { _bank = value; _errors.remove('bank'); });
           }),
+        _error('bank'),
+        if (_bank != null)
+          TextButton(onPressed: _busy ? null : () => _change(() {
+            _bank = null;
+            _errors.remove('bank');
+          }), child: Text(t('Add later', 'बाद में जोड़ें'))),
       ],
     ];
   }
@@ -451,7 +457,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
       _reviewItem(WorkerApplicationStep.idDocument, Icons.badge_outlined,
           t('Identity & payout', 'पहचान और भुगतान'), [
         _id == null ? t('ID photo missing', 'पहचान पत्र की फ़ोटो नहीं है') : _idLabel,
-        _upi.isEmpty ? t('Payout account · Add later', 'भुगतान खाता · बाद में जोड़ें') : 'UPI · ${maskedWorkerUpi(_upi)}',
+        _bank?.masked ?? t('Payout account · Add later', 'भुगतान खाता · बाद में जोड़ें'),
       ]),
       _panel([
         _input('referral', t('Worker referral (optional)', 'वर्कर रेफ़रल (वैकल्पिक)'), Icons.card_giftcard_rounded,

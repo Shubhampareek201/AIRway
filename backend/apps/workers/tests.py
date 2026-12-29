@@ -53,7 +53,8 @@ class WorkerProfileAPITest(TestCase):
         self.assertEqual(response.data["is_online"], True)
         self.assertEqual(float(response.data["rating_avg"]), 4.5)
         self.assertEqual(response.data["experience_years"], 5)
-        self.assertEqual(response.data["upi_id"], "upi://test@upi")
+        self.assertIsNone(response.data["payout_bank"])
+        self.assertNotIn("upi_id", response.data)
 
     def test_worker_profile_no_profile_returns_empty(self):
         """Should return empty profile structure when user has no worker profile."""
@@ -85,7 +86,6 @@ class WorkerProfileAPITest(TestCase):
                 "name": "Updated Worker",
                 "bio": "Home service professional",
                 "qualification": "ITI",
-                "upi_id": "worker@upi",
             },
             format="json",
         )
@@ -96,7 +96,7 @@ class WorkerProfileAPITest(TestCase):
         self.assertEqual(self.worker_user.name, "Updated Worker")
         self.assertEqual(self.worker_profile.bio, "Home service professional")
         self.assertEqual(self.worker_profile.qualification, "ITI")
-        self.assertEqual(self.worker_profile.upi_id, "worker@upi")
+        self.assertEqual(self.worker_profile.upi_id, "upi://test@upi")
 
     def test_worker_can_add_service_without_preconfigured_task_list(self):
         category = Category.objects.create(title="Home Care", slug="profile-home-care")

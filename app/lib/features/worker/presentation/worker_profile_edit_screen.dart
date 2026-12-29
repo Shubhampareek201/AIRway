@@ -27,12 +27,12 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
   late final TextEditingController _equipment;
   late final TextEditingController _address;
   late final TextEditingController _landmark;
-  late final TextEditingController _upi;
+  WorkerBank? _bank;
   File? _photo;
   bool _saving = false;
   late List<String> _initial;
-  List<String> get _values => [_name, _experience, _bio, _qualification, _equipment, _address, _landmark, _upi]
-      .map((field) => field.text.trim()).toList();
+  List<String> get _values => [_name, _experience, _bio, _qualification, _equipment, _address, _landmark]
+      .map((field) => field.text.trim()).followedBy([_bank?.verification ?? '']).toList();
   bool get _dirty => _photo != null || !listEquals(_values, _initial);
 
   @override
@@ -46,13 +46,13 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
     _equipment = TextEditingController(text: p.equipmentDetails ?? '');
     _address = TextEditingController(text: p.residentialAddress ?? '');
     _landmark = TextEditingController(text: p.landmark ?? '');
-    _upi = TextEditingController(text: p.upiId ?? '');
+    _bank = p.bank;
     _initial = _values;
   }
 
   @override
   void dispose() {
-    for (final c in [_name, _experience, _bio, _qualification, _equipment, _address, _landmark, _upi]) {
+    for (final c in [_name, _experience, _bio, _qualification, _equipment, _address, _landmark]) {
       c.dispose();
     }
     super.dispose();
@@ -87,8 +87,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
     setState(() => _saving = true);
     try {
       if (!listEquals(_initial, _values)) {
-        final submitted = _values;
-        await WorkerApi.updateMyProfile({
+        final saved = await WorkerApi.updateMyProfile({
           'name': _name.text.trim(),
           'experience_years': int.parse(_experience.text.trim()),
           'bio': _bio.text.trim(),
@@ -96,10 +95,11 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
           'equipment_details': _equipment.text.trim(),
           'residential_address': _address.text.trim(),
           'landmark': _landmark.text.trim(),
-          if (_upi.text.trim() != _initial.last) 'upi_id': _upi.text.trim(),
+          if (_bank?.verification != null) 'bank_verification': _bank!.verification,
         });
         if (!mounted) return;
-        _initial = submitted;
+        _bank = saved.bank;
+        _initial = _values;
         detailsSaved = true;
       }
       if (_photo != null) {
@@ -113,6 +113,13 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
                 'फ़ोटो जाँच के लिए भेजी गई। मंज़ूरी तक मौजूदा फ़ोटो दिखेगी।')),
       ));
       Navigator.pop(context, true);
+    } on BankRequestError {
+      if (mounted) {
+        setState(() => _bank = widget.profile.bank);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(
+          'Bank not saved. Verify it again before saving changes.',
+          'बैंक सेव नहीं हुआ। बदलाव सहेजने से पहले फिर जाँचें।'))));
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(detailsSaved
@@ -199,11 +206,11 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
             _field(t('Landmark', 'पहचान स्थल'), _landmark),
             const SizedBox(height: 8),
             WorkerPayoutAccount(
-              upi: _upi.text.trim(), enabled: !_saving, draft: true,
-              hint: _upi.text.trim() == _initial.last ? null
+              bank: _bank, enabled: !_saving, draft: true,
+              hint: _bank?.verification == null ? null
                   : t('Save changes to update your payout account.', 'भुगतान खाता बदलने के लिए बदलाव सहेजें।'),
               onApply: (value) async {
-                if (mounted) setState(() => _upi.text = value);
+                if (mounted) setState(() => _bank = value);
               },
             ),
           ]),

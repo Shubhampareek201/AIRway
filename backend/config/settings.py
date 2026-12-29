@@ -195,6 +195,8 @@ SPECTACULAR_SETTINGS = {
 
 # Razorpay (set via environment variables in production)
 RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "rzp_test_dummy")
+# Only synthetic bank records are available in the local payment sandbox.
+WORKER_BANK_DEMO = os.environ.get("AIRWAY_DEMO_BANKS", str(DEBUG)).lower() == "true"
 RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "dummy_secret")
 RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "dummy_webhook_secret")
 

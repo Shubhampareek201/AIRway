@@ -416,7 +416,7 @@ MINIMUM_WORKER_WITHDRAWAL = Decimal("500.00")
 
 
 @transaction.atomic
-def create_worker_withdrawal_request(worker_id):
+def create_worker_withdrawal_request(worker_id, *, bank_version=None):
     """Reserve every currently available job earning in one worker-initiated request."""
     worker = WorkerProfile.objects.select_for_update().get(pk=worker_id)
     if worker.withdrawal_locked:
@@ -460,10 +460,11 @@ def create_worker_withdrawal_request(worker_id):
     if not earnings:
         raise ValidationError("There are no available job earnings to withdraw.")
 
+    from .payout_banks import payout_destination
     withdrawal = WorkerWithdrawalRequest.objects.create(
         worker=worker,
         amount=amount,
-        payout_destination=(worker.upi_id or "").strip(),
+        payout_destination=payout_destination(worker, bank_version),
     )
     for earning in earnings:
         WorkerWithdrawalRequestItem.objects.create(

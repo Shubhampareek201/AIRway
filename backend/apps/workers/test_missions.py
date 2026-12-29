@@ -9,6 +9,7 @@ from apps.accounts.models import Address, Referral, User
 from apps.bookings.models import Booking, BookingAssignment, BookingCompletionOTP
 from apps.catalog.models import Category, Service
 from apps.workers.missions import award_mission_reward_for_completed_booking
+from apps.workers.bank_fixtures import confirmed_bank
 from apps.workers.models import (
     WorkerProfile,
     WorkerRewardTransaction,
@@ -172,19 +173,18 @@ class WorkerRewardLedgerTests(TestCase):
             worker=self.referred, balance=Decimal("200.00"),
             total_earned=Decimal("200.00"),
         )
-        self.referred.upi_id = "worker@upi"
-        self.referred.save(update_fields=["upi_id", "updated_at"])
+        version = confirmed_bank(self.referred)
         client = APIClient()
         client.force_authenticate(user=self.referred_user)
         first = client.post(
             "/api/v1/workers/mission-wallet/",
-            {"amount": "200.00"},
+            {"bank_version": version, "amount": "200.00"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="worker-withdrawal-1",
         )
         second = client.post(
             "/api/v1/workers/mission-wallet/",
-            {"amount": "200.00"},
+            {"bank_version": version, "amount": "200.00"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="worker-withdrawal-1",
         )
@@ -204,14 +204,13 @@ class WorkerRewardLedgerTests(TestCase):
             worker=self.referred, balance=Decimal("100.00"),
             total_earned=Decimal("100.00"),
         )
-        self.referred.upi_id = "worker@upi"
-        self.referred.save(update_fields=["upi_id", "updated_at"])
+        version = confirmed_bank(self.referred)
         client = APIClient()
         client.force_authenticate(user=self.referred_user)
 
         response = client.post(
             "/api/v1/workers/mission-wallet/",
-            {"amount": "50.00"},
+            {"bank_version": version, "amount": "50.00"},
             format="json",
         )
 

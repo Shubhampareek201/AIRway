@@ -11,6 +11,7 @@ import 'package:airway/features/account/presentation/help_support_screen.dart';
 import 'package:airway/features/catalog/data/catalog_models.dart';
 import 'package:airway/features/location/data/location_api.dart';
 import 'package:airway/features/worker/data/worker_app_api.dart';
+import 'package:airway/features/worker/data/worker_models.dart' show WorkerBank;
 import 'widgets/application_fields.dart';
 import 'widgets/worker_payout_account.dart';
 import 'worker_ui.dart';
@@ -46,7 +47,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   List<Service> _services = [];
   List<Map<String, dynamic>> _zones = [];
   String? _gender;
-  String _upi = '';
+  WorkerBank? _bank;
   String _idType = 'aadhaar';
   String _ownReferral = '';
   File? _photo, _id;
@@ -443,7 +444,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
           zoneIds: _areas.toList(), name: _value('name'), email: _value('email'),
           gender: _gender!, residentialAddress: _value('address'), landmark: _value('landmark'),
           latitude: _latitude, longitude: _longitude, qualification: _value('qualification'),
-          equipmentDetails: _value('equipment'), bio: _value('bio'), upiId: _upi,
+          equipmentDetails: _value('equipment'), bio: _value('bio'), bankVerification: _bank?.verification,
           schedule: _hours, profilePhoto: _photo, referralCode: _value('referral'),
         );
         if (!mounted) return;
@@ -516,6 +517,8 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
           t('Check your selected services and skills.', 'चुनी हुई सेवाएँ और कौशल जाँचें।')),
       'zones' => (WorkerApplicationStep.zones, 'zones', t('Check your work areas.', 'अपने कार्य क्षेत्र जाँचें।')),
       'schedule' => (WorkerApplicationStep.schedule, 'schedule', t('Check your working hours.', 'काम का समय जाँचें।')),
+      'bank_verification' => (WorkerApplicationStep.idDocument, 'bank',
+          t('Verify the bank again or choose Add later.', 'बैंक फिर जाँचें या बाद में जोड़ें।')),
       'referral_code' => (WorkerApplicationStep.review, 'referral',
           t('This code could not be applied. Check it or leave the field blank.',
               'यह कोड लागू नहीं हुआ। जाँचें या खाली छोड़ें।')),

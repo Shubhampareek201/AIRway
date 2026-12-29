@@ -33,12 +33,40 @@ String workerCustomerAnswerLabel(String key, dynamic value) {
   return '${labels[key] ?? key.replaceAll('_', ' ')}: $value';
 }
 
+class WorkerBank {
+  const WorkerBank({
+    required this.holder,
+    required this.name,
+    required this.ifsc,
+    required this.last4,
+    required this.demo,
+    this.verification,
+    this.version,
+  });
+
+  final String holder, name, ifsc, last4;
+  final bool demo;
+  // Previews have a short-lived verification token. Saved banks have a version.
+  final String? verification, version;
+  String get masked => '$name · •••• $last4';
+
+  factory WorkerBank.fromMap(Map map) => WorkerBank(
+    holder: map['holder_name'] as String,
+    name: map['bank_name'] as String,
+    ifsc: map['ifsc'] as String,
+    last4: map['last4'] as String,
+    demo: map['demo'] == true,
+    verification: map['verification'] as String?,
+    version: map['version'] as String?,
+  );
+}
+
 class WorkerProfile {
   final int? id;
   final String status;
   final String? name;
   final String? phone;
-  final String? upiId;
+  final WorkerBank? bank;
   final bool isOnline;
   final double? ratingAvg;
   final int? experienceYears;
@@ -60,7 +88,7 @@ class WorkerProfile {
     required this.status,
     this.name,
     this.phone,
-    this.upiId,
+    this.bank,
     required this.isOnline,
     this.ratingAvg,
     this.experienceYears,
@@ -84,7 +112,7 @@ class WorkerProfile {
       status: map['status'] as String? ?? 'pending',
       name: map['name'] as String?,
       phone: map['phone'] as String?,
-      upiId: map['upi_id'] as String?,
+      bank: map['payout_bank'] is Map ? WorkerBank.fromMap(map['payout_bank'] as Map) : null,
       isOnline: _workerBool(map['is_online']),
       ratingAvg: _parseWorkerRating(map['rating_avg']),
       experienceYears: map['experience_years'] as int?,

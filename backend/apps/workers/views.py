@@ -23,6 +23,7 @@ from apps.core.models import Zone
 from apps.bookings.models import Booking, BookingStatusHistory, BookingAssignment, BookingStartOTPException, WorkerOffer, BookingQuote, BookingWorkEvidence, Order, OrderItem, AppointmentGroup
 from apps.bookings.extra_work import WorkerExtraWorkProposalView
 from apps.notifications.models import Notification
+from . import payout_banks
 from .eligibility import worker_contact_access, mask_personal_contact_details
 from apps.wallet.models import WalletTransaction
 from apps.ratings.public import customer_reputation_summary
@@ -37,6 +38,7 @@ def _refund_worker_rejected_booking(booking_id):
 
 from .models import (
     WorkerProfile,
+    WorkerPayoutBank,
     WorkerService,
     WorkerZone,
     WorkerZoneChangeRequest,
@@ -144,17 +146,30 @@ class WorkerProfileView(APIView):
                 "is_online": False,
                 "rating_avg": None,
                 "experience_years": None,
-                "upi_id": None,
+                "payout_bank": None,
                 "photo_url": None,
             })
         serializer = WorkerProfileSerializer(profile)
         return Response(serializer.data)
 
+    @transaction.atomic
     def put(self, request):
-        profile, _ = WorkerProfile.objects.get_or_create(user=request.user)
+        if any(key in request.data for key in ("upi_id", "payout_bank", "account_number", "ifsc")):
+            return Response({"detail": "Use bank verification to change your payout account."}, status=400)
+        profiles = WorkerProfile.objects.select_for_update()
+        if "bank_verification" in request.data:
+            profile = profiles.filter(user=request.user).first()
+            if not profile:
+                return Response({"bank_verification": ["Add the account during worker signup."]}, status=400)
+            details = payout_banks.confirmation(request.user, request.data["bank_verification"], profile)
+        else:
+            profile, _ = profiles.get_or_create(user=request.user)
+            details = None
         serializer = WorkerProfileUpdateSerializer(profile, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        if details:
+            WorkerPayoutBank.objects.update_or_create(worker=profile, defaults=details)
         return Response(WorkerProfileSerializer(profile).data)
 
     def patch(self, request):
@@ -642,6 +657,9 @@ class WorkerOnboardingView(APIView):
             if same_identity:
                 return Response({"referral_code": ["This referral cannot be applied between matching account identities."]}, status=400)
 
+        if any(key in data for key in ("upi_id", "payout_bank", "account_number", "ifsc")):
+            return Response({"bank_verification": ["Use bank verification or add a bank later."]}, status=400)
+        bank = payout_banks.confirmation(request.user, data["bank_verification"]) if "bank_verification" in data else None
         profile = WorkerProfile.objects.create(
             user=request.user,
             gender=gender,
@@ -653,8 +671,9 @@ class WorkerOnboardingView(APIView):
             latitude=latitude,
             longitude=longitude,
             landmark=str(data.get("landmark") or "").strip(),
-            upi_id=str(data.get("upi_id") or "").strip(),
         )
+        if bank:
+            WorkerPayoutBank.objects.create(worker=profile, **bank)
         request.user.name = name
         request.user.email = email
         if gender:
@@ -2200,7 +2219,9 @@ class WorkerEarningsView(APIView):
                     or cod_remittance_due_total > 0
                 ),
                 "can_request": (
-                    not profile.withdrawal_locked
+                    payout_banks.current_bank(profile) is not None
+                    and profile.status == WorkerProfile.Status.APPROVED
+                    and not profile.withdrawal_locked
                     and pending_withdrawal_total <= 0
                     and cod_remittance_due_total <= 0
                     and available >= Decimal("500.00")
@@ -2215,7 +2236,7 @@ class WorkerEarningsView(APIView):
             return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
         from .earnings import create_worker_withdrawal_request
         try:
-            withdrawal = create_worker_withdrawal_request(profile.pk)
+            withdrawal = create_worker_withdrawal_request(profile.pk, bank_version=request.data.get("bank_version"))
         except DjangoValidationError as exc:
             detail = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
             return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
@@ -2338,6 +2359,7 @@ class WorkerMissionWalletView(APIView):
             "withdrawals": [{
                 "id": row.pk, "request_key": row.request_key, "amount": str(row.amount),
                 "status": row.status, "payout_upi_id": row.payout_upi_id,
+                "payout_destination": row.payout_destination,
                 "payout_reference": row.payout_reference, "admin_note": row.admin_note,
                 "created_at": row.created_at.isoformat(),
                 "processed_at": row.processed_at.isoformat() if row.processed_at else None,
@@ -2350,9 +2372,6 @@ class WorkerMissionWalletView(APIView):
             return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
         if profile.status != WorkerProfile.Status.APPROVED:
             return Response({"detail": "Only approved workers can request mission reward withdrawals."}, status=status.HTTP_403_FORBIDDEN)
-        upi_id = (profile.upi_id or "").strip()
-        if not upi_id or "@" not in upi_id:
-            return Response({"detail": "Add a valid UPI ID in your worker profile before requesting a withdrawal."}, status=status.HTTP_409_CONFLICT)
         try:
             amount = Decimal(str(request.data.get("amount", "")))
             if not amount.is_finite() or amount <= 0 or amount.quantize(Decimal("0.01")) != amount:
@@ -2366,6 +2385,7 @@ class WorkerMissionWalletView(APIView):
             return Response({"detail": "Idempotency-Key must be 1–80 characters without spaces."}, status=status.HTTP_400_BAD_REQUEST)
         request_key = f"{profile.pk}:{raw_key}"
         with transaction.atomic():
+            profile = WorkerProfile.objects.select_for_update().get(pk=profile.pk)
             wallet, _ = WorkerRewardWallet.objects.get_or_create(worker=profile)
             wallet = WorkerRewardWallet.objects.select_for_update().get(pk=wallet.pk)
             existing = WorkerRewardWithdrawal.objects.filter(worker=profile, request_key=request_key).first()
@@ -2375,7 +2395,13 @@ class WorkerMissionWalletView(APIView):
                 return Response({"id": existing.pk, "request_key": existing.request_key, "amount": str(existing.amount), "status": existing.status, "message": "This withdrawal request was already received."}, status=status.HTTP_200_OK)
             if amount > wallet.balance:
                 return Response({"detail": "Withdrawal amount exceeds your available mission reward balance."}, status=status.HTTP_400_BAD_REQUEST)
-            withdrawal = WorkerRewardWithdrawal.objects.create(wallet=wallet, worker=profile, amount=amount, request_key=request_key, payout_upi_id=upi_id)
+            try:
+                destination = payout_banks.payout_destination(profile, request.data.get("bank_version"))
+            except DjangoValidationError as exc:
+                return Response({"detail": exc.messages[0]}, status=status.HTTP_409_CONFLICT)
+            withdrawal = WorkerRewardWithdrawal.objects.create(
+                wallet=wallet, worker=profile, amount=amount, request_key=request_key, payout_destination=destination,
+            )
             wallet.balance -= amount
             wallet.save(update_fields=["balance", "updated_at"])
             WorkerRewardTransaction.objects.create(wallet=wallet, worker=profile, type=WorkerRewardTransaction.Type.WITHDRAWAL, amount=amount, reference_key=f"mission-withdrawal:{withdrawal.pk}", description=f"Mission reward withdrawal request #{withdrawal.pk}")

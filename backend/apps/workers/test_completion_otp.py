@@ -11,6 +11,7 @@ from apps.bookings.models import Booking, BookingAssignment, BookingCompletionOT
 from apps.catalog.models import Category, Service
 from apps.core.models import City, Zone
 from apps.notifications.models import Notification
+from apps.workers.bank_fixtures import confirmed_bank
 from apps.workers.models import (
     WorkerProfile,
     WorkerRewardWallet,
@@ -544,8 +545,7 @@ class WorkerCompletionOTPTests(TestCase):
         self.assertEqual(wallet.eligible_jobs_count, 1)
 
     def test_mission_wallet_withdrawal_is_separate_and_debits_available_rewards(self):
-        self.worker.upi_id = "worker@upi"
-        self.worker.save(update_fields=["upi_id", "updated_at"])
+        version = confirmed_bank(self.worker)
         wallet = WorkerRewardWallet.objects.create(
             worker=self.worker,
             balance=500,
@@ -553,7 +553,7 @@ class WorkerCompletionOTPTests(TestCase):
         )
         response = self.client.post(
             "/api/v1/workers/mission-wallet/",
-            {"amount": "200.00"},
+            {"bank_version": version, "amount": "200.00"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="completion-otp-worker-withdrawal-1",
         )

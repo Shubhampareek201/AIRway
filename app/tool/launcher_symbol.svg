@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360" width="1024" height="1024">
+  <rect width="360" height="360" fill="#E7E6DD"/>
+  <!-- The house and leaf from the AIRway lockup, centred without its wordmark. -->
+  <g transform="translate(74 45)" stroke="#0C0B09" stroke-width="6.8" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="#9E7861" d="M31 74h13v164H31zM168 74h13v164h-13z"/>
+    <path fill="#708067" fill-rule="evenodd" d="M59 231V111a47 47 0 0 1 94 0v120h-12V111a35 35 0 0 0-70 0v120z"/>
+    <path fill="none" d="M59 111h12m70 0h12M71 210q6-18 23-27"/>
+    <path fill="#708067" d="M88 187q2-35 30-35 1 28-30 35Z"/>
+    <path fill="none" stroke-width="4" d="M88 186l16-20"/>
+    <path fill="#9E7861" d="M17 75l89-55 89 55q-2 14-12 8L106 35 29 83q-9 6-12-8Z"/>
+    <path fill="#9E7861" d="M31 224h150v27H31z"/>
+    <path fill="none" d="M31 237h150M44 224v13m124-13v13"/>
+  </g>
+</svg>

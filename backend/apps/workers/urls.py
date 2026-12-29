@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
+from .payout_banks import WorkerBankVerificationView
 from .views import (
     NearbyWorkersView,
     WorkerProfileView,
@@ -46,6 +47,7 @@ app_name = "workers"
 
 urlpatterns = [
     path("nearby/", NearbyWorkersView.as_view(), name="nearby-workers"),
+    path("payout-bank/verify/", WorkerBankVerificationView.as_view(), name="worker-bank-verify"),
     path("me/", WorkerProfileView.as_view(), name="worker-profile"),
     path("leaves/", WorkerLeaveListView.as_view(), name="worker-leaves"),
     path("leaves/<int:leave_id>/", WorkerLeaveDetailView.as_view(), name="worker-leave-detail"),

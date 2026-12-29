@@ -89,9 +89,9 @@ class WorkerProfileAdmin(ModelAdmin):
         ("Worker account", {"fields": ("user", "status", "gender")}),
         ("Application details", {"fields": (
             "experience_years", "qualification", "equipment_details",
-            "residential_address", "landmark", "bio", "upi_id", "commission_rate",
+            "residential_address", "landmark", "bio", "commission_rate",
         )}),
-        ("Payout control", {"fields": ("withdrawal_locked",)}),
+        ("Payout control", {"fields": ("payout_bank_summary", "withdrawal_locked")}),
         ("Review decision", {"fields": ("rejection_reason", "approved_by", "approved_at")}),
         ("Performance (read only)", {
             "fields": ("is_online", "rating_avg", "rating_count", "acceptance_rate", "cancellation_count"),
@@ -105,8 +105,13 @@ class WorkerProfileAdmin(ModelAdmin):
     ]
     actions = ["approve_workers", "suspend_workers", "reject_workers"]
 
+    @admin.display(description="Payout bank")
+    def payout_bank_summary(self, obj):
+        return str(getattr(obj, "payout_bank", None) or "—")
+
     def get_readonly_fields(self, request, obj=None):
         fields = list(super().get_readonly_fields(request, obj))
+        fields.append("payout_bank_summary")
         if not request.user.is_superuser and not request.user.has_perm("workers.configure_worker_commission"):
             fields.append("commission_rate")
         if not request.user.is_superuser and not request.user.has_perm("workers.manage_worker_payouts"):
@@ -838,15 +843,15 @@ class WorkerRewardTransactionAdmin(ModelAdmin):
 
 @admin.register(WorkerRewardWithdrawal)
 class WorkerRewardWithdrawalAdmin(ModelAdmin):
-    list_display = ("id", "worker", "amount", "status", "request_key", "payout_upi_id", "payout_reference", "created_at", "processed_at")
+    list_display = ("id", "worker", "amount", "status", "request_key", "payout_destination", "payout_upi_id", "payout_reference", "created_at", "processed_at")
     list_filter = ("status", "created_at")
-    search_fields = ("worker__user__name", "worker__user__phone", "request_key", "payout_upi_id", "payout_reference")
+    search_fields = ("worker__user__name", "worker__user__phone", "request_key", "payout_destination", "payout_upi_id", "payout_reference")
     readonly_fields = (
-        "wallet", "worker", "amount", "request_key", "payout_upi_id", "processed_by",
+        "wallet", "worker", "amount", "request_key", "payout_destination", "payout_upi_id", "processed_by",
         "processed_at", "created_at", "updated_at",
     )
     fields = (
-        "wallet", "worker", "amount", "request_key", "payout_upi_id", "status",
+        "wallet", "worker", "amount", "request_key", "payout_destination", "payout_upi_id", "status",
         "payout_reference", "admin_note", "processed_by", "processed_at",
         "created_at", "updated_at",
     )

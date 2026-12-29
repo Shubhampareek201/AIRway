@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from . import payout_banks
 from .models import (
     WorkerProfile,
     WorkerDocument,
@@ -13,6 +14,7 @@ from .models import (
 
 
 class WorkerProfileSerializer(serializers.ModelSerializer):
+    payout_bank = serializers.SerializerMethodField()
     photo_url = serializers.SerializerMethodField()
     services = serializers.SerializerMethodField()
     zones = serializers.SerializerMethodField()
@@ -40,7 +42,7 @@ class WorkerProfileSerializer(serializers.ModelSerializer):
             "longitude",
             "landmark",
             "bio",
-            "upi_id",
+            "payout_bank",
             "commission_rate",
             "photo_url",
             "services",
@@ -48,6 +50,9 @@ class WorkerProfileSerializer(serializers.ModelSerializer):
             "schedules",
             "documents",
         ]
+
+    def get_payout_bank(self, obj):
+        return payout_banks.display(payout_banks.current_bank(obj))
 
     def get_services(self, obj):
         return WorkerServiceSerializer(
@@ -100,7 +105,6 @@ class WorkerProfileUpdateSerializer(serializers.ModelSerializer):
             "latitude",
             "longitude",
             "landmark",
-            "upi_id",
         ]
 
     def update(self, instance, validated_data):
