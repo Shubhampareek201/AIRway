@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:airway/features/location/data/location_api.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_service_picker.dart';
+import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
 
 enum WorkerApplicationStep { photo, services, zones, schedule, idDocument, review }
 
@@ -830,7 +831,12 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
         const SizedBox(height: 10),
         TextField(controller: _landmarkController, decoration: InputDecoration(labelText: AirwayText.tr('Nearby landmark', 'नज़दीकी लैंडमार्क'), border: OutlineInputBorder())),
         const SizedBox(height: 10),
-        TextField(controller: _upiController, decoration: InputDecoration(labelText: AirwayText.tr('UPI ID for payouts (optional)', 'भुगतान के लिए UPI ID (वैकल्पिक)'), border: OutlineInputBorder())),
+        WorkerPayoutAccount(
+          upi: _upiController.text.trim(), enabled: !_loading, draft: true,
+          onApply: (value) async {
+            if (mounted) setState(() => _upiController.text = value);
+          },
+        ),
         const SizedBox(height: 10),
         TextField(controller: _qualificationController, decoration: InputDecoration(labelText: AirwayText.tr('Qualification / training', 'योग्यता / प्रशिक्षण'), border: OutlineInputBorder())),
         const SizedBox(height: 10),
@@ -1108,6 +1114,9 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
               _emailController.text.trim().isNotEmpty, _emailController.text.trim()),
           _buildReviewItem(WorkerApplicationStep.photo, t('Residential address', 'निवास का पता'),
               _addressController.text.trim().isNotEmpty, _addressController.text.trim()),
+          if (_upiController.text.trim().isNotEmpty)
+            _buildReviewItem(WorkerApplicationStep.photo, t('Payout account', 'भुगतान खाता'),
+                true, maskedWorkerUpi(_upiController.text)),
           _buildReviewItem(WorkerApplicationStep.services, t('Services', 'सेवाएँ'), _selectedServiceIds.isNotEmpty,
               _services.where((s) => _selectedServiceIds.contains(s.id)).map((s) => s.title).join(', ')),
           _buildReviewItem(WorkerApplicationStep.zones, t('Service areas', 'सेवा क्षेत्र'), _selectedZoneIds.isNotEmpty,

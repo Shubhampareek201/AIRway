@@ -3,6 +3,7 @@ import 'package:airway/core/network/auth_api.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
+import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:airway/features/worker/data/worker_api.dart';
@@ -95,7 +96,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
           'equipment_details': _equipment.text.trim(),
           'residential_address': _address.text.trim(),
           'landmark': _landmark.text.trim(),
-          'upi_id': _upi.text.trim(),
+          if (_upi.text.trim() != _initial.last) 'upi_id': _upi.text.trim(),
         });
         if (!mounted) return;
         _initial = submitted;
@@ -131,7 +132,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
         enabled: !_saving,
         onChanged: (_) => setState(() {}),
         textInputAction: lines > 1 ? TextInputAction.newline
-            : controller == _upi ? TextInputAction.done : TextInputAction.next,
+            : controller == _landmark ? TextInputAction.done : TextInputAction.next,
         maxLines: lines,
         keyboardType: keyboardType,
         validator: validator,
@@ -197,9 +198,14 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
             _field(t('Address', 'पता'), _address, lines: 2),
             _field(t('Landmark', 'पहचान स्थल'), _landmark),
             const SizedBox(height: 8),
-            WorkerIntro(Icons.account_balance_outlined, t('Payout account', 'भुगतान खाता'),
-                t('Check the UPI ID before saving.', 'सहेजने से पहले UPI ID जाँचें।')),
-            _field(t('UPI ID for payout', 'भुगतान UPI ID'), _upi),
+            WorkerPayoutAccount(
+              upi: _upi.text.trim(), enabled: !_saving, draft: true,
+              hint: _upi.text.trim() == _initial.last ? null
+                  : t('Save changes to update your payout account.', 'भुगतान खाता बदलने के लिए बदलाव सहेजें।'),
+              onApply: (value) async {
+                if (mounted) setState(() => _upi.text = value);
+              },
+            ),
           ]),
         ),
       ),

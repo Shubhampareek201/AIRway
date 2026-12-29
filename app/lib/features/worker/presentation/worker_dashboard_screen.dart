@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
+import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
+import 'package:airway/features/worker/presentation/worker_earnings_overview.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -92,6 +94,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   final _earningSearch = TextEditingController();
   int _jobFilter = 0;
   int _earningTab = 0;
+  String? _historyStatus;
+  int _payoutAccountRevision = 0;
   int _dashboardVersion = 0;
   int _offerVersion = 0;
 
@@ -477,6 +481,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   Future<void> _loadDashboard({bool showLoader = true}) async {
     final version = ++_dashboardVersion;
+    final payoutAccountRevision = _payoutAccountRevision;
     final offerVersion = ++_offerVersion;
     if (mounted && (showLoader || _error != null)) {
       setState(() {
@@ -534,7 +539,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       if (!mounted || version != _dashboardVersion) return;
 
       setState(() {
-        _profile = profile;
+        // A profile fetched before a UPI update must not replace the saved ID.
+        if (payoutAccountRevision == _payoutAccountRevision) _profile = profile;
         if (offerVersion == _offerVersion) {
           _offersError = offersError;
           if (results[0] != null) _replaceOffers(results[0] as List<WorkerOffer>);
@@ -836,7 +842,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Widget _page(List<Widget> children) => ListView(
-        key: PageStorageKey<String>('worker-$_selectedTab-${_selectedTab == 2 ? _earningTab : 0}'),
+        key: PageStorageKey<String>('worker-$_selectedTab-${_selectedTab == 2 ? _earningTab : 0}-'
+            '${_selectedTab == 2 && _earningTab == 1 ? _historyStatus ?? 'all' : ''}'),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -1014,43 +1021,60 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
   }
 
-  Future<void> _requestEarningsWithdrawal() async {
-    final available = double.tryParse('${_earningsSummary['available'] ?? '0'}') ?? 0;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        scrollable: true,
-        title: Text(AirwayText.tr('Request earnings withdrawal?', 'कमाई निकालने का अनुरोध करें?')),
-        content: Text(
-          'AIRway will reserve your full available job-earnings balance of ₹${available.toStringAsFixed(2)} immediately. You will not be able to submit another request until Admin pays and manually unlocks your account.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Request full amount'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+  WorkerPayoutAccount _payoutAccount() => WorkerPayoutAccount(
+    upi: _profile?.upiId?.trim() ?? '',
+    enabled: !_earningsWithdrawalSubmitting && !_missionWithdrawalSaving,
+    onApply: _savePayoutAccount,
+  );
 
+  Future<void> _savePayoutAccount(String upi) async {
+    final updated = await WorkerApi.updateMyProfile({'upi_id': upi});
+    if (!mounted) return;
+    setState(() {
+      _payoutAccountRevision++;
+      _profile = updated;
+    });
+    final t = AirwayText.tr;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(upi.isEmpty ? t('UPI ID removed.', 'UPI ID हटा दी गई।')
+          : t('UPI ID saved for future payouts.', 'आगे के भुगतान के लिए UPI ID सेव हो गई।')),
+    ));
+  }
+
+  JobPayout get _payout => JobPayout(_earningsSummary, _withdrawalSummary);
+
+  Future<void> _requestEarningsWithdrawal() async {
+    final payout = _payout;
+    if (_earningsWithdrawalSubmitting || !payout.canRequest || _earningsError != null) return;
+    final upi = _profile?.upiId?.trim() ?? '';
+    final confirmed = await payout.review(context, upi);
+    if (!confirmed || !mounted || _earningsWithdrawalSubmitting) return;
+    final t = AirwayText.tr;
+    final current = _payout;
+    if (_earningsError != null || !current.canRequest || current.available != payout.available ||
+        upi != (_profile?.upiId?.trim() ?? '')) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(t('Payout details changed. Review them before requesting again.',
+            'भुगतान की जानकारी बदली है। अनुरोध से पहले उसे फिर जाँचें।')),
+      ));
+      return;
+    }
     setState(() => _earningsWithdrawalSubmitting = true);
     try {
       final result = await WorkerApi.requestEarningsWithdrawal();
       if (!mounted) return;
-      final amount = (result['withdrawal'] as Map?)?['amount']?.toString() ?? available.toStringAsFixed(2);
+      final value = (result['withdrawal'] as Map?)?['amount'];
+      final amount = value == null ? payout.balance : '₹$value';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Withdrawal request for ₹$amount submitted. Amount reserved from your available balance.')),
+        SnackBar(content: Text(t('$amount set aside. Your payout request is pending.',
+            '$amount अलग रखे गए हैं। भुगतान अनुरोध लंबित है।'))),
       );
       await _refresh();
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not submit withdrawal request: $error')),
+          SnackBar(content: Text(t('Could not confirm the request. Check the latest payout. $error',
+              'अनुरोध की पुष्टि नहीं हुई। पिछला भुगतान जाँचें। $error'))),
         );
         await _refresh();
       }
@@ -1117,13 +1141,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (_missionWithdrawalSaving || _missionWallet == null) return;
     final balance = double.tryParse('${_missionWallet!['balance'] ?? '0'}') ?? 0;
     if (balance <= 0) return;
-    if (_profile?.upiId?.trim().isNotEmpty != true) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Add your UPI ID in Profile settings first.', 'पहले प्रोफ़ाइल सेटिंग में UPI ID जोड़ें।'))),
-      );
-      _editProfile();
-      return;
-    }
+    if (_profile?.upiId?.trim().isNotEmpty != true) return;
     _missionWithdrawalRequestKey ??= DateTime.now().microsecondsSinceEpoch.toString();
     _missionWithdrawalAmount ??= balance.toStringAsFixed(2);
     setState(() => _missionWithdrawalSaving = true);
@@ -1308,13 +1326,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                       style: const TextStyle(fontWeight: FontWeight.w700)),
             ),
           const SizedBox(height: 12),
-          if (!hasUpi)
-            TextButton.icon(
-              onPressed: _editProfile,
-              icon: const Icon(Icons.account_balance_outlined),
-              label: Text(AirwayText.tr('Add UPI ID to withdraw', 'निकासी के लिए UPI ID जोड़ें')),
-            )
-          else
+          _payoutAccount(),
+          const SizedBox(height: 10),
+          if (hasUpi)
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
@@ -1356,7 +1370,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: Text('₹${withdrawal['amount'] ?? '0'}'),
-                subtitle: Text(withdrawal['payout_upi_id']?.toString() ?? ''),
+                subtitle: Text(maskedWorkerUpi(withdrawal['payout_upi_id']?.toString() ?? '')),
                 trailing: Text(withdrawal['status']?.toString().toUpperCase() ?? 'PENDING',
                     style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
               ),
@@ -1383,51 +1397,53 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     );
   }
 
-  Widget _buildEarningsTab() {
-    double summaryTotal(String key) =>
-        double.tryParse('${_earningsSummary[key] ?? '0'}') ?? 0;
-    final earned = summaryTotal('earned');
-    final available = summaryTotal('available');
-    final reserved = summaryTotal('reserved');
-    final pending = summaryTotal('pending');
-    final onHold = summaryTotal('on_hold_gross');
-    final paid = summaryTotal('paid');
-    final codDue = summaryTotal('cod_remittance_due');
-    final codAdjusted = summaryTotal('cod_remittance_adjusted');
-    final codRemitted = summaryTotal('cod_cash_remitted');
-    final withdrawalLocked = _withdrawalSummary['locked'] == true;
-    final canRequestWithdrawal = _withdrawalSummary['can_request'] == true;
-    final latestWithdrawal = _withdrawalSummary['latest_request'] is Map
-        ? Map<String, dynamic>.from(_withdrawalSummary['latest_request'] as Map)
-        : null;
-    String money(double value) => NumberFormat.currency(
-      locale: 'en_IN', symbol: '₹', decimalDigits: 2,
-    ).format(value);
+  void _openEarningHistory(String? status) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _earningTab = 1;
+      _historyStatus = status;
+      _earningSearch.clear();
+    });
+  }
 
+  Widget _buildEarningsTab() {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      WorkerEarningsTabs(
+        selected: _earningTab,
+        onChange: (index) {
+          FocusScope.of(context).unfocus();
+          setState(() {
+            _earningTab = index;
+            _historyStatus = null;
+          });
+        },
+      ),
+      Expanded(child: _earningContent()),
+    ]);
+  }
+
+  Widget _earningContent() {
     final t = AirwayText.tr;
-    final navigation = WorkerFilters(
-      labels: [t('Overview', 'सारांश'), t('History', 'इतिहास'), t('Rewards', 'रिवॉर्ड')],
-      selected: _earningTab,
-      onChange: (index) {
-        FocusScope.of(context).unfocus();
-        setState(() => _earningTab = index);
-      },
-    );
-    if (_earningTab == 2) {
-      return _page([navigation, const SizedBox(height: 12), _buildMissionRewardsCard()]);
-    }
+    if (_earningTab == 2) return _page([_buildMissionRewardsCard()]);
     if (_earningsError != null) {
-      return _page([navigation, _SectionErrorCard(message: _earningsError!, onRetry: _refresh)]);
+      return _page([_SectionErrorCard(message: _earningsError!, onRetry: _refresh)]);
     }
     if (_earningTab == 1) {
-      final query = _earningSearch.text.trim().toLowerCase();
-      final filtered = _earnings.where((row) => query.isEmpty ||
-          ['service_title', 'booking_id', 'earning_reference', 'payment_reference', 'payout_reference']
-              .any((key) => (row[key]?.toString() ?? '').toLowerCase()
-                  .contains(query.replaceFirst(RegExp(r'^#(?=\d)'), '')))).toList();
+      final query = _earningSearch.text.trim().toLowerCase().replaceFirst(RegExp(r'^#(?=\d)'), '');
+      final filtered = _earnings.where((row) {
+        if (_historyStatus != null && row['status'] != _historyStatus) return false;
+        return query.isEmpty ||
+            ['service_title', 'booking_id', 'earning_reference', 'payment_reference', 'payout_reference']
+                .any((key) => (row[key]?.toString() ?? '').toLowerCase().contains(query));
+      }).toList();
       return _page([
-        navigation,
-        const SizedBox(height: 10),
+        if (_historyStatus != null)
+          Align(alignment: Alignment.centerLeft, child: InputChip(
+            label: Text(_historyStatus == 'pending'
+                ? t('Pending settlement', 'सेटलमेंट बाकी') : t('On hold', 'रोक लगी है')),
+            onDeleted: () => setState(() => _historyStatus = null),
+            deleteButtonTooltipMessage: t('Show all earnings', 'सारी कमाई देखें'),
+          )),
         _searchField(_earningSearch, t('Service, booking ID or reference', 'सेवा, बुकिंग आईडी या रेफ़रेंस')),
         const SizedBox(height: 12),
         if (_earningsNextOffset != null)
@@ -1436,9 +1452,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               'खोज लोड की गई कमाई में है। पुराने रिकॉर्ड नीचे से लोड करें।'),
             style: WorkerLook.small,
           )),
-        if (filtered.isEmpty && query.isNotEmpty)
-          _EmptyCard(icon: Icons.search_off_rounded, title: t('No matching earnings', 'कमाई नहीं मिली'),
-              subtitle: t('Try another reference or service.', 'दूसरा रेफ़रेंस या सेवा खोजें।'))
+        if (filtered.isEmpty && (query.isNotEmpty || _historyStatus != null))
+          _EmptyCard(
+            icon: Icons.search_off_rounded,
+            title: t('No matching earnings', 'कमाई नहीं मिली'),
+            subtitle: _earningsNextOffset != null
+                ? t('Load older earnings below to search more jobs.', 'और काम देखने के लिए पुरानी कमाई लोड करें।')
+                : t('Try a different search or clear the filter.', 'दूसरा नाम खोजें या फ़िल्टर हटाएँ।'),
+          )
         else if (_earnings.isEmpty)
           _EmptyCard(
             icon: Icons.account_balance_wallet_outlined,
@@ -1467,205 +1488,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       ]);
     }
     return _page([
-      navigation,
-      const SizedBox(height: 10),
-      Container(
-        padding: const EdgeInsets.all(17),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [Color(0xFF315C46), Color(0xFF214735)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              AirwayText.tr('Available for payout', 'भुगतान के लिए उपलब्ध'),
-              style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 7),
-            Text(
-              money(available),
-              style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              AirwayText.tr('Only settled and approved earnings are included', 'केवल सेटल और स्वीकृत कमाई शामिल है'),
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 10),
-      Card(child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(children: [
-          WorkerAmounts(t('Total earned', 'कुल कमाई'), money(earned)),
-          const Divider(height: 18),
-          WorkerAmounts(t('Already received', 'मिल चुकी राशि'), money(paid)),
-          const SizedBox(height: 9),
-          WorkerAmounts(t('Pending settlement', 'सेटलमेंट बाकी'), money(pending)),
-          const SizedBox(height: 9),
-          WorkerAmounts(t('Gross on hold', 'रोकी गई कुल राशि'), money(onHold)),
-          if (reserved > 0) ...[
-            const SizedBox(height: 9),
-            WorkerAmounts(t('Pending withdrawal', 'निकासी बाकी'), money(reserved)),
-          ],
-        ]),
-      )),
-      if (codDue > 0 || codAdjusted > 0 || codRemitted > 0) ...[
-        const SizedBox(height: 10),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFFBF4),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFF0DFC3)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                AirwayText.tr('COD cash settlement', 'COD नकद सेटलमेंट'),
-                style: const TextStyle(fontWeight: FontWeight.w700, color: AirwayColors.text),
-              ),
-              const SizedBox(height: 9),
-              WorkerAmounts(t('Outstanding COD due', 'बाकी COD बकाया'), money(codDue)),
-              const SizedBox(height: 6),
-              WorkerAmounts(t('Adjusted from future earnings', 'आने वाली कमाई से एडजस्ट'), money(codAdjusted)),
-              const SizedBox(height: 6),
-              WorkerAmounts(t('Cash remitted to AIRway', 'AIRway को जमा नकद'), money(codRemitted)),
-              if (codDue > 0) ...[
-                const SizedBox(height: 8),
-                Text(
-                  AirwayText.tr(
-                    'This due will be adjusted automatically from your future eligible earnings. Withdrawal unlocks after it is cleared.',
-                    'यह बकाया आपकी आने वाली योग्य कमाई से अपने-आप एडजस्ट होगा। इसके क्लियर होने के बाद निकासी खुलेगी।',
-                  ),
-                  style: TextStyle(color: WorkerLook.muted, fontSize: 11, height: 1.35),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-      const SizedBox(height: 10),
-      if (canRequestWithdrawal)
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: _earningsWithdrawalSubmitting ? null : _requestEarningsWithdrawal,
-            icon: _earningsWithdrawalSubmitting
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.account_balance_wallet_outlined),
-            label: Text(_earningsWithdrawalSubmitting
-                ? t('Submitting…', 'भेज रहे हैं…') : t('Withdraw available balance', 'उपलब्ध राशि निकालें')),
-            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-          ),
-        )
-      else
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(
-            color: withdrawalLocked ? const Color(0xFFFFF7ED) : const Color(0xFFF3F7F3),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: withdrawalLocked ? const Color(0xFFF4D3AE) : const Color(0xFFE3E9E5)),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(withdrawalLocked ? Icons.lock_outline_rounded : Icons.info_outline_rounded,
-                  color: withdrawalLocked ? const Color(0xFFB45309) : AirwayColors.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  withdrawalLocked
-                      ? (codDue > 0
-                          ? AirwayText.tr(
-                              '${money(codDue)} COD cash is due to AIRway. It will be adjusted from future eligible earnings before withdrawal unlocks.',
-                              '${money(codDue)} COD नकद AIRway को देना बाकी है। निकासी खुलने से पहले यह आने वाली योग्य कमाई से एडजस्ट होगा।',
-                            )
-                          : 'Withdrawal is locked. AIRway Admin will update your request after manual payment and unlock your account when ready.')
-                      : 'Withdrawal unlocks when your available job earnings reach ₹500. You can then request the full available balance.',
-                  style: TextStyle(color: WorkerLook.muted, fontSize: 12, height: 1.35),
-                ),
-              ),
-            ],
-          ),
-        ),
-      if (latestWithdrawal != null) ...[
-        const SizedBox(height: 10),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF3F7F3),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFE3E9E5)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(t('Latest withdrawal #${latestWithdrawal['id']}', 'आख़िरी निकासी #${latestWithdrawal['id']}'), style: WorkerLook.title),
-              const SizedBox(height: 4),
-              Text('₹${latestWithdrawal['amount'] ?? '0.00'} • ${(latestWithdrawal['status'] ?? 'pending').toString().toUpperCase()}',
-                  style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
-              if ((latestWithdrawal['payout_reference']?.toString() ?? '').isNotEmpty)
-                Text('UTR: ${latestWithdrawal['payout_reference']}', style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
-              if ((latestWithdrawal['admin_note']?.toString() ?? '').isNotEmpty)
-                Text('Admin note: ${latestWithdrawal['admin_note']}', style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
-            ],
-          ),
-        ),
-      ],
-      const SizedBox(height: 10),
-      Container(
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF3F7F3),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFE3E9E5)),
-        ),
-        child: Row(children: [
-          const Icon(Icons.account_balance_outlined, color: Color(0xFF315C46)),
-          const SizedBox(width: 10),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(t('Payout account', 'भुगतान खाता'), style: WorkerLook.title),
-            Text(
-              _profile?.upiId?.trim().isNotEmpty == true
-                  ? _profile!.upiId!
-                  : t('Add your UPI ID in Profile settings', 'प्रोफ़ाइल में अपनी UPI ID जोड़ें'),
-              style: TextStyle(color: WorkerLook.muted, fontSize: 12),
-            ),
-          ])),
-          TextButton(onPressed: _editProfile, child: Text(t('Edit', 'बदलें'))),
-        ]),
-      ),
-      const SizedBox(height: 10),
-      Card(child: Column(children: [
-        ListTile(
-          leading: const WorkerIcon(Icons.receipt_long_outlined),
-          title: Text(t('Earning history', 'कमाई का इतिहास')),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => setState(() => _earningTab = 1),
-        ),
-        const Divider(height: 1, indent: 60),
-        ListTile(
-          leading: const WorkerIcon(Icons.emoji_events_outlined),
-          title: Text(t('Rewards & missions', 'रिवॉर्ड और मिशन')),
-          subtitle: Text(t('Separate rewards wallet', 'अलग रिवॉर्ड वॉलेट')),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => setState(() => _earningTab = 2),
-        ),
-      ])),
-      Text(
-        'Commission and payout status are controlled by AIRway finance. Amounts on hold are not available for withdrawal.',
-        style: TextStyle(color: WorkerLook.muted, fontSize: 12),
+      WorkerEarningsOverview(
+        payout: _payout, account: _payoutAccount(),
+        busy: _earningsWithdrawalSubmitting,
+        onRequest: _requestEarningsWithdrawal,
+        onHistory: _openEarningHistory,
+        onRetry: _refresh,
       ),
     ]);
   }
@@ -1763,11 +1591,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             ),
         ]),
       ),
+      _payoutAccount(),
+      const SizedBox(height: 8),
       Card(child: ExpansionTile(
         key: const PageStorageKey('worker-details'),
         leading: const WorkerIcon(Icons.badge_outlined),
         title: Text(t('Work profile', 'वर्क प्रोफ़ाइल')),
-        subtitle: Text(t('Rating, documents, service areas and UPI', 'रेटिंग, दस्तावेज़, सेवा क्षेत्र और UPI')),
+        subtitle: Text(t('Rating, documents and service areas', 'रेटिंग, दस्तावेज़ और सेवा क्षेत्र')),
         children: [
           _detailTile(Icons.star_outline_rounded, t('Rating', 'रेटिंग'), profile.ratingAvg == null ? t('Not rated yet', 'अभी रेटिंग नहीं') : profile.ratingAvg!.toStringAsFixed(1)),
           _detailTile(Icons.work_history_outlined, t('Experience', 'अनुभव'), t('${profile.experienceYears ?? 0} years', '${profile.experienceYears ?? 0} वर्ष')),
@@ -1775,7 +1605,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           _detailTile(Icons.home_outlined, t('Residential address', 'निवास का पता'), profile.residentialAddress?.isNotEmpty == true ? profile.residentialAddress! : t('Not added', 'जोड़ा नहीं गया')),
           _detailTile(Icons.location_on_outlined, t('Landmark', 'पहचान स्थल'), profile.landmark?.isNotEmpty == true ? profile.landmark! : t('Not added', 'जोड़ा नहीं गया')),
           _detailTile(Icons.handyman_outlined, t('Tools / equipment', 'औज़ार / उपकरण'), profile.equipmentDetails?.isNotEmpty == true ? profile.equipmentDetails! : t('Not added', 'जोड़ा नहीं गया')),
-          _detailTile(Icons.payments_outlined, t('Payout UPI ID', 'भुगतान UPI ID'), profile.upiId?.isNotEmpty == true ? profile.upiId! : t('Not added', 'जोड़ा नहीं गया')),
           _detailTile(Icons.verified_user_outlined, t('Application', 'आवेदन'), t('Approved', 'स्वीकृत')),
           if (profile.bio?.isNotEmpty == true) _detailTile(Icons.person_outline_rounded, t('About your work', 'आपके काम के बारे में'), profile.bio!),
           if (profile.documents.isNotEmpty) _detailTile(
@@ -2079,10 +1908,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           : t('Paid', 'भुगतान हो गया'),
       'reserved' => t('Withdrawal requested', 'निकासी का अनुरोध किया'),
       'on_hold' => t('On hold', 'रुकी हुई'),
+      'recovered' => t('Settled by adjustment', 'समायोजन से सेटल हुआ'),
       _ => t('Pending settlement', 'सेटलमेंट बाकी'),
     };
     final statusColor = switch (status) {
-      'available' || 'paid' => AirwayColors.success,
+      'available' || 'paid' || 'recovered' => AirwayColors.success,
       'reserved' || 'on_hold' => const Color(0xFFB45309),
       _ => const Color(0xFF8A641B),
     };
