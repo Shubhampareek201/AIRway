@@ -120,7 +120,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       if (mounted && !_busy && !loading && ModalRoute.of(context)?.isCurrent == true &&
           message.data['order_id']?.toString() == widget.orderId.toString() &&
           const {'customer_worker_arrived', 'customer_visit_started', 'customer_completion_otp',
-              'customer_visit_completed'}.contains(message.data['notification_kind'])) {
+              'customer_visit_completed', 'booking_availability', 'booking_expired', 'booking_review'}.contains(message.data['notification_kind'])) {
         unawaited(loadOrder(showLoader: false));
       }
     });
@@ -1044,6 +1044,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       'assigned' => t('Professional assigned', 'प्रोफ़ेशनल मिला'),
       'in_progress' => t('In progress', 'काम जारी है'),
       'completed' => t('Completed', 'पूरा हुआ'),
+      'expired' => t('Expired', 'समय समाप्त'),
+      'visit_review' => t('Under review', 'समीक्षा जारी है'),
       'cancelled' => t('Cancelled', 'रद्द'),
       'disputed' => t('Under review', 'समीक्षा जारी है'),
       _ => value.replaceAll('_', ' '),
@@ -1406,7 +1408,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         busy: id != null && _checking == id);
   }
 
-  Widget _followUpNotice(Map<String, dynamic> row) {
+  String _rowStatus(Map<String, dynamic> row, String status) => statusLabel(
+      row['service_expired'] == true ? 'expired' : row['visit_overdue'] == true ? 'visit_review' : status);
+
+  Widget _followUpNotice(Map<String, dynamic> row, {bool overview = false}) {
     final t = AirwayText.tr;
     final id = int.tryParse(row['booking_id'].toString());
     final state = row['follow_up'];
@@ -1414,23 +1419,61 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       return _notice(Icons.currency_rupee_rounded,
           state == 'refund_review' ? t('Refund under review', 'रिफ़ंड की समीक्षा जारी है')
               : t('Checking refund eligibility', 'रिफ़ंड की पात्रता जाँची जा रही है'),
-          t('Your cancellation is saved. Any refund will appear in payment history.',
+          row['service_expired'] == true
+              ? t('No fee for this expired visit. Check Bill for refund updates.',
+                  'इस विज़िट पर कोई शुल्क नहीं है। रिफ़ंड की जानकारी बिल में देखें।')
+              : t('Your cancellation is saved. Any refund will appear in payment history.',
               'सेवा रद्द हो गई है। रिफ़ंड मिलने पर भुगतान इतिहास में दिखेगा।'));
     }
-    if (state == 'help_requested') {
-      return _notice(Icons.support_agent_rounded, t('Help requested', 'सहायता माँगी गई'),
-          t('The team has your request. Your booking is still open.',
-              'टीम को आपका अनुरोध मिला है। आपकी बुकिंग अभी भी चालू है।'));
+    if (state == 'visit_review' || row['visit_overdue'] == true) {
+      return _notice(Icons.support_agent_rounded, _serviceName(row),
+          t('AIRway will check why this visit hasn’t started. No new payment is needed.',
+              'AIRway जाँच करेगा कि विज़िट शुरू क्यों नहीं हुई। अभी कोई और भुगतान नहीं करना है।'));
     }
-    if (state != 'slot_passed' && state != 'no_match') return const SizedBox.shrink();
-    return _notice(Icons.schedule_rounded,
-        state == 'slot_passed' ? t('Appointment time passed', 'अपॉइंटमेंट का समय निकल गया')
-            : t('Still looking for a professional', 'प्रोफ़ेशनल की तलाश जारी है'),
-        t('No professional assigned. Your advance is recorded. You can ask the team for help.',
-            'अभी कोई प्रोफ़ेशनल नहीं मिला। आपका अग्रिम भुगतान दर्ज है। आप सहायता माँग सकते हैं।'),
-        action: t('Ask for help', 'सहायता माँगें'),
-        onTap: id == null ? null : () => _requestHelp(id),
-        busy: _requestingHelp.contains(id));
+    if (state == 'slot_passed') {
+      return _notice(Icons.event_busy_outlined, _serviceName(row),
+          t('This time has passed. We’re checking the booking and your advance.',
+              'यह समय निकल गया है। आपकी बुकिंग और अग्रिम भुगतान की जाँच जारी है।'));
+    }
+    if (state != 'no_match' && state != 'help_requested') return const SizedBox.shrink();
+    final helped = state == 'help_requested';
+    final reschedule = row['can_reschedule'] == true;
+    final canCancel = row['can_cancel'] == true && row['cancellation_policy']?['fee_waived'] == true;
+    final groupId = int.tryParse('${row['appointment_group_id']}');
+    final members = moneyRows(order?['items']).where((line) =>
+        line['appointment_group_id'] == groupId && line['booking_status'] != 'cancelled').toList();
+    final wholeVisit = groupId != null && members.length > 1;
+    final freeVisit = !wholeVisit || members.every((line) => line['can_cancel'] == true &&
+        line['cancellation_policy']?['fee_waived'] == true);
+    final label = wholeVisit ? t('${members.length} services', '${members.length} सेवाएँ') : _serviceName(row);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: CustomerPanel(padding: const EdgeInsets.all(14), child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('$label · ${moneyDate(row['scheduled_at'])}', style: CustomerUi.title),
+          const SizedBox(height: 5),
+          Text(helped ? t('Help requested. We’re still looking for a professional.',
+              'सहायता माँगी गई है। प्रोफ़ेशनल की तलाश जारी है।')
+              : t('No one has confirmed yet. We’ll keep looking until the scheduled time.',
+                  'अभी तक पुष्टि नहीं हुई है। तय समय तक तलाश जारी रहेगी।'), style: CustomerUi.detail),
+          if (overview && reschedule) ...[
+            const SizedBox(height: 12),
+            FilledButton.icon(style: CustomerUi.primary, icon: const Icon(Icons.edit_calendar_outlined, size: 18),
+              onPressed: _busy || _rescheduling ? null : () => _edit(() => rescheduleService(row)),
+              label: Text(t('Choose another time', 'दूसरा समय चुनें'))),
+          ],
+          Wrap(alignment: WrapAlignment.spaceBetween, spacing: 6, children: [
+            if (overview && canCancel && freeVisit)
+              TextButton(onPressed: _busy ? null : () => _edit(() => wholeVisit
+                  ? cancelAppointmentGroup(groupId, members) : cancelService(row)),
+                child: Text(t('Cancel without fee', 'बिना शुल्क रद्द करें'))),
+            if (!helped)
+              TextButton(onPressed: id == null || _busy || _requestingHelp.contains(id) ? null : () => _requestHelp(id),
+                child: Text(t('Ask for help', 'सहायता माँगें'))),
+          ]),
+        ],
+      )),
+    );
   }
 
   bool get _awaitingAdvance => order?['is_staged_payment'] == true && order?['advance_paid'] != true;
@@ -1527,7 +1570,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         if (when.isNotEmpty) Text(when, style: CustomerUi.detail),
         if (worker != null || review || status == 'cancelled' || complete)
           Text(review ? t('Review request', 'अनुरोध देखें') :
-              [if (worker != null) worker, if (complete || status == 'cancelled') statusLabel(status)].join(' · '),
+              [if (worker != null) worker, if (complete || status == 'cancelled' || row['visit_overdue'] == true) _rowStatus(row, status)].join(' · '),
               style: CustomerUi.action.copyWith(color: tone)),
       ]),
       trailing: const Icon(Icons.chevron_right_rounded, color: sub, size: 20),
@@ -1599,7 +1642,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             final names = rows.where((r) => r['appointment_group_id'] == group['id'] &&
                 r['booking_status'] != 'cancelled').map(_serviceName).join(', ');
             final ready = _canPayGroup(group);
-            final status = group['status'] == 'cancelled' ? t('Cancelled', 'रद्द')
+            final expired = group['status'] == 'cancelled' && rows.any((r) =>
+                r['appointment_group_id'] == group['id'] && r['service_expired'] == true);
+            final status = expired ? t('Expired', 'समय समाप्त')
+                : group['status'] == 'cancelled' ? t('Cancelled', 'रद्द')
                 : group['balance_paid'] == true ? t('Paid', 'भुगतान हो गया')
                 : group['payment_check_pending'] == true ? t('Checking', 'जाँच जारी')
                 : group['cash_review_pending'] == true ? t('Review cash', 'नकद जाँचें')
@@ -1645,6 +1691,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         advanceReady || (balanceReady && !hasAppointmentGroups) || legacyReady;
     final money = moneySummary(order!);
     final cancelled = money['cancelled'] == true || order?['status'] == 'cancelled';
+    final expiredVisit = rows.isNotEmpty && rows.every((row) => row['service_expired'] == true);
+    final noticeKeys = <String>{};
     final paid = money['fully_paid'] == true || (money.isEmpty && order?['legacy_paid'] == true);
     final t = AirwayText.tr;
     final groups = moneyRows(order?['appointment_groups']);
@@ -1718,9 +1766,12 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                   inactive: true, icon: cancelled ? Icons.event_busy_outlined : Icons.timer_outlined,
                   eyebrow: visits.isEmpty ? t('Booking', 'बुकिंग') : _serviceName(visits.first),
                   title: checking ? t('Checking payment', 'भुगतान की जाँच जारी है') : cancelled
-                      ? t('Order cancelled', 'ऑर्डर रद्द हुआ') : t('Checkout expired', 'समय समाप्त हुआ'),
+                      ? (expiredVisit ? t('Appointment expired', 'विज़िट का समय निकल गया')
+                          : t('Order cancelled', 'ऑर्डर रद्द हुआ')) : t('Checkout expired', 'समय समाप्त हुआ'),
                   detail: checking
                       ? t('Wait for confirmation before retrying.', 'दोबारा भुगतान से पहले पुष्टि का इंतज़ार करें।')
+                      : expiredVisit ? t('No professional confirmed in time. No cancellation fee. See Bill for refund updates.',
+                          'तय समय तक पुष्टि नहीं हुई। रद्द करने का शुल्क नहीं लगेगा। रिफ़ंड की जानकारी बिल में देखें।')
                       : cancelled ? t('See your bill for any refunds.', 'रिफ़ंड की जानकारी बिल में देखें।')
                       : t('Your slot is no longer held. Choose another time to book.', 'पुराना स्लॉट उपलब्ध नहीं है। नया समय चुनें।'),
                 )
@@ -1731,8 +1782,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
               ...codes,
               if (!cancelled && !expired)
                 for (final row in visits.where((r) =>
-                    ['slot_passed','no_match','help_requested'].contains(r['follow_up'])))
-                  _followUpNotice(row),
+                    (['slot_passed','no_match','help_requested','visit_review'].contains(r['follow_up']) ||
+                      r['visit_overdue'] == true) &&
+                    noticeKeys.add(r['appointment_group_id'] == null
+                        ? 'line-${r['booking_id']}' : 'group-${r['appointment_group_id']}')))
+                  _followUpNotice(row, overview: true),
             ],
             if (_section != 1 && advanceReady && !expired && !cancelled && checkoutExpiry != null)
               Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(
@@ -1741,7 +1795,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             if (_section == 2) ...[
               if ((cancelled || expired) && !checking)
                 Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(
-                    cancelled ? t('Order cancelled', 'ऑर्डर रद्द हुआ') : t('Checkout expired', 'समय समाप्त हुआ'),
+                    cancelled ? (expiredVisit ? t('Appointment expired', 'विज़िट का समय निकल गया')
+                          : t('Order cancelled', 'ऑर्डर रद्द हुआ')) : t('Checkout expired', 'समय समाप्त हुआ'),
                     style: CustomerUi.title)),
               for (final receipt in receipts)
                 CashReviewCard(receipt: receipt, busy: _busy, onDecision: (confirmed) => reviewCash(receipt, confirmed)),
@@ -1818,7 +1873,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final active = visits.any((r) => r['booking_status'] == 'in_progress');
     final arrived = visits.any((r) => ['assigned', 'confirmed'].contains(r['booking_status']) && r['service_start_otp'] is Map);
     final finishCode = visits.any((r) => r['booking_status'] == 'in_progress' && r['completion_otp'] is Map);
-    final delayed = visits.any((r) => const ['slot_passed', 'no_match'].contains(r['follow_up']));
+    final delayed = visits.any((r) => const ['no_match', 'help_requested'].contains(r['follow_up']));
+    final reviewing = visits.any((r) => r['visit_overdue'] == true ||
+        const ['visit_review', 'slot_passed'].contains(r['follow_up']));
     final groups = moneyRows(order?['appointment_groups']);
     final balance = groups.any(_canPayGroup) || (groups.isEmpty && order?['ready_for_balance'] == true);
     final (title, detail, icon) = switch (true) {
@@ -1855,8 +1912,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
            t('Review the estimate here before approving repairs.', 'मरम्मत मंज़ूर करने से पहले यहीं अनुमान देखें।'), Icons.search_rounded),
       _ when active => (t('Work in progress', 'काम जारी है'),
           t('Your completion OTP will appear when requested. Check the work first.', 'अनुरोध पर यहाँ OTP दिखेगा। पहले काम जाँचें।'), Icons.handyman_outlined),
-      _ when delayed => (t('Visit delayed', 'अपॉइंटमेंट में देरी'),
-          t('See Visit details to change the time or ask for help.', 'समय बदलने या मदद के लिए विज़िट खोलें।'), Icons.schedule_rounded),
+      _ when reviewing => (t('Visit under review', 'विज़िट की समीक्षा जारी है'),
+          t('Check Visit details for updates.', 'अपडेट के लिए विज़िट खोलें।'), Icons.support_agent_rounded),
+      _ when delayed => (t('Limited availability', 'इस समय कम प्रोफ़ेशनल उपलब्ध हैं'),
+          t('Keep this time or choose another slot.', 'यही समय रखें या दूसरा समय चुनें।'), Icons.schedule_rounded),
       _ when assigned => (t('Professional assigned', 'प्रोफ़ेशनल मिला'),
           t('Your start OTP will appear here when they arrive.', 'प्रोफ़ेशनल के आने पर शुरू करने का OTP यहीं दिखेगा।'), Icons.person_pin_circle_outlined),
       _ when visits.any((row) => row['booking_status'] == 'disputed') =>
@@ -1900,7 +1959,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             Text([if (row['appointment_group_number'] != null)
                 t('Appointment ${row['appointment_group_number']}', 'अपॉइंटमेंट ${row['appointment_group_number']}'),
                 '#${row['booking_id']}'].join(' · '), style: CustomerUi.detail),
-            BookingTag(statusLabel(status), tone: status == 'cancelled' ? sub :
+            BookingTag(_rowStatus(row, status), tone: status == 'cancelled' ? sub :
                 complete ? BillTone.paid : BillTone.later),
           ]),
         const SizedBox(height: 9),
@@ -1943,7 +2002,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         if (status != 'cancelled' && order?['checkout_expired'] != true) ...[
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 4, children: [
-            if (!_awaitingAdvance)
+            if (!_awaitingAdvance && row['visit_overdue'] != true)
               OutlinedButton.icon(onPressed: _busy ? null : () => trackService(row),
                 icon: const Icon(Icons.route_outlined, size: 17),
                 label: Text(complete ? t('Service timeline', 'सेवा के चरण') : t('Track service', 'सेवा ट्रैक करें'))),

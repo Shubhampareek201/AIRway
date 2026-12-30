@@ -606,7 +606,7 @@ class BookingListSerializer(serializers.ModelSerializer):
         model = Booking
         fields = [
             "id", "order_id", "service", "service_title", "service_unit_label", "service_image", "variant_title",
-            "booking_mode", "scheduled_at", "status", "status_display",
+            "booking_mode", "scheduled_at", "status", "status_display", "service_expired", "visit_overdue",
             "address_label", "address_full", "pricing_snapshot",
             "customer_answers", "completed_at", "created_at"
         ]
@@ -652,7 +652,7 @@ class BookingDetailSerializer(serializers.ModelSerializer):
         fields = [
             "id", "order_id", "service", "service_title", "service_title_hi", "service_unit_label", "service_image",
             "variant", "variant_title", "variant_title_hi", "booking_mode", "booking_mode_display",
-            "scheduled_at", "drop_scheduled_at", "status", "status_display",
+            "scheduled_at", "drop_scheduled_at", "status", "status_display", "service_expired", "visit_overdue",
             "address_detail", "pricing_snapshot", "notes", "worker_notes",
             "cancelled_at", "cancellation_reason", "completed_at",
             "addons", "form_responses", "customer_answers", "status_history", "assignment", "can_cancel",
@@ -850,7 +850,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         fields = [
             "id", "booking", "order", "order_id", "order_services",
             "appointment_group_id", "appointment_group_message", "appointment_group_services",
-            "batch_number", "worker_payout",
+            "batch_number", "worker_payout", "alert_count", "last_alert_at",
             "worker", "status", "status_display", "offered_at", "expires_at",
             "accepted_at", "responded_at", "booking_status", "worker_name",
             "worker_phone", "customer_name", "customer_reputation", "service_title", "service_description", "service_material_requirements", "service_image_url",

@@ -84,7 +84,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       });
     }
   }
-  final Set<int> _knownOfferIds = {};
+  // Re-entering worker mode must not ring the same round again.
+  static final Set<String> _seenOfferAlerts = {};
   final Set<int> _offerActionsInProgress = {};
   bool _incomingOfferDialogOpen = false;
   StreamSubscription<RemoteMessage>? _pushOpenSubscription;
@@ -134,21 +135,24 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     WidgetsBinding.instance.addObserver(this);
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
     _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
-    _pushForegroundSubscription = FirebaseMessaging.onMessage.listen(_handlePushOpen);
+    _pushForegroundSubscription = FirebaseMessaging.onMessage.listen((message) => _handlePushOpen(message, foreground: true));
     FirebaseMessaging.instance.getInitialMessage().then((message) {
       if (message != null) _handlePushOpen(message);
     });
     _loadDashboard().then((_) {
       if (!mounted) return;
-      _knownOfferIds.addAll(_offers.map((offer) => offer.id));
       _startOfferPolling();
+      if (_seenOfferAlerts.length > 1000) {
+        _seenOfferAlerts.retainAll(_offers.map((offer) => offer.alertKey));
+      }
       final recentOffers = _offers.where((offer) =>
           offer.currentStatus == WorkerOffer.pending &&
+          !_seenOfferAlerts.contains(offer.alertKey) &&
           (offer.expiresAt == null || offer.expiresAt!.isAfter(DateTime.now())) &&
-          DateTime.now().difference(offer.offeredAt).abs() <= const Duration(minutes: 5)).toList();
-      if (recentOffers.isNotEmpty) {
-        _knownOfferIds.removeAll(recentOffers.map((offer) => offer.id));
-        _knownOfferIds.add(recentOffers.first.id);
+          DateTime.now().difference(offer.lastAlertAt ?? offer.offeredAt).abs() <= const Duration(minutes: 5)).toList();
+      _seenOfferAlerts.addAll(_offers.where((offer) => !recentOffers.contains(offer)).map((offer) => offer.alertKey));
+      if (recentOffers.isNotEmpty && !_incomingOfferDialogOpen && ModalRoute.of(context)?.isCurrent == true) {
+        _seenOfferAlerts.add(recentOffers.first.alertKey);
         _showIncomingOffer(recentOffers.first);
       }
     });
@@ -171,7 +175,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (state == AppLifecycleState.resumed) _pollNewOffers();
   }
 
-  Future<void> _handlePushOpen(RemoteMessage message) async {
+  Future<void> _handlePushOpen(RemoteMessage message, {bool foreground = false}) async {
     if (message.data['notification_kind'] != 'worker_offer' || !mounted) return;
     final offerId = int.tryParse(message.data['offer_id']?.toString() ?? '');
     final version = ++_offerVersion;
@@ -185,15 +189,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       final matching = latest.where((item) =>
           item.id == offerId && item.currentStatus == WorkerOffer.pending).toList();
       if (matching.isNotEmpty) {
+        if (foreground && (_seenOfferAlerts.contains(matching.first.alertKey) ||
+            ModalRoute.of(context)?.isCurrent != true)) return;
         if (!_incomingOfferDialogOpen) {
-          _knownOfferIds.add(matching.first.id);
+          _seenOfferAlerts.add(matching.first.alertKey);
           await _showIncomingOffer(matching.first);
         }
-      } else {
+      } else if (!foreground) {
         _openOffers(focusOfferId: offerId);
       }
     } catch (_) {
-      if (mounted) _openOffers(focusOfferId: offerId);
+      if (mounted && !foreground) _openOffers(focusOfferId: offerId);
     }
   }
 
@@ -210,16 +216,16 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       final latest = await WorkerApi.getJobOffers();
       if (!mounted || version != _offerVersion) return;
       final incoming = latest.where((offer) =>
-          offer.currentStatus == WorkerOffer.pending && !_knownOfferIds.contains(offer.id)).toList();
-      _knownOfferIds.addAll(
-        latest.where((offer) => offer.currentStatus != WorkerOffer.pending).map((offer) => offer.id),
+          offer.currentStatus == WorkerOffer.pending && !_seenOfferAlerts.contains(offer.alertKey)).toList();
+      _seenOfferAlerts.addAll(
+        latest.where((offer) => offer.currentStatus != WorkerOffer.pending).map((offer) => offer.alertKey),
       );
       setState(() {
         _replaceOffers(latest);
         _offersError = null;
       });
       if (incoming.isNotEmpty && !_incomingOfferDialogOpen && ModalRoute.of(context)?.isCurrent == true) {
-        _knownOfferIds.add(incoming.first.id);
+        _seenOfferAlerts.add(incoming.first.alertKey);
         _showIncomingOffer(incoming.first);
       }
     } catch (_) {
@@ -233,7 +239,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     var now = DateTime.now();
     var responding = false;
     String? responseError;
-    Timer? ringTimer;
+    final openedAt = DateTime.now();
     Timer? countdownTimer;
     Map<String, String>? photoHeaders;
 
@@ -274,7 +280,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       return;
     }
     ring();
-    ringTimer = Timer.periodic(const Duration(seconds: 2), (_) => ring());
     try {
       await showDialog<void>(
         context: context,
@@ -282,10 +287,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         builder: (dialogContext) => StatefulBuilder(
           builder: (dialogContext, setDialogState) {
             countdownTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-                if (!dialogContext.mounted || ModalRoute.of(dialogContext)?.isCurrent != true) return;
+              if (!dialogContext.mounted || ModalRoute.of(dialogContext)?.isCurrent != true) return;
               setDialogState(() => now = DateTime.now());
-              final expiry = (offer.expiresAt ?? offer.scheduledAt)?.toLocal();
-                if (!responding && expiry != null && !expiry.isAfter(DateTime.now())) {
+              final stillOpen = _offers.any((current) =>
+                  current.alertKey == offer.alertKey && current.currentStatus == WorkerOffer.pending);
+              if (!responding && (!stillOpen ||
+                  (responseError == null && now.difference(openedAt) >= const Duration(seconds: 30)))) {
                 Navigator.of(dialogContext).pop();
               }
             });
@@ -343,7 +350,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 contentPadding: const EdgeInsets.fromLTRB(18, 8, 18, 10),
                 actionsPadding: const EdgeInsets.fromLTRB(12, 4, 16, 14),
                 title: Row(children: [
-                  Expanded(child: Text(t('New service request', 'नई सेवा रिक्वेस्ट'), style: WorkerLook.heading)),
+                  Expanded(child: Text(offer.alertCount > 1
+                      ? t('Request reminder', 'रिक्वेस्ट फिर से देखें')
+                      : t('New service request', 'नई सेवा रिक्वेस्ट'), style: WorkerLook.heading)),
                   IconButton(
                     tooltip: t('Review later', 'बाद में देखें'),
                     onPressed: responding ? null : () => Navigator.of(dialogContext).pop(),
@@ -487,7 +496,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         ),
       );
     } finally {
-      ringTimer?.cancel();
       countdownTimer?.cancel();
       _incomingOfferDialogOpen = false;
     }

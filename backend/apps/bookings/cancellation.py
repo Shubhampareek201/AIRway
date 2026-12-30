@@ -16,7 +16,17 @@ def config_terms(config):
     }
 
 
+def limited_availability(booking):
+    from .models import Booking, BookingFollowUp as Case
+    return (booking.status in (Booking.Status.PENDING, Booking.Status.CONFIRMED)
+            and not hasattr(booking, "assignment")
+            and any(case.kind == Case.Kind.DISPATCH and case.state != Case.State.DONE
+                    and case.reason == "no_match" for case in booking.follow_ups.all()))
+
+
 def booking_terms(booking, *, fallback=None):
+    if limited_availability(booking):
+        return {**config_terms(None), "fee_waived": True}
     snapshot = (booking.pricing_snapshot or {}).get("cancellation_policy_v1")
     if snapshot is not None:
         return snapshot

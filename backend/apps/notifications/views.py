@@ -17,7 +17,20 @@ class NotificationViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # Dispatch search/progress is already visible in the customer's booking
         # journey. Hide legacy copies from both inbox and unread-count APIs.
-        return Notification.objects.filter(user=self.request.user).exclude(data__has_key="inbox_removed").exclude(
+        from django.db.models import CharField, Q
+        from django.db.models.fields.json import KT
+        from django.db.models.functions import Cast
+        from apps.bookings.models import WorkerOffer
+
+        active = WorkerOffer.objects.filter(
+            worker__user=self.request.user, status=WorkerOffer.Status.PENDING,
+            booking__scheduled_at__gt=timezone.now(),
+        ).annotate(key=Cast("pk", output_field=CharField())).values("key")
+        return Notification.objects.filter(user=self.request.user).alias(
+            offer_key=KT("data__offer_id"),
+        ).filter(
+            ~Q(type=Notification.Type.WORKER_OFFER) | Q(offer_key__in=active),
+        ).exclude(data__has_key="inbox_removed").exclude(
             type=Notification.Type.SYSTEM_ANNOUNCEMENT,
             title="We're still finding your professional",
         )

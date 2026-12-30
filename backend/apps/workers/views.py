@@ -737,6 +737,8 @@ class WorkerJobListView(APIView):
         results = []
         for assign in query:
             booking = assign.booking
+            if booking.visit_overdue:
+                continue
             earning = booking.worker_earnings.filter(
                 worker=profile, extra_work__isnull=True
             ).first()
@@ -1011,6 +1013,8 @@ class WorkerJobDetailView(APIView):
         except BookingAssignment.DoesNotExist:
             return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
         booking = assign.booking
+        if booking.visit_overdue:
+            return Response({"detail": "This appointment is under AIRway review."}, status=409)
         earning = booking.worker_earnings.filter(
             worker=profile, extra_work__isnull=True
         ).first()
@@ -1248,6 +1252,8 @@ def _get_assignment_and_booking(job_id, profile):
     try:
         assign = BookingAssignment.objects.select_related("booking").get(pk=job_id, worker=profile)
         booking = assign.booking
+        if booking.visit_overdue:
+            return None, None
         return assign, booking
     except BookingAssignment.DoesNotExist:
         return None, None
@@ -1402,6 +1408,8 @@ class WorkerJobAcceptView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if not assign.accepted_at and booking.scheduled_at <= timezone.now():
+            return Response({"detail": "The acceptance window has closed."}, status=409)
         if assign.accepted_at:
             return Response({"detail": "Job already accepted.", "status": booking.status})
         from apps.bookings.dispatcher import DispatcherService
@@ -1441,6 +1449,8 @@ class WorkerJobRejectView(APIView):
             return Response({"detail": "Job already completed or cancelled."}, status=status.HTTP_400_BAD_REQUEST)
         if booking.status != Booking.Status.ASSIGNED:
             return Response({"detail": "Job must be assigned to be rejected."}, status=status.HTTP_400_BAD_REQUEST)
+        if booking.scheduled_at <= timezone.now():
+            return Response({"detail": "The appointment time has passed. Contact AIRway for review."}, status=409)
         reason = str(request.data.get("reason", "")).strip()[:500]
         old = booking.status
         booking.status = Booking.Status.CANCELLED
@@ -1833,6 +1843,8 @@ class WorkerJobStartView(APIView):
             ).update(status=RecurringWashVisit.Status.IN_PROGRESS, updated_at=now)
 
         from apps.bookings.visit_codes import retire_codes, visit_changed
+        from apps.bookings.follow_up import close_dispatch
+        close_dispatch([b.pk for b in group_bookings])
         retire_codes(group_bookings, "service_start_otp")
         visit_changed(booking, "customer_visit_started", "Service started",
                       "Follow the visit in your bookings.")
@@ -2538,6 +2550,9 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
         return Response({"detail": "Only dispatch can create offers."}, status=405)
 
     def get_queryset(self):
+        from django.db.models import Case, When
+        from django.db.models.functions import Coalesce
+
         return WorkerOffer.objects.filter(
             worker__user=self.request.user,
             worker__status=WorkerProfile.Status.APPROVED,
@@ -2550,6 +2565,9 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
             "order__items__booking__variant",
             "appointment_group__bookings__service",
             "appointment_group__bookings__variant",
+        ).order_by(
+            Case(When(status=WorkerOffer.Status.PENDING, then=0), default=1),
+            Coalesce("last_alert_at", "offered_at").desc(), "-pk",
         )
 
     def get_serializer_class(self):
@@ -2981,9 +2999,8 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                     {"detail": f"Cannot withdraw offer in {offer.get_status_display().lower()} state."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            # A worker-initiated withdrawal is a terminal decline for this
-            # booking. WITHDRAWN is reserved for system-driven cancellation
-            # and can be safely re-opened during an assignment replacement.
+            # A worker decline ends this round. Only the scheduled reminder
+            # may invite them again. WITHDRAWN is for system changes.
             if WorkerOffer.expire_due(pk=offer.pk):
                 return Response({"detail": "This request has expired."}, status=status.HTTP_409_CONFLICT)
             offer.status = WorkerOffer.Status.DECLINED

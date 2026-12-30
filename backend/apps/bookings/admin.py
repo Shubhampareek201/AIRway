@@ -645,6 +645,8 @@ class BookingStartOTPExceptionAdmin(ModelAdmin):
                             "started_at", "start_otp_hash",
                             "start_otp_expires_at", "updated_at",
                         ])
+                    from .follow_up import close_dispatch
+                    close_dispatch([b.pk for b in bookings])
                     for active_booking in bookings:
                         old_status = active_booking.status
                         active_booking.status = Booking.Status.IN_PROGRESS

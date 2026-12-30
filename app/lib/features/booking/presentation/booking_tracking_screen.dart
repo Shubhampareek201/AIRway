@@ -39,7 +39,7 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> with Widg
   String? _error;
 
   bool get _terminal => _status == 'completed' ||
-      _status == 'cancelled' || _status == 'disputed';
+      _status == 'cancelled' || _status == 'expired' || _status == 'visit_review' || _status == 'disputed';
 
   @override
   void initState() {
@@ -96,7 +96,8 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> with Widg
       if (!mounted) return;
       setState(() {
         _tracking = result;
-        _status = result['status']?.toString() ?? _status;
+        _status = result['service_expired'] == true ? 'expired'
+            : result['visit_overdue'] == true ? 'visit_review' : result['status']?.toString() ?? _status;
         _loading = false;
         _error = null;
       });
@@ -120,6 +121,8 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> with Widg
       case 'assigned': return AirwayText.tr('Professional assigned', 'प्रोफ़ेशनल असाइन हो गया');
       case 'in_progress': return AirwayText.tr('Service in progress', 'सेवा जारी है');
       case 'completed': return AirwayText.tr('Service completed', 'सेवा पूरी हो गई');
+      case 'expired': return AirwayText.tr('Appointment expired', 'विज़िट का समय निकल गया');
+      case 'visit_review': return AirwayText.tr('Under review', 'समीक्षा जारी है');
       case 'cancelled': return AirwayText.tr('Booking cancelled', 'बुकिंग रद्द हो गई');
       case 'disputed': return AirwayText.tr('Booking under review', 'बुकिंग की समीक्षा हो रही है');
       default: return _status.replaceAll('_', ' ');
@@ -155,7 +158,7 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> with Widg
     final cancelled = _status == 'cancelled';
     final t = AirwayText.tr;
     final arrived = _tracking['arrived_at'] != null;
-    final stopped = cancelled || _status == 'disputed';
+    final stopped = cancelled || _status == 'disputed' || _status == 'expired' || _status == 'visit_review';
     final milestones = <(String, bool, dynamic)>[
       (t('Booking placed', 'बुकिंग की गई'), true, _tracking['created_at']),
       (t('Professional assigned', 'प्रोफ़ेशनल मिला'), assigned || started || arrived, _tracking['accepted_at']),
@@ -166,7 +169,11 @@ class _BookingTrackingScreenState extends State<BookingTrackingScreen> with Widg
     ];
     final next = milestones.indexWhere((step) => !step.$2);
     final title = arrived && _status == 'assigned' ? t('Professional arrived', 'प्रोफ़ेशनल पहुँच गए हैं') : _statusText;
-    final detail = _terminal ? '' : started
+    final detail = _status == 'expired'
+        ? t('No professional confirmed in time. No cancellation fee applies.',
+            'तय समय तक पुष्टि नहीं हुई। रद्द करने का शुल्क नहीं लगेगा।')
+        : _status == 'visit_review' ? t('AIRway is reviewing this appointment.', 'AIRway इस विज़िट की जाँच कर रहा है।')
+        : _terminal ? '' : started
         ? t('Check the work before sharing your completion OTP.', 'काम जाँचने के बाद ही अंतिम OTP बताएँ।')
         : arrived ? t('Open the order overview for your start OTP.', 'शुरुआती OTP के लिए ऑर्डर का सारांश खोलें।')
         : assigned ? t('Share your start OTP only after arrival.', 'प्रोफ़ेशनल के आने के बाद ही शुरुआती OTP बताएँ।')

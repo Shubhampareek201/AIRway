@@ -17,10 +17,13 @@ PAYMENT_TIMEOUT_MINUTES = 5
 
 @shared_task
 def expire_pending_offers():
-    """Expire unanswered worker offers when their scheduled service time arrives."""
+    """Run the minute clock for invitations, availability, expiry and review."""
     from apps.bookings.models import WorkerOffer
 
+    from .visit_lifecycle import process_booking_requests
+
     expired_count = WorkerOffer.expire_due()
+    process_booking_requests()
     logger.info("Expired %s worker offers at or after their scheduled service time.", expired_count)
     return expired_count
 
@@ -38,6 +41,7 @@ def retry_failed_dispatches():
     # Avoid scanning every abandoned checkout or already assigned order on each tick.
     waiting = Booking.objects.filter(
         status__in=(Booking.Status.PENDING, Booking.Status.CONFIRMED), assignment__isnull=True,
+        scheduled_at__gt=timezone.now(),
     ).values("order_item__order_id")
     orders = Order.objects.filter(
         pk__in=waiting, status__in=[Order.Status.AWAITING_ASSIGNMENT, Order.Status.PARTIALLY_CANCELLED],
@@ -55,7 +59,7 @@ def retry_failed_dispatches():
 
     standalone = Booking.objects.filter(
         status__in=[Booking.Status.PENDING, Booking.Status.CONFIRMED],
-        order_item__isnull=True,
+        order_item__isnull=True, scheduled_at__gt=timezone.now(),
     ).exclude(
         assignment__isnull=False,
     ).exclude(

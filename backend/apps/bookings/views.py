@@ -33,6 +33,7 @@ from apps.accounts.models import Address
 from apps.catalog.audience import validate_beauty_audience
 from apps.catalog.models import FormField
 from .follow_up import close_dispatch, queue_refund, customer_follow_up
+from .cancellation import limited_availability
 from .routing import get_live_directions
 
 
@@ -222,6 +223,8 @@ class CustomerRecurringWashVisitRescheduleView(APIView):
         except (SlotConflictError, ServiceUnavailableError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
+        if visit.scheduled_at <= timezone.now() or visit.scheduled_at == new_time:
+            return Response({"detail": "The original slot has passed or the time is unchanged."}, status=409)
         old_time = visit.scheduled_at
         visit.scheduled_at = new_time
         visit.admin_notes = ""
@@ -236,6 +239,7 @@ class CustomerRecurringWashVisitRescheduleView(APIView):
                     WorkerOffer.Status.EXPIRED,
                 ),
             ).update(status=WorkerOffer.Status.WITHDRAWN, responded_at=timezone.now())
+            close_dispatch([booking.pk])
             booking.scheduled_at = new_time
             booking.save(update_fields=["scheduled_at", "updated_at"])
             BookingStatusHistory.objects.create(
@@ -343,6 +347,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                             status=status.HTTP_409_CONFLICT)
 
         reason = serializer.validated_data.get("reason", "")
+        waived = limited_availability(booking)
         old_status = booking.status
 
         booking.status = Booking.Status.CANCELLED
@@ -441,7 +446,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         # Refund only this service's captured allocations. Run after commit so
         # a gateway/network failure cannot roll back the customer's cancellation.
-        queue_refund(booking)
+        queue_refund(booking, platform=waived)
         transaction.on_commit(
             lambda booking_id=booking.id: _schedule_booking_refund(booking_id), robust=True,
         )
@@ -610,6 +615,9 @@ class BookingViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
         now = timezone.now()
+        if any(target.scheduled_at <= now or target.scheduled_at == new_time for target in targets):
+            return Response({"detail": "The original slot has passed or the time is unchanged. Refresh your booking."},
+                            status=status.HTTP_409_CONFLICT)
         old_times = {target.pk: target.scheduled_at for target in targets}
         for target in targets:
             old_status = target.status
@@ -626,7 +634,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             target.save(update_fields=["scheduled_at", "drop_scheduled_at", "updated_at"])
             WorkerOffer.objects.filter(
                 booking=target,
-                status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED),
+                status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED,
+                            WorkerOffer.Status.DECLINED, WorkerOffer.Status.EXPIRED),
             ).update(
                 status=WorkerOffer.Status.WITHDRAWN,
                 responded_at=now,
@@ -1059,9 +1068,14 @@ class BookingViewSet(viewsets.ModelViewSet):
     def track(self, request, pk=None):
         booking = self.get_object()
 
-        if not hasattr(booking, "assignment") or not booking.assignment:
+        if booking.visit_overdue or not hasattr(booking, "assignment") or not booking.assignment:
             return Response(
-                {"detail": "No worker assigned to this booking yet.", "is_assigned": False},
+                {"detail": ("Appointment expired." if booking.service_expired else
+                            "Appointment under review." if booking.visit_overdue else
+                            "No worker assigned to this booking yet."),
+                 "status": booking.status, "created_at": booking.created_at,
+                 "service_expired": booking.service_expired, "visit_overdue": booking.visit_overdue,
+                 "is_assigned": False},
                 status=status.HTTP_200_OK,
             )
 
@@ -2207,6 +2221,8 @@ class CustomerOrderDetailView(APIView):
                 ),
                 "service": service_snapshot,
                 "booking_status": booking.status,
+                "service_expired": booking.service_expired,
+                "visit_overdue": booking.visit_overdue,
                 "arrived_at": assignment.arrived_at if assignment else None,
                 "service_started_at": assignment.started_at if assignment else None,
                 "booking_mode": booking.booking_mode,
@@ -2219,14 +2235,14 @@ class CustomerOrderDetailView(APIView):
                         late_fee_percent=fee_percent,
                     ) if booking.can_cancel and not recurring_order else None,
                 },
-                "follow_up": customer_follow_up(booking, advance_paid=payment_data["advance_paid"]),
+                "follow_up": customer_follow_up(booking, advance_paid=payment_data["advance_paid"] or payment_data.get("legacy_paid")),
                 "can_report_no_show": bool(
                     booking.status == Booking.Status.ASSIGNED
                     and booking.scheduled_at + timedelta(
                         minutes=cancellation_policy.no_show_grace_minutes if cancellation_policy else 30
                     ) <= timezone.now()
                 ),
-                "can_reschedule": (
+                "can_reschedule": booking.scheduled_at > now and (
                     shared_reschedule_eligible
                     and booking.status in (Booking.Status.PENDING, Booking.Status.CONFIRMED)
                     and not assignment
@@ -2509,6 +2525,7 @@ class CustomerAppointmentGroupCancelView(APIView):
             return Response({"detail": "Cancellation terms changed. Refresh and review the refund again."},
                             status=status.HTTP_409_CONFLICT)
         for booking in bookings:
+            waived = limited_availability(booking)
             old_status = booking.status
             assignment = getattr(booking, "assignment", None)
             if assignment:
@@ -2545,7 +2562,7 @@ class CustomerAppointmentGroupCancelView(APIView):
                 booking=booking,
                 status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED),
             ).update(status=WorkerOffer.Status.WITHDRAWN, responded_at=now)
-            queue_refund(booking)
+            queue_refund(booking, platform=waived)
             transaction.on_commit(
                 lambda booking_id=booking.pk: _schedule_booking_refund(booking_id), robust=True,
             )
@@ -2604,6 +2621,7 @@ class CustomerOrderListView(APIView):
         orders = Order.objects.filter(customer=request.user).prefetch_related(
             "items__booking__service", "items__booking__variant", "items__booking__quotes", "items__booking__completion_otp",
             "items__booking__extra_work_requests", "appointment_groups",
+            "items__booking__follow_ups", "items__booking__assignment",
             "payments__refunds", "payments__wallet_reservations",
             "campaign_redemptions__campaign",
         ).order_by("-created_at")
@@ -2635,6 +2653,9 @@ class CustomerOrderListView(APIView):
                         "variant_title": item.booking.variant.title if item.booking.variant_id else "",
                         "scheduled_at": item.booking.scheduled_at,
                         "status": item.booking.status,
+                        "service_expired": item.booking.service_expired,
+                        "visit_overdue": item.booking.visit_overdue,
+                        "limited_availability": limited_availability(item.booking),
                         "line_total": str(item.line_total),
                     }
                     for item in order.items.all()

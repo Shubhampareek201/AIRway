@@ -34,33 +34,76 @@ def close_dispatch(booking_ids):
     ).update(state=Case.State.DONE, updated_at=timezone.now())
 
 
-def record_dispatch_gap(booking, order=None):
-    """One case per affected line. A future slot stays eligible for matching."""
-    if booking.status not in WAITING:
-        return
-    now = timezone.now()
-    reason = "slot_passed" if booking.scheduled_at <= now else "no_match"
-    case, created = Case.objects.get_or_create(
-        booking=booking, kind=Case.Kind.DISPATCH, defaults={"reason": reason},
+def customer_notice(booking, order, kind, title, body):
+    from apps.notifications.service import send_push_notification
+
+    data = {"booking_id": booking.pk, "order_id": order.pk if order else None,
+            "notification_kind": kind}
+    Notification.objects.create(
+        user=booking.customer, type=Notification.Type.SYSTEM_ANNOUNCEMENT,
+        title=title, body=body, channel=Notification.Channel.IN_APP, data=data,
     )
-    if not created and case.state != Case.State.DONE and case.reason == reason:
+    transaction.on_commit(
+        lambda: send_push_notification(booking.customer, title, body, data=data),
+        robust=True,
+    )
+
+
+def record_dispatch_gap(booking, order=None, *, first_offer=None):
+    """Stay quiet during matching. Keep one fee waiver until accepted or moved."""
+    from .models import WorkerOffer
+    from .offer_alerts import availability_notice_at
+
+    now = timezone.now()
+    if booking.status not in WAITING or booking.scheduled_at <= now or hasattr(booking, "assignment"):
+        return
+    if first_offer is None:
+        offers = (WorkerOffer.objects.filter(appointment_group_id=booking.appointment_group_id)
+                  if booking.appointment_group_id else booking.worker_offers.all())
+        first_offer = offers.exclude(status=WorkerOffer.Status.WITHDRAWN).order_by(
+            "offered_at").values_list("offered_at", flat=True).first()
+    if now < availability_notice_at(first_offer or booking.updated_at, booking.scheduled_at):
+        return
+    case, created = Case.objects.get_or_create(
+        booking=booking, kind=Case.Kind.DISPATCH, defaults={"reason": "no_match"},
+    )
+    if not created and case.state != Case.State.DONE and case.reason == "no_match":
         return
     if not created:
-        if case.state == Case.State.DONE:
-            case.customer_requested_at = None
-        case.state, case.reason = Case.State.OPEN, reason
+        case.customer_requested_at = None
+        case.state, case.reason = Case.State.OPEN, "no_match"
         case.save(update_fields=["state", "reason", "customer_requested_at", "updated_at"])
+    if booking.appointment_group_id and Case.objects.filter(
+        booking__appointment_group_id=booking.appointment_group_id,
+        kind=Case.Kind.DISPATCH, reason="no_match",
+    ).exclude(booking=booking).exclude(state=Case.State.DONE).exists():
+        return
     _notify_staff(case, "Worker dispatch needs attention",
                   f"No professional assigned to booking #{booking.pk}. Review coverage and the service time.")
-    if reason == "slot_passed":
-        Notification.objects.create(
-            user=booking.customer, type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-            title="Appointment needs attention",
-            body=f"No professional was assigned for booking #{booking.pk}. Please open your order for help. No additional payment is needed.",
-            channel=Notification.Channel.IN_APP,
-            data={"booking_id": booking.pk, "order_id": order.pk if order else None,
-                  "purpose": "unassigned_appointment"},
-        )
+    visit = getattr(booking, "recurring_wash_visit", None)
+    customer_notice(
+        booking, visit.plan.order if visit else order, "booking_availability",
+        "Limited availability for this time",
+        f"No professional has confirmed your {timezone.localtime(booking.scheduled_at):%d %b, %I:%M %p} "
+        "visit yet. We’ll keep looking. " + (
+            "Choose another time in your plan or contact support." if visit else
+            "While unassigned, change the time or cancel without a fee before your slot."
+        ),
+    )
+
+
+def request_visit_review(booking, reason, note):
+    case, created = Case.objects.get_or_create(
+        booking=booking, kind=Case.Kind.DISPATCH,
+        defaults={"reason": reason, "state": Case.State.REVIEW, "note": note},
+    )
+    if not created:
+        if case.reason == reason:
+            return False
+        case.state, case.reason, case.note = Case.State.REVIEW, reason, note
+        case.save(update_fields=["state", "reason", "note", "updated_at"])
+    _notify_staff(case, "Appointment needs review", f"Booking #{booking.pk}. {note}")
+    return True
 
 
 class RequestMatchingHelp(APIView):
@@ -80,7 +123,7 @@ class RequestMatchingHelp(APIView):
                 or not DispatcherService.has_verified_worker_payment(order=order)):
             return Response({"detail": "This service is no longer waiting for a professional."}, status=409)
         if booking.scheduled_at <= timezone.now():
-            record_dispatch_gap(booking, order)
+            return Response({"detail": "This slot has passed. Refresh your order."}, status=409)
         case = Case.objects.select_for_update().filter(
             booking=booking, kind=Case.Kind.DISPATCH, state=Case.State.OPEN,
         ).first()
@@ -187,6 +230,9 @@ def customer_follow_up(booking, *, advance_paid):
         case = active.get(Case.Kind.REFUND)
         if case:
             return "refund_review" if case.state == Case.State.REVIEW else "checking_refund"
+    dispatch = active.get(Case.Kind.DISPATCH)
+    if dispatch and dispatch.reason == "visit_not_started":
+        return "visit_review"
     if advance_paid and booking.status in WAITING and not hasattr(booking, "assignment"):
         case = active.get(Case.Kind.DISPATCH)
         if case and case.customer_requested_at:

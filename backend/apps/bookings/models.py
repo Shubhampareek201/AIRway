@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.conf import settings
 from django.core.validators import MaxValueValidator
 from django.db import models
@@ -122,6 +124,20 @@ class Booking(TimeStampedModel):
     @property
     def total_amount(self):
         return self.pricing_snapshot.get("total", 0)
+
+    @property
+    def visit_overdue(self):
+        """Unstarted assignments are held for staff, never silently refunded."""
+        return (self.status in (self.Status.ASSIGNED, self.Status.CONFIRMED)
+                and self.scheduled_at <= timezone.now() - timedelta(days=1)
+                and (self.status == self.Status.ASSIGNED or hasattr(self, "assignment")))
+
+    EXPIRED_REASON = "Appointment expired before service started."
+
+    @property
+    def service_expired(self):
+        return (self.status == self.Status.CANCELLED and self.cancelled_by_id is None
+                and self.cancellation_reason == self.EXPIRED_REASON)
 
     @property
     def can_cancel(self):
@@ -476,6 +492,10 @@ class WorkerOffer(TimeStampedModel):
         db_index=True,
     )
     offered_at = models.DateTimeField(auto_now_add=True)
+    # One offer per worker/visit. Reminders never create competing offers.
+    alert_count = models.PositiveSmallIntegerField(default=1)
+    last_alert_at = models.DateTimeField(null=True, blank=True)
+    last_match_check_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(
         help_text="Offer expires at this time if not accepted or declined.",
     )

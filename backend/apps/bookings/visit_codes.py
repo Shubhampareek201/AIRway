@@ -73,7 +73,7 @@ def _code(data, key, expiry_key, expires):
 
 def visit_codes(user, booking, notices):
     assignment = getattr(booking, "assignment", None)
-    if booking.customer_id != user.pk or (assignment and assignment.worker.user_id == user.pk):
+    if booking.visit_overdue or booking.customer_id != user.pk or (assignment and assignment.worker.user_id == user.pk):
         return None, None
     now = timezone.now()
     if (booking.status in (Booking.Status.ASSIGNED, Booking.Status.CONFIRMED)
@@ -151,6 +151,9 @@ class CustomerHomeVisitsView(APIView):
         notices = notices_for(request.user, active)
         visits = []
         for booking in active:
+            if booking.visit_overdue or (booking.status in (Booking.Status.PENDING, Booking.Status.CONFIRMED)
+                                         and booking.scheduled_at <= timezone.now() and not hasattr(booking, "assignment")):
+                continue
             if (booking.status == Booking.Status.PENDING
                     and getattr(getattr(booking, "order_item", None), "order_id", None) in expired):
                 continue

@@ -2,6 +2,7 @@
 Notification service for creating and managing notifications.
 """
 import logging
+import time
 from datetime import timedelta
 from django.utils import timezone
 
@@ -35,7 +36,7 @@ def send_push_notification(user, title, body="", data=None, channel_id="airway_g
                     scheduled = django_timezone.make_aware(scheduled)
                 push_ttl = min(
                     max(scheduled - django_timezone.now(), timedelta(seconds=0)),
-                    timedelta(weeks=4),
+                    timedelta(minutes=10),
                 )
             except (TypeError, ValueError):
                 push_ttl = timedelta(minutes=10)
@@ -58,6 +59,8 @@ def send_push_notification(user, title, body="", data=None, channel_id="airway_g
             apns=messaging.APNSConfig(
                 headers={
                     "apns-priority": "10",
+                    **({"apns-expiration": str(int(time.time() + push_ttl.total_seconds()))}
+                       if offer_tag else {}),
                     **({"apns-collapse-id": offer_tag} if offer_tag else {}),
                 },
                 payload=messaging.APNSPayload(

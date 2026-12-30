@@ -279,7 +279,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       WorkerOffer.declined => AirwayText.tr('Declined', 'अस्वीकृत'),
       WorkerOffer.expired => AirwayText.tr('Expired', 'समय समाप्त'),
       WorkerOffer.withdrawn => AirwayText.tr('No longer available', 'अब उपलब्ध नहीं'),
-      _ => AirwayText.tr('New request', 'नई रिक्वेस्ट'),
+      _ => offer.alertCount > 1 ? AirwayText.tr('Reminder', 'रिमाइंडर')
+          : AirwayText.tr('New request', 'नई रिक्वेस्ट'),
     };
     final deadline = offer.expiresAt ?? offer.scheduledAt;
     final t = AirwayText.tr;

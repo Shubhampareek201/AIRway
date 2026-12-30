@@ -19,6 +19,8 @@ class BookingStatus {
         return 'In Progress';
       case completed:
         return 'Completed';
+      case 'expired': return 'Expired';
+      case 'visit_review': return 'Under review';
       case cancelled:
         return 'Cancelled';
       case disputed:
@@ -108,7 +110,8 @@ class Booking {
       variantId: map['variant'],
       variantTitle: map['variant_title'],
       bookingMode: map['booking_mode'],
-      status: map['status'],
+      status: map['service_expired'] == true ? 'expired' :
+          map['visit_overdue'] == true ? 'visit_review' : map['status'],
       scheduledAt: DateTime.parse(map['scheduled_at']),
       completedAt: map['completed_at'] != null
           ? DateTime.parse(map['completed_at'])

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:airway/core/widgets/customer_ui.dart';
 import 'booking_ui.dart';
 import 'package:airway/features/payment/presentation/order_bill.dart';
@@ -33,23 +35,37 @@ class _BookingListScreenState extends State<BookingListScreen> {
   bool _bookingsUnavailable = false;
   bool _opening = false;
   bool _reloadAfterOpen = false;
+  Timer? _refresh;
+  bool _silent = false;
 
   @override
   void initState() {
     super.initState();
     loadBookings();
+    _refresh = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && !_opening && !_loading && !_silent && ModalRoute.of(context)?.isCurrent == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          _visits.any((visit) => visit.category != 'history')) {
+        loadBookings(silent: true);
+      }
+    });
   }
 
   @override
   void dispose() {
+    _refresh?.cancel();
     _search.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> loadBookings() async {
-    if (_loading) return;
-    setState(() => _loading = true);
+  Future<void> loadBookings({bool silent = false}) async {
+    if (_loading || _silent) {
+      if (_silent && !silent) _reloadAfterOpen = true;
+      return;
+    }
+    _silent = silent;
+    if (!silent) setState(() => _loading = true);
 
     // One endpoint may still work if the other is unavailable. Never turn
     // child bookings into standalone cards, even during a partial outage.
@@ -64,6 +80,14 @@ class _BookingListScreenState extends State<BookingListScreen> {
     final bookings = await read(() => BookingApi.listBookings());
     final orders = await orderRead;
     if (!mounted) return;
+    _silent = false;
+    if (silent && (orders == null || bookings == null)) {
+      if (_reloadAfterOpen) {
+        _reloadAfterOpen = false;
+        await loadBookings();
+      }
+      return;
+    }
     final visits = <_Visit>[
       if (orders != null)
         for (final order in orders) _Visit.order(order),
@@ -93,6 +117,8 @@ class _BookingListScreenState extends State<BookingListScreen> {
 
   String localizedStatus(String status) {
     switch (status) {
+      case 'expired': return AirwayText.tr('Expired', 'समय समाप्त');
+      case 'visit_review': return AirwayText.tr('Under review', 'समीक्षा जारी है');
       case BookingStatus.completed: return AirwayText.tr('Completed', 'पूर्ण');
       case BookingStatus.cancelled: return AirwayText.tr('Cancelled', 'रद्द');
       case BookingStatus.disputed: return AirwayText.tr('Disputed', 'विवादित');
@@ -311,13 +337,13 @@ class _BookingListScreenState extends State<BookingListScreen> {
     final worker = booking?.assignment;
     final money = order == null ? <String, dynamic>{} : moneySummary(order);
     final status = visit.status;
-    final tone = statusColor(status);
+    final tone = visit.items.any((row) => row['limited_availability'] == true) ? BillTone.now : statusColor(status);
     final total = order != null ? rupees(order['total_amount']) : '₹${booking!.totalAmount.toStringAsFixed(2)}';
     final reference = order != null ? t('Order #$id', 'ऑर्डर #$id') : t('Booking #$id', 'बुकिंग #$id');
     final checking = paise(money['checking']) > 0;
     final cash = paise(money['cash_pending']) > 0;
     final expired = money['checkout_expired'] == true || order?['checkout_expired'] == true;
-    final closed = expired || status == BookingStatus.cancelled || money['cancelled'] == true;
+    final closed = expired || status == 'expired' || status == BookingStatus.cancelled || money['cancelled'] == true;
     final review = visit.needsReview && _filter == 'review';
     final (summary, amountColor) = switch (true) {
       _ when cash => (t('Confirm cash · ${rupees(money['cash_pending'])}', 'नकद जाँचें · ${rupees(money['cash_pending'])}'), BillTone.now),
@@ -339,8 +365,11 @@ class _BookingListScreenState extends State<BookingListScreen> {
     ].join(' · ');
     final titles = visit.items.map((row) => row['service_title']?.toString() ?? '')
         .where((name) => name.isNotEmpty).toList();
+    final limited = !closed && visit.items.any((row) => row['limited_availability'] == true);
     final label = expired && !checking && status != BookingStatus.cancelled
-        ? t('Checkout expired', 'चेकआउट समाप्त') : localizedStatus(status);
+        ? t('Checkout expired', 'चेकआउट समाप्त')
+        : limited && status != BookingStatus.inProgress
+            ? t('Limited availability', 'सीमित उपलब्धता') : localizedStatus(status);
     final title = titles.length > 1 ? t('${titles.first} + ${titles.length - 1} more',
         '${titles.first} और ${titles.length - 1} अन्य') : visit.title;
     return Padding(
@@ -403,13 +432,17 @@ class _Visit {
             (paise(money['due_now']) > 0 || order['ready_for_advance'] == true ||
               order['ready_for_payment'] == true || order['ready_for_balance'] == true ||
               order['ready_for_legacy_payment'] == true));
-    final statuses = items.map((item) => item['status']?.toString() ?? '').toSet();
+    final statuses = items.map((item) => item['visit_overdue'] == true
+        ? 'visit_review' : item['status']?.toString() ?? '').toSet();
+    if (items.isNotEmpty && items.every((item) => item['service_expired'] == true)) {
+      statuses..clear()..add('expired');
+    }
     if (statuses.isEmpty) {
       status = order['status']?.toString() ?? BookingStatus.pending;
     } else if (statuses.length == 1) {
       status = statuses.first;
     } else {
-      status = [BookingStatus.inProgress, BookingStatus.completed, BookingStatus.cancelled,
+      status = [BookingStatus.inProgress, 'visit_review', BookingStatus.completed, BookingStatus.cancelled,
           BookingStatus.assigned, BookingStatus.confirmed, BookingStatus.disputed]
           .firstWhere(statuses.contains, orElse: () => BookingStatus.pending);
       if (status == BookingStatus.completed) {
@@ -428,7 +461,7 @@ class _Visit {
       all.add(start);
       if (item['status'] == BookingStatus.inProgress) {
         active.add(start);
-      } else if (!_closed.contains(item['status'])) {
+      } else if (!_closed.contains(item['status']) && item['visit_overdue'] != true) {
         upcoming.add(start);
       }
     }
@@ -441,7 +474,7 @@ class _Visit {
   }
 
   static const _closed = {BookingStatus.completed, BookingStatus.cancelled,
-      BookingStatus.disputed, 'refunded', 'failed', 'closed', 'expired'};
+      BookingStatus.disputed, 'refunded', 'failed', 'closed', 'expired', 'visit_review'};
   final Map<String, dynamic>? parent;
   final Booking? booking;
   final List<Map<String, dynamic>> items;
@@ -465,7 +498,7 @@ class _Visit {
         (parent != null && moneySummary(parent!)['checkout_expired'] == true)) {
       return 'history';
     }
-    if (items.isNotEmpty) return items.every((row) => _closed.contains(row['status'])) ? 'history' : 'upcoming';
+    if (items.isNotEmpty) return items.every((row) => _closed.contains(row['status']) || row['visit_overdue'] == true) ? 'history' : 'upcoming';
     return _closed.contains(status) ? 'history' : 'upcoming';
   }
 

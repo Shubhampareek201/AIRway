@@ -164,6 +164,10 @@ class WorkerOffer {
   final String status;
   final String statusDisplay;
   final DateTime offeredAt;
+  final int alertCount;
+  final DateTime? lastAlertAt;
+
+  String get alertKey => '$id:${offeredAt.microsecondsSinceEpoch}:$alertCount';
   final DateTime? expiresAt;
   final String? workerName;
   final String? workerPhone;
@@ -200,6 +204,8 @@ class WorkerOffer {
     required this.status,
     required this.statusDisplay,
     required this.offeredAt,
+    this.alertCount = 1,
+    this.lastAlertAt,
     this.expiresAt,
     this.workerName,
     this.workerPhone,
@@ -246,6 +252,8 @@ class WorkerOffer {
       status: map['status'] as String? ?? '',
       statusDisplay: map['status_display'] as String? ?? '',
       offeredAt: DateTime.parse(map['offered_at'] as String),
+      alertCount: int.tryParse('${map['alert_count']}') ?? 1,
+      lastAlertAt: DateTime.tryParse(map['last_alert_at']?.toString() ?? ''),
       expiresAt: map['expires_at'] != null ? DateTime.parse(map['expires_at'] as String) : null,
       workerName: map['worker_name'] as String?,
       workerPhone: map['worker_phone'] as String?,

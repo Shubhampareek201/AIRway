@@ -448,7 +448,6 @@ class DispatcherService:
         from datetime import timedelta
         from decimal import Decimal
         from apps.bookings.models import WorkerOffer
-        from apps.notifications.models import Notification
         # A pending request remains available until the scheduled service start.
         # Grouped appointments use their shared scheduled time; individual service
         # bookings use the booking's own scheduled_at value.
@@ -460,6 +459,7 @@ class DispatcherService:
         summary = ", ".join(service_titles)
         for worker in workers:
             offer = None
+            reactivated = False
             if appointment_group:
                 offer = WorkerOffer.objects.filter(
                     appointment_group=appointment_group, worker=worker
@@ -472,17 +472,25 @@ class DispatcherService:
                 # Reuse the unique booking/worker offer row when a previous
                 # assignment was withdrawn before work started (for example,
                 # because the accepted worker was suspended).
+                offer.booking = booking
                 offer.order = order
                 offer.appointment_group = appointment_group
                 offer.batch_number = batch_number
                 offer.status = WorkerOffer.Status.PENDING
-                offer.offered_at = timezone.now()
+                # A withdrawn invitation can be restored after another worker
+                # drops out. Only a different slot starts a fresh alert budget.
+                reactivated = offer.expires_at == expiry
+                if not reactivated:
+                    offer.offered_at = timezone.now()
+                    offer.alert_count = 1
+                    offer.last_alert_at = None
+                    offer.last_match_check_at = None
                 offer.expires_at = expiry
                 offer.responded_at = None
                 offer.accepted_at = None
                 offer.save(update_fields=[
-                    "order", "appointment_group", "batch_number", "status", "offered_at",
-                    "expires_at", "responded_at", "accepted_at", "updated_at",
+                    "booking", "order", "appointment_group", "batch_number", "status", "offered_at", "alert_count", "last_alert_at",
+                    "last_match_check_at", "expires_at", "responded_at", "accepted_at", "updated_at",
                 ])
             elif offer is None:
                 offer = WorkerOffer.objects.create(
@@ -492,6 +500,8 @@ class DispatcherService:
             else:
                 continue
             created.append(offer)
+            if reactivated:
+                continue
             notification_title = "New Appointment" if appointment_group else ("New Service Order" if order else "Job Offer")
             notification_body = (
                 f"New appointment ({len(service_titles)} services): {summary}"
@@ -588,6 +598,8 @@ class DispatcherService:
             from apps.workers.eligibility import mask_personal_contact_details
             notification_data = {
                 "offer_id": offer.pk,
+                "alert_count": offer.alert_count,
+                "offered_at": offer.offered_at.isoformat(),
                 "booking_id": booking.pk,
                 "appointment_group_id": appointment_group.pk if appointment_group else None,
                 "appointment_group_message": mask_personal_contact_details(
@@ -623,38 +635,17 @@ class DispatcherService:
             # own earning; customer payment totals are intentionally not shown.
             notification_body = (
                 f"New AIRway service request: {summary} • "
-                f"{booking.scheduled_at.strftime('%d %b, %I:%M %p')} • {location_preview} "
+                f"{timezone.localtime(booking.scheduled_at).strftime('%d %b, %I:%M %p')} • {location_preview} "
                 f"{('• ' + quantity_preview + ' ') if quantity_preview else ''}"
                 + (f"• Your earning: ₹{worker_payout}" if worker_payout is not None
                    else "• Your earning is not configured yet; open AIRway for details.")
             )
             if not worker.is_online:
                 notification_body += " • Go online to accept."
-            Notification.objects.create(
-                user=worker.user,
-                type=Notification.Type.WORKER_OFFER,
-                title=notification_title,
-                body=notification_body,
-                channel=Notification.Channel.IN_APP,
-                data=notification_data,
-            )
-            from apps.notifications.service import send_push_notification
-            transaction.on_commit(
-                lambda user=worker.user, title=notification_title, body=notification_body, payload=notification_data:
-                    send_push_notification(
-                        user,
-                        title,
-                        body,
-                        data=payload,
-                        channel_id="airway_job_alerts",
-                    ),
-                robust=True,
-            )
-        if created:
-            from .follow_up import close_dispatch
-            affected = (appointment_group.bookings.values_list("pk", flat=True)
-                        if appointment_group else [booking.pk])
-            close_dispatch(affected)
+            from .offer_alerts import save_alert
+            save_alert(offer, notification_title, notification_body, notification_data)
+        # Keep an existing availability notice (and its fee waiver) until a
+        # professional actually accepts, or the customer changes the slot.
         logger.info("Dispatched %s offers for %s %s in batch %s", len(created), "order" if order else "booking", order.pk if order else booking.pk, batch_number)
         return created
 
