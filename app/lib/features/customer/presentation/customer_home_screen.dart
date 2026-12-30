@@ -531,6 +531,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                 final filteredVehicleCategory =
                     findCategory(filteredRoots, selectedVehicleCategory.id) ??
                     selectedVehicleCategory;
+                if (!vehicleContext.mounted) return;
                 final categoriesToShow = filteredVehicleCategory.children;
                 if (categoriesToShow.isEmpty) {
                   ScaffoldMessenger.of(vehicleContext).showSnackBar(
@@ -539,7 +540,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                   return;
                 }
 
-                if (!vehicleContext.mounted) return;
                 Navigator.of(vehicleContext).pushReplacement<void, void>(
                   MaterialPageRoute(
                     builder: (_) => ServiceCategoriesScreen(

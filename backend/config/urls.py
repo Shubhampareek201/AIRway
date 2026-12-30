@@ -12,14 +12,18 @@ Class-based views
     2. Add a URL to urlpatterns:  path('blog/', Home.as_view(), name='blog')
 Including another URLconf
     Import the include() function: from django.urls import include, path
+from apps.accounts.public import policy_page
     Include another URLconf:  path('blog/', include('blog.urls'))
 """
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
+from apps.accounts.public import policy_page
 
 urlpatterns = [
+    path("privacy/", policy_page, name="privacy"),
+    path("delete-account/", policy_page, {"deletion": True}, name="delete-account"),
     path("control/", include("apps.workers.admin_dashboard_urls")),
     path("admin/", admin.site.urls),
     path("api/v1/auth/", include("apps.accounts.urls")),

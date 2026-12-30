@@ -172,10 +172,13 @@ class WorkerEnrolledCatalogueVisibilityTest(TestCase):
         )
         self.client.force_authenticate(user=self.user)
 
-        self.city = City.objects.create(name="Jaipur", state="Rajasthan")
+        self.city = City.objects.create(name="Jaipur", state="Rajasthan", booking_enabled=True)
         self.zone = Zone.objects.create(
             name="Vaishali Nagar",
             city=self.city,
+            coverage_polygon={"type": "Polygon", "coordinates": [[
+                [75.6, 26.8], [75.9, 26.8], [75.9, 27.1], [75.6, 27.1], [75.6, 26.8],
+            ]]},
             is_active=True,
         )
         self.address = Address.objects.create(
@@ -183,7 +186,7 @@ class WorkerEnrolledCatalogueVisibilityTest(TestCase):
             label="Home",
             house_details="House 1",
             full_address="Vaishali Nagar, Jaipur",
-            zone=self.zone,
+            zone=self.zone, latitude=26.91, longitude=75.75,
         )
 
         self.root = Category.objects.create(title="Home Services", slug="home-services")
@@ -224,23 +227,36 @@ class WorkerEnrolledCatalogueVisibilityTest(TestCase):
             phone="+919876543298",
             password="password123",
         )
-        # A pending, offline worker with no zone assignment still counts.
+        # Coverage is determined by the registered pin, even offline.
         self.worker = WorkerProfile.objects.create(
-            user=worker_user,
+            user=worker_user, latitude=26.91, longitude=75.75,
             status=WorkerProfile.Status.PENDING,
             is_online=False,
         )
         WorkerService.objects.create(worker=self.worker, service=self.visible_service)
         WorkerService.objects.create(worker=self.worker, service=self.hidden_service)
 
-        # City publication flags must not override a worker's enrolment.
+        from apps.workers.models import WorkerSchedule
+        WorkerSchedule.objects.create(worker=self.worker, weekday=0, is_active=True,
+                                      start_time="09:00", end_time="18:00")
+        # A city pause overrides service enrolment.
         CityService.objects.create(
             city=self.city,
             service=self.hidden_service,
             is_active=False,
         )
 
-    def test_categories_show_services_enrolled_by_pending_offline_worker(self):
+    def _approve(self):
+        self.worker.status = self.worker.Status.APPROVED
+        self.worker.save(update_fields=["status"])
+
+    def test_pending_worker_cannot_publish_services(self):
+        result = self.client.get(f"/api/v1/catalog/categories/?address_id={self.address.id}&priced_only=true")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data["results"], [])
+
+    def test_categories_show_approved_offline_worker_coverage(self):
+        self._approve()
         response = self.client.get(
             f"/api/v1/catalog/categories/?address_id={self.address.id}&priced_only=true"
         )
@@ -249,9 +265,10 @@ class WorkerEnrolledCatalogueVisibilityTest(TestCase):
         categories = response.data["results"]
         self.assertEqual([item["id"] for item in categories], [self.root.id])
         child_ids = [child["id"] for child in categories[0]["children"]]
-        self.assertEqual(set(child_ids), {self.visible_child.id, self.hidden_child.id})
+        self.assertEqual(set(child_ids), {self.visible_child.id})
 
-    def test_service_list_and_detail_ignore_worker_status_and_city_publication(self):
+    def test_service_list_and_detail_respect_city_pause(self):
+        self._approve()
         list_response = self.client.get(
             f"/api/v1/catalog/services/?address_id={self.address.id}&priced_only=true"
         )
@@ -263,16 +280,17 @@ class WorkerEnrolledCatalogueVisibilityTest(TestCase):
         )
         self.assertEqual(
             {item["id"] for item in listed_services},
-            {self.visible_service.id, self.hidden_service.id},
+            {self.visible_service.id},
         )
         self.assertTrue(all(item["is_available"] for item in listed_services))
 
         detail_response = self.client.get(
             f"/api/v1/catalog/services/{self.hidden_service.id}/?address_id={self.address.id}&priced_only=true"
         )
-        self.assertEqual(detail_response.status_code, 200, detail_response.data)
+        self.assertEqual(detail_response.status_code, 404, detail_response.data)
 
-    def test_catalogue_visibility_does_not_require_a_selected_address(self):
+    def test_catalogue_needs_a_selected_address(self):
+        self._approve()
         response = APIClient().get("/api/v1/catalog/services/?priced_only=true")
         self.assertEqual(response.status_code, 200, response.data)
         listed_services = (
@@ -280,10 +298,7 @@ class WorkerEnrolledCatalogueVisibilityTest(TestCase):
             if isinstance(response.data, list)
             else response.data.get("results", [])
         )
-        self.assertEqual(
-            {item["id"] for item in listed_services},
-            {self.visible_service.id, self.hidden_service.id},
-        )
+        self.assertEqual(listed_services, [])
 
 
 class CatalogPackageIncludedTasksTest(TestCase):

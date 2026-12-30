@@ -400,6 +400,7 @@ class InspectionQuoteLifecycleTests(TestCase):
             amount=Decimal("472.00"),
             method=Payment.Method.RAZORPAY,
             status=Payment.Status.PENDING,
+            razorpay_order_id="quote_test_balance_order",
         )
         from apps.payments.verify_view import _process_verified_payment
 

@@ -4,7 +4,6 @@ from decimal import Decimal
 import logging
 import json
 import os
-import random
 import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -19,6 +18,8 @@ from django.utils import timezone
 from apps.workers.models import WorkerProfile
 
 from firebase_admin import auth
+from rest_framework.throttling import AnonRateThrottle
+from rest_framework.exceptions import AuthenticationFailed, APIException
 from rest_framework import status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -32,6 +33,7 @@ from apps.catalog.models import Service
 from apps.workers.models import WorkerDocument
 
 from .firebase_service import verify_firebase_token
+from .public import policy_details
 from .models import Address, DeviceToken, CustomerVehicle, FavoriteService, Referral, AccountDeletionRequest, ConsentLog
 from .serializers import (
     AddressCreateSerializer,
@@ -39,8 +41,6 @@ from .serializers import (
     RegisterSerializer,
     LoginSerializer,
     ChangePasswordSerializer,
-    ForgotPasswordSerializer,
-    VerifyOTPSerializer,
     ResetPasswordSerializer,
     ProfileCompletionSerializer,
     AccountProfileUpdateSerializer,
@@ -50,7 +50,7 @@ from .serializers import (
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
-LEGAL_DOCUMENT_VERSION = "draft-1"
+LEGAL_DOCUMENT_VERSION = "launch-1" if policy_details()["approved"] else "draft-1"
 
 
 def _record_legal_consent(user, request):
@@ -64,14 +64,48 @@ def _record_legal_consent(user, request):
         )
 
 
+
+
+class SignInThrottle(AnonRateThrottle):
+    scope = "airway_auth"
+    rate = "30/min"
+
+
+class PhoneProofThrottle(AnonRateThrottle):
+    scope = "airway_phone_proof"
+    rate = "10/min"
+
+
+def _verified_phone(request):
+    """Bind password operations to a recent, revoked-token-checked Firebase SMS sign-in."""
+    token = request.data.get("id_token")
+    phone = request.data.get("phone")
+    if not isinstance(token, str) or not token or len(token) > 8192 or not isinstance(phone, str) or not re.fullmatch(r"\+91[6-9][0-9]{9}", phone):
+        raise AuthenticationFailed("Verify your mobile number again.")
+    try:
+        claims = verify_firebase_token(token)
+    except (ValueError, auth.InvalidIdTokenError, auth.RevokedIdTokenError, auth.UserDisabledError):
+        raise AuthenticationFailed("Verify your mobile number again.") from None
+    except Exception:
+        raise APIException("Phone verification unavailable. Try again later.") from None
+    auth_time = claims.get("auth_time")
+    if (claims.get("phone_number") != phone
+            or (claims.get("firebase") or {}).get("sign_in_provider") != "phone"
+            or type(auth_time) is not int
+            or not -30 <= timezone.now().timestamp() - auth_time <= 300):
+        raise AuthenticationFailed("A fresh SMS verification is required.")
+    return phone, auth_time
+
+
 class FirebaseLoginView(APIView):
+    throttle_classes = [SignInThrottle]
     permission_classes = [AllowAny]
     authentication_classes = []
 
     def post(self, request):
         id_token = request.data.get("id_token")
 
-        if not isinstance(id_token, str) or not id_token:
+        if not isinstance(id_token, str) or not id_token or len(id_token) > 8192:
             return Response(
                 {"error": "Firebase ID token is required."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -107,7 +141,7 @@ class FirebaseLoginView(APIView):
         firebase_uid = decoded.get("uid") or decoded.get("sub")
 
         if provider == "phone":
-            if not isinstance(phone, str) or not phone.startswith("+91"):
+            if not isinstance(phone, str) or not re.fullmatch(r"\+91[6-9][0-9]{9}", phone):
                 return Response(
                     {"error": "Verified Indian phone login required."},
                     status=status.HTTP_403_FORBIDDEN,
@@ -155,6 +189,10 @@ class FirebaseLoginView(APIView):
                     **lookup,
                     defaults=defaults,
                 )
+                if not created and user.last_password_change:
+                    signed_in_at = decoded.get("auth_time")
+                    if type(signed_in_at) is not int or signed_in_at <= user.last_password_change.timestamp():
+                        return Response({"error": "Sign in again to continue."}, status=401)
                 if created or (
                     request.data.get("terms_accepted") is True
                     and request.data.get("privacy_accepted") is True
@@ -193,6 +231,7 @@ class FirebaseLoginView(APIView):
 
 
 class RegisterView(APIView):
+    throttle_classes = [PhoneProofThrottle]
     permission_classes = [AllowAny]
     authentication_classes = []
 
@@ -205,6 +244,7 @@ class RegisterView(APIView):
                 {"error": "Accept the Terms & Conditions and Privacy Policy before creating your account."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        _verified_phone(request)
         serializer = RegisterSerializer(data=request.data, context={"request": request})
         if not serializer.is_valid():
             errors = serializer.errors
@@ -236,6 +276,7 @@ class RegisterView(APIView):
 
 
 class LoginView(APIView):
+    throttle_classes = [SignInThrottle]
     permission_classes = [AllowAny]
     authentication_classes = []
 
@@ -422,7 +463,7 @@ class LegalConsentView(APIView):
         )
         return Response({
             "version": LEGAL_DOCUMENT_VERSION,
-            "is_draft": True,
+            "is_draft": LEGAL_DOCUMENT_VERSION.startswith("draft-"),
             "terms_accepted": ConsentLog.Document.TERMS in accepted,
             "privacy_accepted": ConsentLog.Document.PRIVACY in accepted,
             "consent_complete": (
@@ -674,6 +715,7 @@ class AccountProfileView(APIView):
 class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request):
         serializer = ChangePasswordSerializer(data=request.data, context={'request': request})
         if not serializer.is_valid():
@@ -684,7 +726,9 @@ class ChangePasswordView(APIView):
             return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
         user = request.user
         user.set_password(serializer.validated_data['new_password'])
-        user.save()
+        user.last_password_change = timezone.now()
+        user.save(update_fields=["password", "last_password_change", "updated_at"])
+        user.devices.all().delete()
         return Response({"message": "Password changed successfully."})
 
 
@@ -787,77 +831,27 @@ class ZoneListView(APIView):
         ])
 
 
-class ForgotPasswordView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request):
-        serializer = ForgotPasswordSerializer(data=request.data)
-        if not serializer.is_valid():
-            errors = serializer.errors
-            error_msg = next(iter(errors.values()))[0] if errors else "Invalid data."
-            if isinstance(error_msg, list):
-                error_msg = error_msg[0]
-            return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
-        phone = serializer.validated_data['phone']
-        otp = str(random.randint(100000, 999999))
-        cache_key = f"airway:forgot_otp:{phone}"
-        cache.set(cache_key, otp, timeout=300)
-        return Response({
-            "message": "OTP sent successfully to your registered mobile number.",
-            "otp": otp  # Only for testing as per user request
-        })
-
-
-class VerifyForgotOTPView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request):
-        serializer = VerifyOTPSerializer(data=request.data)
-        if not serializer.is_valid():
-            errors = serializer.errors
-            error_msg = next(iter(errors.values()))[0] if errors else "Invalid data."
-            if isinstance(error_msg, list):
-                error_msg = error_msg[0]
-            return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
-        phone = serializer.validated_data['phone']
-        otp = serializer.validated_data['otp']
-        cache_key = f"airway:forgot_otp:{phone}"
-        stored_otp = cache.get(cache_key)
-        if not stored_otp or stored_otp != otp:
-            return Response({"error": "Invalid or expired OTP."}, status=status.HTTP_400_BAD_REQUEST)
-        cache_key_verified = f"airway:forgot_verified:{phone}"
-        cache.set(cache_key_verified, True, timeout=600)
-        return Response({"message": "OTP verified successfully."})
-
-
 class ResetPasswordView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [PhoneProofThrottle]
 
     def post(self, request):
-        serializer = ResetPasswordSerializer(data=request.data)
-        if not serializer.is_valid():
-            errors = serializer.errors
-            error_msg = next(iter(errors.values()))[0] if errors else "Invalid data."
-            if isinstance(error_msg, list):
-                error_msg = error_msg[0]
-            return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
-        phone = serializer.validated_data['phone']
-        otp = serializer.validated_data['otp']
-        cache_key = f"airway:forgot_otp:{phone}"
-        cache_key_verified = f"airway:forgot_verified:{phone}"
-        stored_otp = cache.get(cache_key)
-        verified = cache.get(cache_key_verified)
-        if not stored_otp or stored_otp != otp or not verified:
-            return Response({"error": "Invalid or expired OTP. Please try again."}, status=status.HTTP_400_BAD_REQUEST)
-        user = User.objects.get(phone=phone)
-        user.set_password(serializer.validated_data['new_password'])
-        user.save()
-        cache.delete(cache_key)
-        cache.delete(cache_key_verified)
-        return Response({"message": "Password reset successfully. You can now login."})
+        phone, auth_time = _verified_phone(request)
+        with transaction.atomic():
+            user = User.objects.select_for_update().filter(
+                phone=phone, is_active=True, is_staff=False, is_superuser=False,
+            ).first()
+            if user is None or (user.last_password_change and auth_time <= user.last_password_change.timestamp()):
+                return Response({"error": "Cannot reset this account. Verify again or contact support."}, status=400)
+            serializer = ResetPasswordSerializer(data=request.data, context={"user": user})
+            if not serializer.is_valid():
+                return Response({"error": next(iter(serializer.errors.values()))[0]}, status=400)
+            user.set_password(serializer.validated_data["new_password"])
+            user.last_password_change = timezone.now()
+            user.save(update_fields=["password", "last_password_change", "updated_at"])
+            user.devices.all().delete()
+        return Response({"message": "Password updated. Sign in again."})
 
 
 class AddressListView(APIView):

@@ -27,30 +27,17 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
   static const _line = Color(0xFFEAE6DE);
 
   String? _vehicleType;
-  VehicleMake? _make;
-  VehicleModel? _model;
   String? _vehicleClass;
-  int? _selectedSavedVehicleId;
   List<CustomerVehicle> _savedVehicles = [];
-  List<VehicleMake> _makes = [];
-  List<VehicleModel> _models = [];
   bool _loadingSaved = true;
-  bool _loadingMakes = false;
-  bool _loadingModels = false;
   bool _saving = false;
   Map<String, DateTime> _lastCompletedWashByVehicle = {};
-  String _modelSearch = '';
-  String _makeSearch = '';
-  String? _error;
-  int _makeSearchRequest = 0;
-  int _modelSearchRequest = 0;
 
   @override
   void initState() {
     super.initState();
     if (widget.initialVehicleType != null) {
       _vehicleType = widget.initialVehicleType;
-      _selectType(widget.initialVehicleType!);
     }
     _loadSavedVehicles();
   }
@@ -129,31 +116,21 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
     return '${local.day} ${months[local.month - 1]} ${local.year}';
   }
 
-  Future<void> _selectType(String type) async {
+  void _selectType(String type) {
+    if (_saving) return;
     setState(() {
       _vehicleType = type;
-      _selectedSavedVehicleId = null;
-      _make = null;
-      _model = null;
       _vehicleClass = null;
-      _models = [];
-      _makes = [];
-      _error = null;
-      _makeSearch = '';
-      _modelSearch = '';
     });
   }
 
   Future<void> _selectSavedVehicle(CustomerVehicle vehicle) async {
+    if (_saving) return;
     setState(() {
       _vehicleType = vehicle.vehicleType;
-      _selectedSavedVehicleId = vehicle.id;
-      _make = null;
-      _model = null;
       _vehicleClass = vehicle.vehicleClass.isNotEmpty
           ? vehicle.vehicleClass
           : null;
-      _models = [];
     });
     if (_vehicleClass == null || _vehicleClass!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -164,98 +141,15 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
     await _continue();
   }
 
-  Future<void> _loadModels(int makeId, {int? selectedModelId}) async {
-    final type = _vehicleType;
-    if (type == null) return;
+  void _selectVehicleClass(String value) {
+    if (_saving) return;
     setState(() {
-      _loadingModels = true;
-      _models = [];
-    });
-    try {
-      final models = await CatalogApi.listVehicleModels(makeId: makeId, vehicleType: type, vehicleClass: _vehicleClass);
-      if (!mounted) return;
-      setState(() {
-        _models = models;
-        _loadingModels = false;
-        if (selectedModelId != null) {
-          _model = models.where((m) => m.id == selectedModelId).isEmpty
-              ? _model
-              : models.firstWhere((m) => m.id == selectedModelId);
-        }
-      });
-    } catch (_) {
-      if (mounted) setState(() => _loadingModels = false);
-    }
-  }
-
-  Future<void> _searchMakes(String query) async {
-    final type = _vehicleType;
-    if (type == null) return;
-    final requestId = ++_makeSearchRequest;
-    setState(() => _loadingMakes = true);
-    try {
-      final makes = await CatalogApi.listVehicleMakes(type, search: query);
-      if (!mounted || requestId != _makeSearchRequest) return;
-      setState(() {
-        _makes = makes;
-        _loadingMakes = false;
-      });
-    } catch (_) {
-      if (mounted && requestId == _makeSearchRequest) {
-        setState(() => _loadingMakes = false);
-      }
-    }
-  }
-
-  Future<void> _searchModels(String query) async {
-    final make = _make;
-    final type = _vehicleType;
-    if (make == null || type == null) return;
-    final requestId = ++_modelSearchRequest;
-    setState(() => _loadingModels = true);
-    try {
-      final models = await CatalogApi.listVehicleModels(
-        makeId: make.id,
-        vehicleType: type,
-        vehicleClass: _vehicleClass,
-        search: query,
-      );
-      if (!mounted || requestId != _modelSearchRequest) return;
-      setState(() {
-        _models = models;
-        _loadingModels = false;
-      });
-    } catch (_) {
-      if (mounted && requestId == _modelSearchRequest) {
-        setState(() => _loadingModels = false);
-      }
-    }
-  }
-
-  Future<void> _selectVehicleClass(String value) async {
-    setState(() {
-      _selectedSavedVehicleId = null;
       _vehicleClass = value;
-      _make = null;
-      _model = null;
-      _models = [];
-      _modelSearch = '';
     });
-  }
-
-  Future<void> _selectMake(VehicleMake make) async {
-    setState(() {
-      _selectedSavedVehicleId = null;
-      _make = make;
-      _model = null;
-      _models = [];
-      _modelSearch = '';
-      _loadingModels = true;
-    });
-    await _loadModels(make.id);
   }
 
   Future<void> _continue() async {
+    if (_saving) return;
     final type = _vehicleType;
     final bodyType = _vehicleClass;
     if (type == null) {
@@ -277,7 +171,7 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
     final alreadySaved = _savedVehicles.any((vehicle) =>
       vehicle.vehicleType == type &&
       vehicle.vehicleClass.trim().toLowerCase() == bodyType.trim().toLowerCase());
-    if (!alreadySaved && !_saving) {
+    if (!alreadySaved) {
       setState(() => _saving = true);
       try {
         final savedVehicle = await CatalogApi.saveVehicle(
@@ -305,7 +199,12 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
     };
     final onContinue = widget.onContinue;
     if (onContinue != null) {
-      await onContinue(context, answers);
+      setState(() => _saving = true);
+      try {
+        await onContinue(context, answers);
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
     } else {
       Navigator.pop(context, answers);
     }
@@ -380,175 +279,6 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
   );
 
   // Wikimedia Commons image fallbacks; admin-uploaded catalogue images take priority.
-  String? _defaultBrandLogo(String name) {
-    final key = name.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
-    if (key == 'bmw') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/44/BMW.svg/500px-BMW.svg.png';
-    if (key == 'audi') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/15/Audi_logo.svg/500px-Audi_logo.svg.png';
-    if (key.contains('mercedes')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/48/Mercedes-Benz_logo.svg/500px-Mercedes-Benz_logo.svg.png';
-    if (key.contains('maruti')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/8/86/Maruti_Suzuki_logo.svg/500px-Maruti_Suzuki_logo.svg.png';
-    if (key.contains('hyundai')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/33/Hyundai_logo.svg/500px-Hyundai_logo.svg.png';
-    if (key.contains('tata')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/f/f1/Tata_Motors_Logo.svg/500px-Tata_Motors_Logo.svg.png';
-    if (key.contains('honda')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Honda_Logo.svg/500px-Honda_Logo.svg.png';
-    if (key.contains('toyota')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/78/Toyota_Logo.svg/500px-Toyota_Logo.svg.png';
-    if (key.contains('kia')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/KIA_logo.svg/500px-KIA_logo.svg.png';
-    if (key.contains('mahindra')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/d/da/Mahindra_Automotive_new_logo.png/500px-Mahindra_Automotive_new_logo.png';
-    if (key.contains('volkswagen') || key == 'vw') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/23/Volkswagen_-_Logo.svg/250px-Volkswagen_-_Logo.svg.png';
-    if (key == 'mg' || key.contains('mgmotor')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/c/c8/MG_Motor_2021_logo.svg/500px-MG_Motor_2021_logo.svg.png';
-    if (key.contains('renault')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/Renault_Logo.svg/500px-Renault_Logo.svg.png';
-    if (key.contains('nissan')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/23/Nissan_2020_logo.svg/500px-Nissan_2020_logo.svg.png';
-    if (key.contains('skoda')) return 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Skoda_Logo.png/330px-Skoda_Logo.png';
-    // Google favicon endpoint returns raster images; Flutter Image.network cannot decode SVG.
-    if (key.contains('jeep')) return 'https://www.google.com/s2/favicons?domain=jeep.com&sz=128';
-    if (key.contains('citroen')) return 'https://www.google.com/s2/favicons?domain=citroen.in&sz=128';
-    if (key.contains('byd')) return 'https://www.google.com/s2/favicons?domain=bydautoindia.com&sz=128';
-    if (key.contains('volvo')) return 'https://www.google.com/s2/favicons?domain=volvocars.com&sz=128';
-    if (key.contains('isuzu')) return 'https://www.google.com/s2/favicons?domain=isuzu.in&sz=128';
-    if (key.contains('force')) return 'https://www.google.com/s2/favicons?domain=forcemotors.com&sz=128';
-    if (key == 'mini') return 'https://www.google.com/s2/favicons?domain=mini.com&sz=128';
-    if (key == 'tvs') return 'https://www.google.com/s2/favicons?domain=tvsmotor.com&sz=128';
-    if (key == 'suzuki') return 'https://www.google.com/s2/favicons?domain=suzukimotorcycle.co.in&sz=128';
-    if (key == 'yamaha') return 'https://www.google.com/s2/favicons?domain=yamaha-motor-india.com&sz=128';
-    if (key == 'hero') return 'https://www.google.com/s2/favicons?domain=heromotocorp.com&sz=128';
-    if (key == 'bajaj') return 'https://www.google.com/s2/favicons?domain=bajajauto.com&sz=128';
-    if (key == 'ather') return 'https://www.google.com/s2/favicons?domain=atherenergy.com&sz=128';
-    if (key.contains('ola')) return 'https://www.google.com/s2/favicons?domain=olaelectric.com&sz=128';
-    if (key == 'vida') return 'https://www.google.com/s2/favicons?domain=vidaworld.com&sz=128';
-    if (key == 'vespa') return 'https://www.google.com/s2/favicons?domain=vespa.com&sz=128';
-    if (key == 'aprilia') return 'https://www.google.com/s2/favicons?domain=aprilia.com&sz=128';
-    if (key.contains('royalenfield')) return 'https://www.google.com/s2/favicons?domain=royalenfield.com&sz=128';
-    if (key == 'ktm') return 'https://www.google.com/s2/favicons?domain=ktm.com&sz=128';
-    if (key == 'kawasaki') return 'https://www.google.com/s2/favicons?domain=kawasaki.com&sz=128';
-    if (key == 'triumph') return 'https://www.google.com/s2/favicons?domain=triumphmotorcycles.com&sz=128';
-    if (key.contains('bmwmotorrad')) return 'https://www.google.com/s2/favicons?domain=bmwmotorcycles.com&sz=128';
-    if (key == 'ducati') return 'https://www.google.com/s2/favicons?domain=ducati.com&sz=128';
-    if (key == 'jawa') return 'https://www.google.com/s2/favicons?domain=jawamotorcycles.com&sz=128';
-    if (key == 'yezdi') return 'https://www.google.com/s2/favicons?domain=yezdi.com&sz=128';
-    if (key == 'husqvarna') return 'https://www.google.com/s2/favicons?domain=husqvarna-motorcycles.com&sz=128';
-    if (key.contains('harleydavidson')) return 'https://www.google.com/s2/favicons?domain=harley-davidson.com&sz=128';
-    if (key.contains('indianmotorcycle')) return 'https://www.google.com/s2/favicons?domain=indianmotorcycle.com&sz=128';
-    if (key == 'benelli') return 'https://www.google.com/s2/favicons?domain=benelli.com&sz=128';
-    if (key.contains('motoguzzi')) return 'https://www.google.com/s2/favicons?domain=motoguzzi.com&sz=128';
-    if (key == 'qjmotor') return 'https://www.google.com/s2/favicons?domain=qjmotor.com&sz=128';
-    if (key == 'keeway') return 'https://www.google.com/s2/favicons?domain=keeway.com&sz=128';
-    return null;
-  }
-
-  String? _defaultModelImage(String name) {
-    final key = name.toLowerCase().trim();
-    if (key == 'swift') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/eb/Swift.jpg/330px-Swift.jpg';
-    if (key == 'creta') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/3d/Hyundai_Creta_1.5_Plus_2024.jpg/640px-Hyundai_Creta_1.5_Plus_2024.jpg';
-    if (key == 'city') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/1f/0_Honda_City_%287th_generation%29_sedan.jpg/640px-0_Honda_City_%287th_generation%29_sedan.jpg';
-    if (key == 'innova crysta' || key == 'innova') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/6/68/Toyota_Innova_Crysta.jpg/640px-Toyota_Innova_Crysta.jpg';
-    if (key == 'safari') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/15/Tata_Safari.jpg/640px-Tata_Safari.jpg';
-    if (key == 'fortuner') return 'https://upload.wikimedia.org/wikipedia/commons/thumb/d/dc/Toyota_Fortuner_4x2_Legender_2023_%287%29.jpg/640px-Toyota_Fortuner_4x2_Legender_2023_%287%29.jpg';
-    return null;
-  }
-
-  // Black front-right three-quarter studio references on white backgrounds.
-  // These are body-style illustrations; exact model photographs come from the database.
-  String? _bodyTypeImage(String value) {
-    final key = value.toLowerCase();
-    if (key.contains('scooter')) return 'https://www.pressanahonda.com/wt_prod-24926/images/activa6g/white.png';
-    if (key.contains('motorcycle')) return 'https://www.edinburghkawasaki.co.uk/new-bikes/supersport/_images/_multimedia/212/multimedia_8.jpg';
-    if (key.contains('hatch')) {
-      return 'https://www.2dvornika.com.ua/public/images/cars/seatibiza5.jpg';
-    }
-    if (key.contains('sedan') || key.contains('luxury car')) {
-      return 'https://s1.auto.drom.ru/photo/9Ch2Z4zgM4nUJ7_8WC6-yC6vcmEBsqSB9XpYsxoXo8V0Y6RxlunS7QpbMzZMpdbjvDgbG-O_dDy2CEfdaRTRaLYfLgreHD_5OS60DuLsnaG0yK6hq7E.jpg';
-    }
-    if (key.contains('muv') || key.contains('mpv')) {
-      return 'https://i5.walmartimages.cl/asr/e9299c31-2334-493a-8209-c897ecdd4238.7804224ef938eacc5a547ca9f7aac02b.png?odnBg=ffffff&odnHeight=2000&odnWidth=2000';
-    }
-    if (key.contains('suv') || key.contains('luxury') || key.contains('7')) {
-      return 'https://images.91wheels.com/assets/uploads/swatchs/XUV700_EbonyBlack1742199441.jpg?q=40&w=1040';
-    }
-    return null;
-  }
-
-  List<VehicleMake> _prioritisePremiumMakes(List<VehicleMake> makes) {
-    const priority = ['bmw', 'audi', 'mercedes'];
-    final sorted = [...makes];
-    sorted.sort((a, b) {
-      int rank(String name) {
-        final index = priority.indexWhere((brand) => name.toLowerCase().contains(brand));
-        return index < 0 ? priority.length : index;
-      }
-      return rank(a.name).compareTo(rank(b.name));
-    });
-    return sorted;
-  }
-
-  Widget _makeTile(VehicleMake make) {
-    final selected = _make?.id == make.id;
-    final fallback = _defaultBrandLogo(make.name);
-    final apiLogo = make.logo?.trim();
-    // The API catalogue currently contains SVG links for several makes. Keep
-    // Image.network on raster formats and use the raster fallback for SVG URLs.
-    final apiLogoIsRaster = apiLogo != null &&
-        apiLogo.isNotEmpty &&
-        !apiLogo.toLowerCase().contains('.svg');
-    final logo = fallback ?? (apiLogoIsRaster ? apiLogo : null);
-    return InkWell(
-      onTap: () => _selectMake(make),
-      borderRadius: BorderRadius.circular(13),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: selected ? _green : _line, width: selected ? 2 : 1),
-          borderRadius: BorderRadius.circular(13),
-        ),
-        child: Center(
-          child: logo == null
-              ? Icon(_vehicleType == 'bike' ? Icons.two_wheeler : Icons.directions_car_filled_outlined, size: 34, color: const Color(0xFF68736B))
-              : Image.network(
-                  logo,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const Icon(
-                    Icons.directions_car_filled_outlined,
-                    size: 34,
-                    color: Color(0xFF68736B),
-                  ),
-                ),
-        ),
-      ),
-    );
-  }
-
-  Widget _modelTile(VehicleModel model) {
-    final selected = _model?.id == model.id;
-    return InkWell(
-      onTap: () => setState(() { _selectedSavedVehicleId = null; _model = model; _vehicleClass = model.vehicleClass.isNotEmpty ? model.vehicleClass : null; }),
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFFEAF1EA) : Colors.white,
-          border: Border.all(color: selected ? _green : _line, width: selected ? 2 : 1),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: (model.image ?? _defaultModelImage(model.name)) == null
-                ? ColoredBox(color: const Color(0xFFF4F5F2), child: Icon(_vehicleType == 'bike' ? Icons.two_wheeler : Icons.directions_car_filled_outlined, size: 42, color: _muted))
-                : Image.network(model.image ?? _defaultModelImage(model.name)!, fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => const ColoredBox(color: Color(0xFFF4F5F2), child: Icon(Icons.directions_car_filled_outlined, size: 42, color: _muted))),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(children: [
-                Expanded(child: Text(model.name, maxLines: 2, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _ink))),
-                if (selected) const Icon(Icons.check_circle, size: 17, color: _green),
-              ]),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -614,7 +344,6 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
                   final option = _vehicleClassOptions()[index];
                   final value = option['value']!;
                   final selected = _vehicleClass == value;
-                  final bodyImage = _bodyTypeImage(value);
                   return InkWell(
                     onTap: () => _selectVehicleClass(value),
                     borderRadius: BorderRadius.circular(14),
@@ -631,12 +360,16 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
                           Expanded(
                             child: ColoredBox(
                               color: Colors.white,
-                              child: bodyImage == null
-                                  ? CustomPaint(painter: _VehicleBodyPainter(value, selected), child: const SizedBox.expand())
-                                  : Image.network(
-                                      bodyImage,
-                                      fit: BoxFit.contain,
-                                      errorBuilder: (_, __, ___) => const SizedBox.expand(),
+                              child: _vehicleType == 'bike'
+                                  ? Center(child: Icon(
+                                      value.toLowerCase().contains('scooter')
+                                          ? Icons.electric_moped_outlined
+                                          : Icons.two_wheeler,
+                                      color: selected ? _green : _muted, size: 56,
+                                    ))
+                                  : CustomPaint(
+                                      painter: _VehicleBodyPainter(value, selected),
+                                      child: const SizedBox.expand(),
                                     ),
                             ),
                           ),
@@ -653,12 +386,11 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
 
             const SizedBox(height: 12),
           ],
-          if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: const TextStyle(color: Colors.red, fontSize: 12))),
           const SizedBox(height: 14),
           FilledButton(
             onPressed: _vehicleType == null || _saving ? null : _continue,
             style: FilledButton.styleFrom(backgroundColor: _green, padding: const EdgeInsets.symmetric(vertical: 16)),
-            child: Text(_saving ? 'Saving vehicle...' : 'Continue to services'),
+            child: Text(_saving ? 'Please wait…' : 'Continue to services'),
           ),
         ],
       ),

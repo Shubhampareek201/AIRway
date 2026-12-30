@@ -29,7 +29,11 @@ from apps.bookings.serializers import CartItemSerializer
 from apps.bookings.services import SlotConflictError
 
 
+from apps.bookings.testing import cover_services, visit_at_eleven
+
+
 class BookingAPITestMixin:
+    provide_coverage = False
     """Mixin to set up common test data for booking tests."""
 
     def _create_user(self, phone="+919876543210"):
@@ -78,6 +82,8 @@ class BookingAPITestMixin:
                 service=service,
                 defaults={"is_active": True},
             )
+        if self.provide_coverage:
+            cover_services(service)
         return service
 
     def _create_variant(self, service, title="Premium", price=500, mrp=600, duration_minutes=60):
@@ -92,7 +98,7 @@ class BookingAPITestMixin:
 
     def _create_address(self, user, label="home"):
         # Create zone hierarchy
-        city, _ = City.objects.get_or_create(name="Mumbai", defaults={"state": "Maharashtra"})
+        city, _ = City.objects.get_or_create(name="Mumbai", defaults={"state": "Maharashtra", "booking_enabled": True})
         zone, _ = Zone.objects.get_or_create(name="Dadar", defaults={"city": city, "is_active": True})
         # Booking API tests use a dedicated Mumbai fixture area. Give that test
         # zone an explicit polygon so production Rawatbhata coverage checks stay
@@ -196,6 +202,8 @@ class BookingAPITestMixin:
 class BookingCreateTest(BookingAPITestMixin, TestCase):
     """Test booking creation endpoint."""
 
+    provide_coverage = True
+
     def setUp(self):
         self.client = APIClient()
         self.user = self._create_user()
@@ -220,7 +228,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": service.id,
             "variant": variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timedelta(days=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(2)).isoformat(),
             "address_id": self.address.id,
             "category_answers": {"beauty_audience": "women"},
         }, format="json")
@@ -232,16 +240,18 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
         beauty = Category.objects.create(title="Beauty", slug="beauty-root")
         service = self._create_service(beauty, title="Facial")
         zone = self.address.zone
-        local_start = timezone.localtime(timezone.now() + timedelta(days=2)).replace(
+        local_start = timezone.localtime(visit_at_eleven(2)).replace(
             hour=12, minute=0, second=0, microsecond=0
         )
         female_user = self._create_user("+919876543221")
         male_user = self._create_user("+919876543222")
         female = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=female_user, status=WorkerProfile.Status.APPROVED,
             gender=WorkerProfile.Gender.FEMALE, is_online=True,
         )
         male = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=male_user, status=WorkerProfile.Status.APPROVED,
             gender=WorkerProfile.Gender.MALE, is_online=True,
         )
@@ -259,7 +269,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
         from apps.bookings.dispatcher import DispatcherService
         eligible = DispatcherService._get_eligible_workers(
             service=service,
-            zone=zone,
+            address=self.address,
             scheduled_at=local_start,
             duration_minutes=60,
             exclude_customer_id=self.user.id,
@@ -296,7 +306,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": service.id,
             "variant": variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "category_answers": {"professional_preference": "female"},
         }, format="json")
@@ -312,7 +322,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": service.id,
             "variant_id": variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "category_answers": {"professional_preference": "female"},
         }, format="json")
@@ -325,7 +335,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "category_answers": {"professional_preference": "female"},
         }, format="json")
@@ -340,7 +350,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": service.id,
             "variant": variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
         }, format="json")
         self.assertEqual(response.status_code, 201, response.data)
@@ -348,7 +358,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
 
     def test_create_booking_with_minimal_data(self):
         """Should create booking with required fields only."""
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         response = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -368,7 +378,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "quantity": 2,
         }, format="json")
@@ -385,7 +395,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             price=200,
             mrp=250,
         )
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         response = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -412,7 +422,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             is_required=True,
         )
 
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         response = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -440,7 +450,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {},
         }, format="json")
@@ -461,7 +471,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"car_type": "Truck"},
         }, format="json")
@@ -481,7 +491,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"room_count": "many"},
         }, format="json")
@@ -497,7 +507,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"event_date": "2026-12-20"},
         }, format="json")
@@ -515,7 +525,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
                     "service": self.service.id,
                     "variant": self.variant.id,
                     "booking_mode": "scheduled",
-                    "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+                    "scheduled_at": (visit_at_eleven(1)).isoformat(),
                     "address_id": self.address.id,
                     "form_responses": {"event_date": invalid_date},
                 }, format="json")
@@ -536,7 +546,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"occasion": "Wedding"},
         }, format="json")
@@ -576,7 +586,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"vehicle_type": "Sedan"},
         }, format="json")
@@ -598,7 +608,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"vehicle_type": "SUV"},
         }, format="json")
@@ -621,7 +631,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {"vehicle_type": "Sedan", "seat_count": "5"},
         }, format="json")
@@ -640,7 +650,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
             "service": self.service.id,
             "variant": self.variant.id,
             "booking_mode": "scheduled",
-            "scheduled_at": (timezone.now() + timezone.timedelta(days=1, hours=2)).isoformat(),
+            "scheduled_at": (visit_at_eleven(1)).isoformat(),
             "address_id": self.address.id,
             "form_responses": {},
         }, format="json")
@@ -666,7 +676,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
         """Should reject booking with address not belonging to user."""
         other_user = self._create_user("+919876543211")
         other_address = self._create_address(other_user)
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         response = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -683,7 +693,7 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
         """Should reject booking where variant belongs to different service."""
         other_service = self._create_service(Category.objects.create(title="Beauty", slug="beauty"))
         other_variant = self._create_variant(other_service, title="Manicure")
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         response = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -731,6 +741,8 @@ class BookingCreateTest(BookingAPITestMixin, TestCase):
 class BookingListTest(BookingAPITestMixin, TestCase):
     """Test booking list endpoint."""
 
+    provide_coverage = True
+
     def setUp(self):
         self.client = APIClient()
         self.user = self._create_user()
@@ -743,7 +755,7 @@ class BookingListTest(BookingAPITestMixin, TestCase):
 
     def test_list_user_bookings(self):
         """Should return only authenticated user's bookings."""
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -760,7 +772,7 @@ class BookingListTest(BookingAPITestMixin, TestCase):
 
     def test_list_bookings_filter_by_status(self):
         """Should filter bookings by status."""
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -777,6 +789,8 @@ class BookingListTest(BookingAPITestMixin, TestCase):
 class BookingCancelTest(BookingAPITestMixin, TestCase):
     """Test booking cancellation endpoint."""
 
+    provide_coverage = True
+
     def setUp(self):
         self.client = APIClient()
         self.user = self._create_user()
@@ -786,7 +800,7 @@ class BookingCancelTest(BookingAPITestMixin, TestCase):
         self.service = self._create_service(self.category)
         self.variant = self._create_variant(self.service)
         self.address = self._create_address(self.user)
-        self.future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        self.future_time = visit_at_eleven(1)
 
     def test_booking_records_change_only_through_dedicated_actions(self):
         booking = Booking.objects.create(
@@ -892,6 +906,8 @@ class BookingCancelTest(BookingAPITestMixin, TestCase):
 class BookingTrackTest(BookingAPITestMixin, TestCase):
     """Test booking tracking endpoint."""
 
+    provide_coverage = True
+
     def setUp(self):
         self.client = APIClient()
         self.user = self._create_user()
@@ -904,7 +920,7 @@ class BookingTrackTest(BookingAPITestMixin, TestCase):
 
     def test_track_unassigned_booking(self):
         """Should indicate no worker assigned for unassigned booking."""
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         create_resp = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -925,6 +941,7 @@ class BookingTrackTest(BookingAPITestMixin, TestCase):
     def test_customer_worker_phone_unlocks_one_hour_before_current_accepted_slot(self):
         worker_user = self._create_user(phone="+919876543299")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -974,6 +991,8 @@ class BookingTrackTest(BookingAPITestMixin, TestCase):
 class BookingDetailTest(BookingAPITestMixin, TestCase):
     """Test booking detail endpoint."""
 
+    provide_coverage = True
+
     def setUp(self):
         self.client = APIClient()
         self.user = self._create_user()
@@ -986,7 +1005,7 @@ class BookingDetailTest(BookingAPITestMixin, TestCase):
 
     def test_booking_detail_includes_pricing_snapshot(self):
         """Should include pricing snapshot in detail response."""
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         create_resp = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -1012,7 +1031,7 @@ class BookingDetailTest(BookingAPITestMixin, TestCase):
             mrp=250,
         )
 
-        future_time = timezone.now() + timezone.timedelta(days=1, hours=2)
+        future_time = visit_at_eleven(1)
 
         create_resp = self.client.post("/api/v1/bookings/", {
             "service": self.service.id,
@@ -1049,6 +1068,7 @@ class BookingAvailabilityTest(BookingAPITestMixin, TestCase):
         # Create a worker for this service
         worker_user = User.objects.create_user(phone="+919876543220", password="password123", name="Test Worker")
         self.worker_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -1084,6 +1104,7 @@ class BookingAvailabilityTest(BookingAPITestMixin, TestCase):
         future_time = local_tz.localize(datetime.combine(future_date, time(14, 0)))
 
         response = self.client.post("/api/v1/bookings/check_availability/", {
+            "address_id": self.address.id,
             "service": self.service.id,
             "scheduled_at": future_time.isoformat(),
             "variant_id": self.variant.id,
@@ -1113,6 +1134,7 @@ class BookingAvailabilityTest(BookingAPITestMixin, TestCase):
         overlapping_time = future_time
 
         response = self.client.post("/api/v1/bookings/check_availability/", {
+            "address_id": self.address.id,
             "service": self.service.id,
             "scheduled_at": overlapping_time.isoformat(),
             "variant_id": self.variant.id,
@@ -1128,7 +1150,7 @@ class BookingAvailabilityTest(BookingAPITestMixin, TestCase):
         local_tz = pytz.timezone("Asia/Kolkata")
         future_date = (timezone.now().astimezone(local_tz) + timedelta(days=2)).date()
         future_time = local_tz.localize(datetime.combine(future_date, time(14, 0)))
-        WorkerSchedule.objects.filter(worker=self.worker_profile).update(is_active=False)
+        WorkerSchedule.objects.filter(worker=self.worker_profile, weekday=future_date.weekday()).update(is_active=False)
 
         response = self.client.post("/api/v1/bookings/check_availability/", {
             "service": self.service.id,
@@ -1148,6 +1170,7 @@ class BookingAvailabilityTest(BookingAPITestMixin, TestCase):
         past_time = timezone.now() - timezone.timedelta(hours=1)
 
         response = self.client.post("/api/v1/bookings/check_availability/", {
+            "address_id": self.address.id,
             "service": self.service.id,
             "scheduled_at": past_time.isoformat(),
             "variant_id": self.variant.id,
@@ -1161,6 +1184,7 @@ class BookingAvailabilityTest(BookingAPITestMixin, TestCase):
         future_time = timezone.now() + timezone.timedelta(hours=1)
 
         response = self.client.post("/api/v1/bookings/check_availability/", {
+            "address_id": self.address.id,
             "service": self.service.id,
             "scheduled_at": future_time.isoformat(),
             "variant_id": self.variant.id,
@@ -1281,6 +1305,7 @@ class BookingDoubleBookingPreventionTest(BookingAPITestMixin, TestCase):
         # Create a worker for this service
         self.worker_user = User.objects.create_user(phone="+919876543212", password="password123", name="Test Worker")
         self.worker_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -1365,6 +1390,7 @@ class BookingDoubleBookingPreventionTest(BookingAPITestMixin, TestCase):
 
         # User 2 checks availability for same slot - should be unavailable
         response_check = self.client2.post("/api/v1/bookings/check_availability/", {
+            "address_id": self.address2.id,
             "service": self.service.id,
             "scheduled_at": future_time.isoformat(),
             "variant_id": self.variant.id,
@@ -1392,6 +1418,7 @@ class WorkerOfferModelTest(TestCase):
         self.customer = User.objects.create_user(phone="+919876543200", password="password123")
         self.worker_user = User.objects.create_user(phone="+919876543201", password="password123")
         self.worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -1414,7 +1441,7 @@ class WorkerOfferModelTest(TestCase):
             duration_minutes=60,
             worker_payout=300,
         )
-        city, _ = City.objects.get_or_create(name="Mumbai", defaults={"state": "Maharashtra"})
+        city, _ = City.objects.get_or_create(name="Mumbai", defaults={"state": "Maharashtra", "booking_enabled": True})
         zone, _ = Zone.objects.get_or_create(name="Dadar", defaults={"city": city, "is_active": True})
         self.address = Address.objects.create(
             user=self.customer,
@@ -1600,6 +1627,7 @@ class WorkerJobLifecycleTest(BookingAPITestMixin, TestCase):
         self.address = self._create_address(self.customer)
 
         self.worker_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -1672,6 +1700,7 @@ class WorkerJobLifecycleTest(BookingAPITestMixin, TestCase):
         )
         other_user = self._create_user("+919876543219")
         WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=other_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -1939,6 +1968,7 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
         # Create worker1 - online, same zone, same service, available schedule
         self.worker1_user = User.objects.create_user(phone="+919876543220", name="Worker One")
         self.worker1_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker1_user,
             status=WorkerProfile.Status.APPROVED,
             commission_rate=Decimal("20.00"),
@@ -1959,6 +1989,7 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
         # Create worker2 - online, same zone, same service, available schedule
         self.worker2_user = User.objects.create_user(phone="+919876543221", name="Worker Two")
         self.worker2_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker2_user,
             status=WorkerProfile.Status.APPROVED,
             commission_rate=Decimal("20.00"),
@@ -1978,6 +2009,7 @@ class CustomerBookingWorkerAssignmentIntegrationTest(BookingAPITestMixin, TestCa
         # Create worker3 - should NOT receive offer (offline)
         self.worker3_user = User.objects.create_user(phone="+919876543222", name="Worker Three")
         self.worker3_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker3_user,
             status=WorkerProfile.Status.APPROVED,
             commission_rate=Decimal("20.00"),
@@ -2434,6 +2466,7 @@ class AutoDispatchOnBookingCreationTest(BookingAPITestMixin, TestCase):
         # Create eligible worker
         self.worker_user = User.objects.create_user(phone="+919876543320", name="Eligible Worker")
         self.worker_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2524,6 +2557,7 @@ class AutoDispatchOnBookingCreationTest(BookingAPITestMixin, TestCase):
         # Create offline worker (ineligible)
         offline_worker_user = User.objects.create_user(phone="+919876543321", name="Offline Worker")
         offline_worker_profile = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=offline_worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=False,  # Offline - ineligible
@@ -2563,7 +2597,7 @@ class OfferExpiryTaskTest(TestCase):
         from apps.bookings.tasks import expire_pending_offers
 
         # Create a booking with offers
-        city = City.objects.create(name="Mumbai", state="Maharashtra")
+        city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
         zone = Zone.objects.create(name="Dadar", city=city, is_active=True)
         category = Category.objects.create(title="Cleaning", slug="cleaning")
         service = Service.objects.create(
@@ -2592,6 +2626,7 @@ class OfferExpiryTaskTest(TestCase):
         )
         worker_user = User.objects.create_user(phone="+919876543311", password="password123")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2630,7 +2665,7 @@ class OfferExpiryTaskTest(TestCase):
             phone="+919876543312",
             password="password123"
         )
-        city = City.objects.create(name="Mumbai", state="Maharashtra")
+        city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
         zone = Zone.objects.create(name="Dadar", city=city, is_active=True)
         category = Category.objects.create(title="Cleaning", slug="cleaning2")
         service = Service.objects.create(
@@ -2659,6 +2694,7 @@ class OfferExpiryTaskTest(TestCase):
         )
         worker_user = User.objects.create_user(phone="+919876543313", password="password123")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2719,6 +2755,7 @@ class OfferExpiryTaskTest(TestCase):
         )
         worker_user = User.objects.create_user(phone="+919876543411", password="password123")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2755,8 +2792,9 @@ class FailedDispatchRetryTaskTest(TestCase):
             phone="+919876543510",
             password="password123"
         )
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True, boundary=Zone.Boundary.RADIUS,
+                                        latitude=19.076, longitude=72.8777, coverage_radius_meters=3000)
         self.category = Category.objects.create(title="Cleaning", slug="cleaning-fail")
         self.service = Service.objects.create(
             category=self.category,
@@ -2790,6 +2828,7 @@ class FailedDispatchRetryTaskTest(TestCase):
         # Create an approved worker with the right service, zone, and schedule
         worker_user = User.objects.create_user(phone="+919876543511", password="password123")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2845,6 +2884,7 @@ class FailedDispatchRetryTaskTest(TestCase):
 
         worker_user = User.objects.create_user(phone="+919876543511", password="password123")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2900,6 +2940,7 @@ class FailedDispatchRetryTaskTest(TestCase):
 
         worker_user = User.objects.create_user(phone="+919876543512", password="password123")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -2944,8 +2985,9 @@ class PaymentTimeoutTaskTest(TestCase):
             phone="+919876543610",
             password="password123"
         )
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True, boundary=Zone.Boundary.RADIUS,
+                                        latitude=19.076, longitude=72.8777, coverage_radius_meters=3000)
         self.category = Category.objects.create(title="Cleaning", slug="cleaning-pmt")
         self.service = Service.objects.create(
             category=self.category,
@@ -3079,6 +3121,7 @@ class PaymentTimeoutTaskTest(TestCase):
             is_active=True,
         )
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -3175,8 +3218,9 @@ class DispatcherServiceTest(TestCase):
             phone="+919876543630",
             password="password123"
         )
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True, boundary=Zone.Boundary.RADIUS,
+                                        latitude=19.076, longitude=72.8777, coverage_radius_meters=3000)
         self.category = Category.objects.create(title="Cleaning", slug="cleaning-dispatcher")
         self.service = Service.objects.create(
             category=self.category,
@@ -3210,6 +3254,7 @@ class DispatcherServiceTest(TestCase):
             phone=f"+919876543{suffix}", password="password123"
         )
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -3337,17 +3382,18 @@ class DispatcherServiceTest(TestCase):
         self.assertEqual(len(offers), 2)
 
     def test_dispatcher_excludes_unavailable_workers(self):
-        """DispatcherService should not offer to offline or non-approved workers."""
+        """Offline approved workers receive alerts. Unapproved workers do not."""
         from apps.bookings.dispatcher import DispatcherService
 
         # Create an online, approved worker who should receive offer
         online_worker = self._create_eligible_worker(rating=4.5, suffix="50")
 
-        # Create an offline worker (should be excluded)
+        # Create an approved offline worker
         offline_user = User.objects.create_user(
             phone="+919876543651", password="password123"
         )
         offline_worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=offline_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=False,  # OFFLINE
@@ -3369,6 +3415,7 @@ class DispatcherServiceTest(TestCase):
             phone="+919876543652", password="password123"
         )
         disapproved_worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=disapproved_user,
             status=WorkerProfile.Status.PENDING,  # Not APPROVED yet
             is_online=True,
@@ -3403,9 +3450,7 @@ class DispatcherServiceTest(TestCase):
         )
         offers = DispatcherService.dispatch_offers(booking)
 
-        # Only the online approved worker should receive an offer
-        self.assertEqual(len(offers), 1)
-        self.assertEqual(offers[0].worker, online_worker)
+        self.assertCountEqual([offer.worker for offer in offers], [online_worker, offline_worker])
 
     def test_dispatcher_sorts_by_rating(self):
         """DispatcherService should sort eligible workers by rating descending."""
@@ -3540,8 +3585,9 @@ class PaymentWebhookTest(TestCase):
             phone="+919876543700",
             password="password123"
         )
-        self.city = City.objects.create(name="Mumbai", state="Maharashtra")
-        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True)
+        self.city = City.objects.create(name="Mumbai", state="Maharashtra", booking_enabled=True)
+        self.zone = Zone.objects.create(name="Dadar", city=self.city, is_active=True, boundary=Zone.Boundary.RADIUS,
+                                        latitude=19.076, longitude=72.8777, coverage_radius_meters=3000)
         self.category = Category.objects.create(title="Cleaning", slug="cleaning-webhook")
         self.service = Service.objects.create(
             category=self.category,
@@ -4023,6 +4069,7 @@ class CustomerOrderReadIntegrityTest(BookingAPITestMixin, TestCase):
         booking.save(update_fields=["status", "updated_at"])
         worker_user = self._create_user("+919876543276")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
         )
@@ -4134,6 +4181,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
     def test_checkout_dispatches_offer_to_eligible_worker(self):
         worker_user = self._create_user("+919876543299")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             commission_rate=Decimal("20.00"),
@@ -4141,7 +4189,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         )
         WorkerService.objects.create(worker=worker, service=self.service)
         WorkerZone.objects.create(worker=worker, zone=self.address.zone)
-        scheduled_at = timezone.now() + timedelta(days=2)
+        scheduled_at = visit_at_eleven()
         local_scheduled_at = timezone.localtime(scheduled_at)
         WorkerSchedule.objects.create(
             worker=worker,
@@ -4172,9 +4220,10 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         self.assertEqual(response.data["next_step"].split(".")[0], "Pay the 30% advance to start worker matching")
 
     def test_advance_payment_is_blocked_when_no_worker_can_cover_the_slot(self):
+        cover_services(self.service)
         from apps.payments.models import Payment
 
-        scheduled_at = (timezone.now() + timedelta(days=2)).isoformat()
+        scheduled_at = (visit_at_eleven()).isoformat()
         checkout = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {"items": [{"cart_item_id": self.cart_item.id, "scheduled_at": scheduled_at}]},
@@ -4182,6 +4231,8 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         )
         self.assertEqual(checkout.status_code, 201, checkout.data)
 
+        # Coverage disappears after checkout, before collecting the advance.
+        WorkerSchedule.objects.update(is_active=False)
         payment = self.client.post(
             "/api/v1/payments/create-order/",
             {"order_id": checkout.data["order_id"], "stage": "advance"},
@@ -4189,14 +4240,15 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         )
 
         self.assertEqual(payment.status_code, 400, payment.data)
-        self.assertIn("No professional is currently available", payment.data["detail"])
+        self.assertIn("No professional can cover this entire appointment within 20 km", payment.data["detail"])
         self.assertFalse(Payment.objects.filter(
             order_id=checkout.data["order_id"],
             stage=Payment.Stage.ADVANCE,
         ).exists())
 
     def test_checkout_creates_one_parent_order_and_booking_line(self):
-        scheduled_at = (timezone.now() + timedelta(days=2)).isoformat()
+        cover_services(self.service)
+        scheduled_at = (visit_at_eleven()).isoformat()
         response = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {
@@ -4226,6 +4278,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             slug="monthly-car-wash-plans",
         )
         service = self._create_service(category, title="Monthly Car Wash Plan")
+        cover_services(self.service, service)
         service.booking_mode = Service.BookingMode.INSPECTION
         service.pricing_type = Service.PricingType.QUOTE
         service.visit_fee = Decimal("100.00")
@@ -4257,7 +4310,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             pricing_snapshot={"line_total": "118.00"},
         )
 
-        first_visit = timezone.now() + timedelta(days=2)
+        first_visit = visit_at_eleven()
         response = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {"items": [{
@@ -4288,7 +4341,8 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         self.assertTrue(self.cart.items.exists())
 
     def test_checkout_rejects_duplicate_cart_item_ids(self):
-        scheduled_at = (timezone.now() + timedelta(days=2)).isoformat()
+        cover_services(self.service)
+        scheduled_at = (visit_at_eleven()).isoformat()
         response = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {
@@ -4306,6 +4360,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         self.assertFalse(Order.objects.filter(customer=self.customer).exists())
 
     def test_checkout_reprices_addon_quantities_on_server(self):
+        cover_services(self.service)
         addon = AddOn.objects.create(
             service=self.service,
             title="Extra room",
@@ -4320,7 +4375,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             {
                 "items": [{
                     "cart_item_id": self.cart_item.id,
-                    "scheduled_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                    "scheduled_at": (visit_at_eleven()).isoformat(),
                 }]
             },
             format="json",
@@ -4338,6 +4393,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         self.assertEqual(booking_addon.total_price, Decimal("300.00"))
 
     def test_checkout_charges_inspection_visit_fee_once_for_multiple_units(self):
+        cover_services(self.service)
         self.service.booking_mode = Service.BookingMode.INSPECTION
         self.service.visit_fee = Decimal("125.00")
         self.service.save(update_fields=["booking_mode", "visit_fee", "updated_at"])
@@ -4354,7 +4410,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             "/api/v1/bookings/cart/checkout/",
             {"items": [{
                 "cart_item_id": self.cart_item.id,
-                "scheduled_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "scheduled_at": (visit_at_eleven()).isoformat(),
             }]},
             format="json",
         )
@@ -4367,7 +4423,8 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         self.assertEqual(order_item.line_total, Decimal("3215.50"))
 
     def test_parent_order_booking_line_cannot_be_confirmed_independently(self):
-        scheduled_at = (timezone.now() + timedelta(days=2)).isoformat()
+        cover_services(self.service)
+        scheduled_at = (visit_at_eleven()).isoformat()
         checkout = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {"items": [{"cart_item_id": self.cart_item.id, "scheduled_at": scheduled_at}]},
@@ -4388,6 +4445,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
 
     def test_checkout_allows_same_time_services_in_one_order(self):
         second_service = self._create_service(self.category, title="Bathroom Cleaning")
+        cover_services(self.service, second_service)
         second_variant = self._create_variant(second_service, price=500, mrp=600)
         CityService.objects.update_or_create(
             city=self.address.zone.city,
@@ -4398,7 +4456,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             cart=self.cart, service=second_service, variant=second_variant,
             quantity=1, pricing_snapshot={"line_total": "500.00"},
         )
-        same_time = (timezone.now() + timedelta(days=2)).isoformat()
+        same_time = (visit_at_eleven()).isoformat()
         response = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {"items": [
@@ -4417,6 +4475,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
 
     def test_shared_appointment_mode_persists_common_schedule(self):
         second_service = self._create_service(self.category, title="Bathroom Cleaning")
+        cover_services(self.service, second_service)
         second_variant = self._create_variant(second_service, price=500, mrp=600)
         CityService.objects.update_or_create(
             city=self.address.zone.city,
@@ -4427,7 +4486,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             cart=self.cart, service=second_service, variant=second_variant,
             quantity=1, pricing_snapshot={"line_total": "500.00"},
         )
-        shared_time = (timezone.now() + timedelta(days=2)).isoformat()
+        shared_time = (visit_at_eleven()).isoformat()
         response = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {
@@ -4461,6 +4520,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         )
         worker_user = self._create_user("+919876543285")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user, status=WorkerProfile.Status.APPROVED, commission_rate=Decimal("20.00"), is_online=True
         )
         WorkerZone.objects.create(worker=worker, zone=self.address.zone)
@@ -4568,6 +4628,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         for suffix, rating in (("286", 3.0), ("287", 5.0), ("288", 4.5)):
             user = self._create_user(f"+919876549{suffix}")
             worker = WorkerProfile.objects.create(
+                latitude=19.0760, longitude=72.8777,
                 user=user, status=WorkerProfile.Status.APPROVED,
                 commission_rate=Decimal("20.00"),
                 is_online=True, rating_avg=rating,
@@ -4646,6 +4707,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
 
     def test_cancelling_one_appointment_group_does_not_cancel_other_groups(self):
         second_service = self._create_service(self.category, title="Bathroom Cleaning")
+        cover_services(self.service, second_service)
         second_variant = self._create_variant(second_service, price=500, mrp=600)
         CityService.objects.update_or_create(
             city=self.address.zone.city,
@@ -4656,8 +4718,8 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             cart=self.cart, service=second_service, variant=second_variant,
             quantity=1, pricing_snapshot={"line_total": "500.00"},
         )
-        first_time = timezone.now() + timedelta(days=2)
-        second_time = timezone.now() + timedelta(days=3)
+        first_time = visit_at_eleven()
+        second_time = visit_at_eleven(3)
         checkout = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {
@@ -4693,6 +4755,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
 
     def test_shared_appointment_rejects_different_service_times_atomically(self):
         second_service = self._create_service(self.category, title="Bathroom Cleaning")
+        cover_services(self.service, second_service)
         second_variant = self._create_variant(second_service, price=500, mrp=600)
         CityService.objects.update_or_create(
             city=self.address.zone.city,
@@ -4703,7 +4766,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             cart=self.cart, service=second_service, variant=second_variant,
             quantity=1, pricing_snapshot={"line_total": "500.00"},
         )
-        first_time = timezone.now() + timedelta(days=2)
+        first_time = visit_at_eleven()
         response = self.client.post(
             "/api/v1/bookings/cart/checkout/",
             {
@@ -4732,6 +4795,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         for phone, service in (("+919876543281", self.service), ("+919876543282", second_service)):
             user = self._create_user(phone)
             worker = WorkerProfile.objects.create(
+                latitude=19.0760, longitude=72.8777,
                 user=user, status=WorkerProfile.Status.APPROVED, commission_rate=Decimal("20.00"), is_online=True
             )
             WorkerZone.objects.create(worker=worker, zone=self.address.zone)
@@ -4786,6 +4850,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         for phone, service in (("+919876543283", self.service), ("+919876543284", second_service)):
             user = self._create_user(phone)
             worker = WorkerProfile.objects.create(
+                latitude=19.0760, longitude=72.8777,
                 user=user, status=WorkerProfile.Status.APPROVED, commission_rate=Decimal("20.00"), is_online=True
             )
             WorkerZone.objects.create(worker=worker, zone=self.address.zone)
@@ -4846,6 +4911,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
             self.category,
             title="Bathroom Cleaning",
         )
+        cover_services(self.service, second_service)
         second_variant = self._create_variant(second_service, price=500, mrp=600)
         CityService.objects.update_or_create(
             city=self.address.zone.city,
@@ -4866,11 +4932,11 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
                 "items": [
                     {
                         "cart_item_id": self.cart_item.id,
-                        "scheduled_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                        "scheduled_at": (visit_at_eleven()).isoformat(),
                     },
                     {
                         "cart_item_id": second_item.id,
-                        "scheduled_at": (timezone.now() + timedelta(days=3)).isoformat(),
+                        "scheduled_at": (visit_at_eleven(3)).isoformat(),
                     },
                 ]
             },
@@ -4888,7 +4954,8 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
 
     @override_settings(PRIVATE_UPLOAD_ROOT="/tmp/airway-test-private-uploads")
     def test_cart_schedule_and_mode_are_persisted(self):
-        scheduled_at = (timezone.now() + timedelta(days=2)).isoformat()
+        cover_services(self.service)
+        scheduled_at = (visit_at_eleven()).isoformat()
         schedule_data = {"scheduled_at": scheduled_at}
 
         item_response = self.client.patch(
@@ -5045,6 +5112,7 @@ class GroupedOrderCancellationIntegrityTest(BookingAPITestMixin, TestCase):
         self.address = self._create_address(self.customer)
         self.worker_user = self._create_user("+919876543278")
         self.worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
@@ -5352,6 +5420,8 @@ class ServiceRefundLifecycleTest(BookingAPITestMixin, TestCase):
 class CustomerCartIssuePhotoAPITest(BookingAPITestMixin, TestCase):
     """Electrical issue details remain private and survive cart checkout."""
 
+    provide_coverage = True
+
     def setUp(self):
         import tempfile
         from django.test.utils import override_settings
@@ -5468,7 +5538,7 @@ class CustomerCartIssuePhotoAPITest(BookingAPITestMixin, TestCase):
             "/api/v1/bookings/cart/checkout/",
             {"items": [{
                 "cart_item_id": self.cart_item.pk,
-                "scheduled_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "scheduled_at": (visit_at_eleven(2)).isoformat(),
             }]},
             format="json",
         )
@@ -5725,6 +5795,7 @@ class RecurringWashVisitLedgerTest(BookingAPITestMixin, TestCase):
             create_pending_recurring_visit_bookings,
         )
 
+        cover_services(self.service)
         generate_recurring_wash_visit_ledger(self.plan)
         created = create_pending_recurring_visit_bookings(self.plan)
         self.assertEqual(len(created), 4)
@@ -5761,14 +5832,9 @@ class RecurringWashVisitLedgerTest(BookingAPITestMixin, TestCase):
         )
         from apps.bookings.dispatcher import DispatcherService
 
-        generate_recurring_wash_visit_ledger(self.plan)
-        create_pending_recurring_visit_bookings(self.plan)
-        visit = self.plan.visits.filter(booking__isnull=False).order_by("visit_number").last()
-        booking = visit.booking
-        booking.notes = "Call +919876543210 or email help@example.com."
-        booking.save(update_fields=["notes", "updated_at"])
         worker_user = self._create_user("+919876543391")
         worker = WorkerProfile.objects.create(
+            latitude=19.0760, longitude=72.8777,
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             commission_rate=Decimal("20.00"),
@@ -5786,6 +5852,12 @@ class RecurringWashVisitLedgerTest(BookingAPITestMixin, TestCase):
                 is_active=True,
             )
 
+        generate_recurring_wash_visit_ledger(self.plan)
+        create_pending_recurring_visit_bookings(self.plan)
+        visit = self.plan.visits.filter(booking__isnull=False).order_by("visit_number").last()
+        booking = visit.booking
+        booking.notes = "Call +919876543210 or email help@example.com."
+        booking.save(update_fields=["notes", "updated_at"])
         self.assertFalse(hasattr(booking, "payment"))
         offers = DispatcherService.dispatch_offers(booking)
         self.assertEqual(len(offers), 1)
@@ -5825,6 +5897,8 @@ class RecurringWashVisitLedgerTest(BookingAPITestMixin, TestCase):
 
 
 class CustomerBookingRescheduleAPITest(BookingAPITestMixin, TestCase):
+    provide_coverage = True
+
     def setUp(self):
         self.customer = self._create_user("+919876543298")
         self.address = self._create_address(self.customer)
@@ -5832,8 +5906,8 @@ class CustomerBookingRescheduleAPITest(BookingAPITestMixin, TestCase):
         self.service = self._create_service(self.category)
         self.client = APIClient()
         self.client.force_authenticate(self.customer)
-        self.original_time = timezone.now() + timedelta(days=3)
-        self.new_time = timezone.now() + timedelta(days=5)
+        self.original_time = visit_at_eleven(3)
+        self.new_time = visit_at_eleven(5)
 
     def _booking(self, service=None, scheduled_at=None, status=Booking.Status.CONFIRMED):
         return Booking.objects.create(

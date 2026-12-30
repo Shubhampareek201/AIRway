@@ -26,9 +26,29 @@ SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "False").lower() == "true"
 
-ALLOWED_HOSTS = os.environ.get(
+ALLOWED_HOSTS = [host.strip() for host in os.environ.get(
     "DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost,192.168.1.4"
-).split(",")
+).split(",") if host.strip()]
+
+AIRWAY_PRODUCTION = os.environ.get("AIRWAY_ENV", "").lower() == "production"
+AIRWAY_SUPPORT_EMAIL = os.environ.get("AIRWAY_SUPPORT_EMAIL", "").strip()
+AIRWAY_OPERATOR = os.environ.get("AIRWAY_OPERATOR", "").strip()
+AIRWAY_OPERATOR_ADDRESS = os.environ.get("AIRWAY_OPERATOR_ADDRESS", "").strip()
+AIRWAY_RETENTION_NOTICE = os.environ.get("AIRWAY_RETENTION_NOTICE", "").strip()
+AIRWAY_POLICY_APPROVED = os.environ.get("AIRWAY_POLICY_APPROVED", "").lower() == "true"
+if AIRWAY_PRODUCTION:
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 86400
+    SECURE_REFERRER_POLICY = "same-origin"
+    if os.environ.get("AIRWAY_TRUST_HTTPS_PROXY", "").lower() == "true":
+        SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    CACHES = {"default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": os.environ.get("AIRWAY_CACHE_URL", "redis://127.0.0.1:6379/2"),
+        "KEY_PREFIX": "airway-production",
+    }}
 
 # Configurable parent-order advance percentage (default: 30%).
 ORDER_ADVANCE_PERCENTAGE = int(os.environ.get("ORDER_ADVANCE_PERCENTAGE", "30"))
@@ -159,7 +179,8 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 
 
 # Email
@@ -176,6 +197,11 @@ MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 PRIVATE_UPLOAD_ROOT = Path(os.environ.get("PRIVATE_UPLOAD_ROOT", str(BASE_DIR / "private_uploads")))
 # Django REST Framework
+SIMPLE_JWT = {
+    "CHECK_REVOKE_TOKEN": True,
+    "TOKEN_REFRESH_SERIALIZER": "apps.accounts.serializers.AccountTokenRefreshSerializer",
+}
+
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework_simplejwt.authentication.JWTAuthentication',

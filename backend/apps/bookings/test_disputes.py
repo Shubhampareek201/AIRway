@@ -34,14 +34,15 @@ class BookingDisputeAPITests(TestCase):
         self.staff_user = User.objects.create_user(
             phone="+919876542004", password="password123", is_staff=True
         )
-        city = City.objects.create(name="Dispute Test City", state="Rajasthan")
-        zone = Zone.objects.create(name="Dispute Test Zone", city=city, is_active=True)
+        city = City.objects.create(name="Dispute Test City", state="Rajasthan", booking_enabled=True)
+        zone = Zone.objects.create(name="Dispute Test Zone", city=city, is_active=True, boundary=Zone.Boundary.RADIUS,
+                                   latitude=24.93, longitude=75.59, coverage_radius_meters=3000)
         self.zone = zone
         address = Address.objects.create(
             user=self.customer,
             label="Home",
             house_details="House 1",
-            full_address="Dispute Test Address",
+            full_address="Dispute Test Address", latitude=24.93, longitude=75.59,
             zone=zone,
         )
         category = Category.objects.create(
@@ -62,6 +63,7 @@ class BookingDisputeAPITests(TestCase):
             status=Booking.Status.IN_PROGRESS,
         )
         self.worker = WorkerProfile.objects.create(
+            latitude=24.93, longitude=75.59,
             user=self.worker_user,
             status=WorkerProfile.Status.APPROVED,
         )

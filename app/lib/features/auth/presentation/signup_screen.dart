@@ -5,6 +5,7 @@ import 'package:airway/features/auth/presentation/startup_gate.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
 import 'auth_page.dart';
+import 'phone_login_screen.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -69,7 +70,16 @@ class _SignupScreenState extends State<SignupScreen> {
     setState(() => _loading = true);
 
     try {
+      final proof = await Navigator.of(context).push<String>(MaterialPageRoute(
+        builder: (_) => PhoneLoginScreen(initialPhone: phone, purpose: PhonePurpose.registration),
+      ));
+      if (!mounted) return;
+      if (proof == null) {
+        setState(() => _loading = false);
+        return;
+      }
       final response = await AuthApi.register(
+        idToken: proof,
         phone: '+91$phone',
         name: name,
         password: password,
@@ -113,7 +123,7 @@ class _SignupScreenState extends State<SignupScreen> {
         title: t('Create account', 'खाता बनाएँ'),
         step: _security ? 2 : 1,
         hint: _security
-            ? t('Choose a password with at least 6 characters.', 'कम से कम 6 अक्षरों का पासवर्ड बनाएँ।')
+            ? t('Choose a password with at least 8 characters.', 'कम से कम 8 अक्षरों का पासवर्ड बनाएँ।')
             : t('Enter your contact details.', 'अपनी संपर्क जानकारी दर्ज करें।'),
         children: [
           AutofillGroup(

@@ -117,6 +117,7 @@ class NotificationServiceTest(TestCase):
         self.assertGreater(message.android.ttl.total_seconds(), 0)
         self.assertLessEqual(message.android.ttl.total_seconds(), 3 * 60 * 60)
         self.assertEqual(message.android.notification.tag, "42")
+        self.assertEqual(message.android.notification.visibility, "private")
         self.assertEqual(message.apns.headers["apns-collapse-id"], "42")
 
     def test_send_push_initializes_firebase_and_sends_to_registered_devices(self):

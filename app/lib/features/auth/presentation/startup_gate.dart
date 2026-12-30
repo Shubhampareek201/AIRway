@@ -74,11 +74,9 @@ class _StartupGateState extends State<StartupGate> {
       );
     }
 
-    try {
-      await PushNotificationService.initializeForAuthenticatedUser();
-    } catch (_) {
-      // Push permission or token registration must never block app startup.
-    }
+    // The dashboard also registers when opened directly. Never hold up navigation
+    // for the OS permission prompt or a slow push registration.
+    unawaited(PushNotificationService.initializeForAuthenticatedUser().catchError((_) {}));
 
     // Check if profile is complete via /me/ endpoint
     Map<String, dynamic>? meResponse;

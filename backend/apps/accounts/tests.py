@@ -592,6 +592,7 @@ class WorkerApplicationTest(APITestCase):
             "service_experience_years": json.dumps({str(self.service.id): 0}),
             "zones": [self.zone.id],
             "residential_address": "12 Test Street, Rawatbhata",
+            "latitude": "24.930000", "longitude": "75.590000",
             "schedule": json.dumps({"0": {"start": "09:00", "end": "18:00"}}),
             "profile_photo": photo,
         }

@@ -562,14 +562,17 @@ class ParentOrderWalletPaymentTest(TestCase):
         )
         self.client = APIClient()
         self.client.force_authenticate(user=self.customer)
-        city = City.objects.create(name="Wallet City", state="Rajasthan")
-        zone = Zone.objects.create(name="Wallet Zone", city=city, is_active=True)
+        city = City.objects.create(name="Wallet City", state="Rajasthan", booking_enabled=True)
+        zone = Zone.objects.create(name="Wallet Zone", city=city, is_active=True,
+            coverage_polygon={"type": "Polygon", "coordinates": [[
+                [72.8, 19], [72.95, 19], [72.95, 19.2], [72.8, 19.2], [72.8, 19],
+            ]]})
         self.address = Address.objects.create(
             user=self.customer,
             label=Address.Label.HOME,
             house_details="House 1",
             landmark="Main road",
-            full_address="Wallet test address",
+            full_address="Wallet test address", latitude=19.076, longitude=72.8777,
             zone=zone,
         )
         category = Category.objects.create(title="Wallet Services", slug="wallet-services")
@@ -605,7 +608,7 @@ class ParentOrderWalletPaymentTest(TestCase):
             phone="9876543291", password="test123456"
         )
         worker = WorkerProfile.objects.create(
-            user=worker_user,
+            user=worker_user, latitude=19.076, longitude=72.8777,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
         )
@@ -636,6 +639,11 @@ class ParentOrderWalletPaymentTest(TestCase):
         self.booking.status = Booking.Status.COMPLETED
         self.booking.completed_at = timezone.now()
         self.booking.save(update_fields=["status", "completed_at"])
+        from apps.bookings.models import BookingCompletionOTP
+        BookingCompletionOTP.objects.create(
+            booking=self.booking, code_hash="verified-fixture", verified_at=timezone.now(),
+            last_sent_at=timezone.now(), expires_at=timezone.now() + timezone.timedelta(minutes=5),
+        )
 
     @patch("apps.payments.views.client.order.create")
     def test_advance_wallet_requests_are_rejected_before_any_hold(self, create_order):
@@ -716,6 +724,28 @@ class ParentOrderWalletPaymentTest(TestCase):
         self.assertFalse(WalletReservation.objects.exists())
         self.assertFalse(self.order.payments.exists())
         create_order.assert_not_called()
+
+    @patch("apps.payments.views.client.order.create")
+    def test_single_booking_without_variant_charges_only_the_advance_once(self, create_order):
+        self.assertIsNone(self.booking.variant_id)
+        self.wallet.deposit(Decimal("1000.00"))
+        create_order.return_value = {"id": "order_single_booking"}
+        for _ in range(2):
+            response = self.client.post(
+                "/api/v1/payments/create-order/",
+                {"booking_id": self.booking.pk},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["payment_stage"], Payment.Stage.ADVANCE)
+            self.assertEqual(response.data["amount"], 30000)
+            self.assertEqual(response.data["wallet_amount"], "0.00")
+            self.assertEqual(response.data["airway_order_id"], self.order.pk)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal("1000.00"))
+        self.assertEqual(Payment.objects.filter(order=self.order).count(), 1)
+        self.assertFalse(WalletReservation.objects.exists())
+        create_order.assert_called_once()
 
     @patch("apps.payments.views.client.order.create")
     def test_zero_wallet_amount_preserves_full_razorpay_checkout(self, create_order):

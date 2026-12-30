@@ -36,7 +36,7 @@ class MainActivity : FlutterActivity() {
             description = "Urgent new service requests that need a worker response"
             enableVibration(true)
             setSound(ringtone, ringtoneAttributes)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
         val general = NotificationChannel(

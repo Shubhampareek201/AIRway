@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
-import 'package:airway/core/theme/airway_spacing.dart';
-import 'package:airway/core/widgets/airway_components.dart';
 import 'package:airway/features/catalog/data/catalog_api.dart';
 import 'package:airway/features/catalog/data/catalog_models.dart';
 import 'package:airway/features/catalog/presentation/service_list_screen.dart';

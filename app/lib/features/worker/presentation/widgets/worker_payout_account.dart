@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -33,6 +34,15 @@ class WorkerPayoutAccount extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
+    // Never collect a real account number through the sample-only editor.
+    if (kReleaseMode) {
+      return ListTile(
+        leading: const WorkerIcon(Icons.account_balance_outlined, size: 42),
+        title: Text(t('Payout bank account', 'भुगतान का बैंक खाता')),
+        subtitle: Text(t('Bank verification is unavailable. Contact support.',
+            'बैंक सत्यापन अभी उपलब्ध नहीं है। सहायता से संपर्क करें।')),
+      );
+    }
     final saved = bank;
     return Card(
       color: Colors.white, margin: EdgeInsets.zero, shape: WorkerLook.outline,

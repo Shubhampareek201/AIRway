@@ -1,9 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:airway/core/network/auth_api.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/features/account/data/account_api.dart';
 
 class LegalDocumentsScreen extends StatelessWidget {
   const LegalDocumentsScreen({super.key});
+
+  Future<void> _open(BuildContext context, String path) async {
+    try {
+      if (await launchUrl(Uri.parse('${AuthApi.baseUrl}/$path/'),
+          mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // The user can still review the in-app text if there is no browser.
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(AirwayText.tr('Could not open this link.', 'लिंक नहीं खुल सका।')),
+      ));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -13,28 +29,23 @@ class LegalDocumentsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Colors.amber.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(Icons.info_outline, color: Colors.orange),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    t(
-                      'Draft for product review. AIRway’s registered legal entity, business address and verified privacy/support contact must be added and the wording reviewed before this is used as a binding public policy or mandatory consent.',
-                      'उत्पाद समीक्षा के लिए प्रारूप। इसे बाध्यकारी सार्वजनिक नीति या अनिवार्य सहमति के रूप में उपयोग करने से पहले AIRway की पंजीकृत कानूनी इकाई, व्यावसायिक पता और सत्यापित गोपनीयता/सहायता संपर्क जोड़ना तथा कानूनी समीक्षा कराना आवश्यक है।',
-                    ),
-                    style: const TextStyle(fontSize: 12, height: 1.45),
-                  ),
-                ),
-              ],
-            ),
+          Card(
+            child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.privacy_tip_outlined),
+                title: Text(t('Full privacy policy', 'पूरी गोपनीयता नीति')),
+                subtitle: Text(t('Contact and data retention', 'संपर्क और डेटा रखने की अवधि')),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                onTap: () => _open(context, 'privacy'),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.person_remove_outlined),
+                title: Text(t('Request deletion without the app', 'ऐप के बिना खाता हटाने का अनुरोध')),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                onTap: () => _open(context, 'delete-account'),
+              ),
+            ]),
           ),
           const SizedBox(height: 12),
           const _LegalConsentPanel(),
@@ -117,8 +128,8 @@ class LegalDocumentsScreen extends StatelessWidget {
           _LegalSection(
             title: t('Your choices and contact', 'आपके विकल्प और संपर्क'),
             body: t(
-              'You can update profile information, manage saved addresses, control push notifications and submit an account-closure request from the app. A verified privacy contact and registered business details must be published here before public launch; the current Help & Support screen does not yet contain a verified contact channel.',
-              'आप ऐप से प्रोफ़ाइल जानकारी अपडेट कर सकते हैं, पते प्रबंधित कर सकते हैं, पुश नोटिफिकेशन नियंत्रित कर सकते हैं और खाता बंद करने का अनुरोध भेज सकते हैं। सार्वजनिक लॉन्च से पहले यहाँ सत्यापित गोपनीयता संपर्क और पंजीकृत व्यावसायिक विवरण प्रकाशित करना आवश्यक है; मौजूदा Help & Support स्क्रीन में अभी सत्यापित संपर्क चैनल नहीं है।',
+              'Manage your details, addresses, notifications and account deletion in Profile. The full privacy policy above lists contact options and retention details.',
+              'प्रोफ़ाइल में अपनी जानकारी, पते, सूचनाएँ और खाता हटाने का अनुरोध प्रबंधित करें। संपर्क और डेटा रखने की जानकारी के लिए ऊपर पूरी नीति खोलें।',
             ),
           ),
         ],
@@ -228,8 +239,8 @@ class _LegalConsentPanelState extends State<_LegalConsentPanel> {
             Expanded(
               child: Text(
                 _accepted
-                    ? t('You have accepted the current draft policies.', 'आपने मौजूदा प्रारूप नीतियों को स्वीकार किया है।')
-                    : t('Review and acknowledge the current draft policies for your account.', 'अपने खाते के लिए मौजूदा प्रारूप नीतियों की समीक्षा करके सहमति दें।'),
+                    ? t('You have accepted the current policies.', 'आपने मौजूदा नीतियों को स्वीकार किया है।')
+                    : t('Review and acknowledge the current policies for your account.', 'अपने खाते के लिए मौजूदा नीतियों की समीक्षा करके सहमति दें।'),
               ),
             ),
             if (!_accepted)

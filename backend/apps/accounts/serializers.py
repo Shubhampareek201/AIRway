@@ -5,7 +5,8 @@ import re
 from django.contrib.auth import get_user_model, authenticate
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
 
 from apps.core.models import Zone
 from .models import Address, CustomerVehicle, FavoriteService
@@ -13,9 +14,16 @@ from .models import Address, CustomerVehicle, FavoriteService
 User = get_user_model()
 
 
+class AccountTokenRefreshSerializer(TokenRefreshSerializer):
+    def validate(self, attrs):
+        # Apply the same active-account and password-change checks as authenticated requests.
+        JWTAuthentication().get_user(self.token_class(attrs["refresh"]))
+        return super().validate(attrs)
+
+
 class RegisterSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, min_length=6)
-    confirm_password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, min_length=8, max_length=128, trim_whitespace=False)
+    confirm_password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
     email = serializers.EmailField(required=False, allow_blank=True)
     referral_code = serializers.CharField(required=False, allow_blank=True, max_length=12, write_only=True)
 
@@ -64,7 +72,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 class LoginSerializer(serializers.Serializer):
     phone = serializers.CharField(required=False)
     email = serializers.EmailField(required=False)
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
 
     def validate(self, attrs):
         phone = attrs.get('phone')
@@ -79,9 +87,9 @@ class LoginSerializer(serializers.Serializer):
         # If email provided, look up user by email first
         if email:
             try:
-                user = User.objects.get(email=email)
+                user = User.objects.get(email__iexact=email)
                 phone = user.phone
-            except User.DoesNotExist:
+            except (User.DoesNotExist, User.MultipleObjectsReturned):
                 raise serializers.ValidationError("Invalid credentials.")
 
         # Authenticate with phone (USERNAME_FIELD)
@@ -95,9 +103,9 @@ class LoginSerializer(serializers.Serializer):
 
 
 class ChangePasswordSerializer(serializers.Serializer):
-    old_password = serializers.CharField(write_only=True)
-    new_password = serializers.CharField(write_only=True)
-    confirm_new_password = serializers.CharField(write_only=True)
+    old_password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
+    new_password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
+    confirm_new_password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
 
     def validate(self, attrs):
         user = self.context['request'].user
@@ -107,28 +115,6 @@ class ChangePasswordSerializer(serializers.Serializer):
             raise serializers.ValidationError({"confirm_new_password": "Passwords do not match."})
         validate_password(attrs.get('new_password'), user)
         return attrs
-
-
-class ForgotPasswordSerializer(serializers.Serializer):
-    phone = serializers.CharField()
-
-    def validate_phone(self, value):
-        if not re.match(r'^\+91[6-9]\d{9}$', value):
-            raise serializers.ValidationError("Phone number must be in format +919876543210")
-        if not User.objects.filter(phone=value).exists():
-            raise serializers.ValidationError("No account found with this phone number.")
-        return value
-
-
-class VerifyOTPSerializer(serializers.Serializer):
-    phone = serializers.CharField()
-    otp = serializers.CharField(max_length=6)
-    purpose = serializers.ChoiceField(choices=['forgot_password'])
-
-    def validate_phone(self, value):
-        if not re.match(r'^\+91[6-9]\d{9}$', value):
-            raise serializers.ValidationError("Phone number must be in format +919876543210")
-        return value
 
 
 class ProfileCompletionSerializer(serializers.Serializer):
@@ -179,22 +165,13 @@ class AccountProfileUpdateSerializer(serializers.ModelSerializer):
 
 
 class ResetPasswordSerializer(serializers.Serializer):
-    phone = serializers.CharField()
-    otp = serializers.CharField(max_length=6)
-    new_password = serializers.CharField(write_only=True)
-    confirm_new_password = serializers.CharField(write_only=True)
-
-    def validate_phone(self, value):
-        if not re.match(r'^\+91[6-9]\d{9}$', value):
-            raise serializers.ValidationError("Phone number must be in format +919876543210")
-        if not User.objects.filter(phone=value).exists():
-            raise serializers.ValidationError("No account found with this phone number.")
-        return value
+    new_password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
+    confirm_new_password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
 
     def validate(self, attrs):
-        if attrs.get('new_password') != attrs.get('confirm_new_password'):
+        if attrs["new_password"] != attrs["confirm_new_password"]:
             raise serializers.ValidationError({"confirm_new_password": "Passwords do not match."})
-        validate_password(attrs.get('new_password'))
+        validate_password(attrs["new_password"], self.context["user"])
         return attrs
 
 

@@ -66,6 +66,12 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   @override
   void dispose() {
     _locationTimer?.cancel();
+    final id = _jobDetail?.assignmentId;
+    if (_locationSharingEnabled && id != null) {
+      WorkerApi.setJobLocationSharing(id, enabled: false).ignore();
+    }
+    _sharingAssignmentId = null;
+    _locationSharingEnabled = false;
     _locationSubscription?.cancel();
     _contactRefreshTimer?.cancel();
     _cashUpdates?.cancel();
@@ -87,7 +93,9 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       job.status == BookingStatus.inProgress;
 
   void _configureLocationSharing(WorkerAssignmentDetail job) {
-    if (!_canShareLocation(job) || !_locationSharingEnabled) {
+    if (!mounted || _jobDetail?.assignmentId != job.assignmentId) return;
+    if (!_canShareLocation(job)) _locationSharingEnabled = false;
+    if (!_locationSharingEnabled) {
       _locationTimer?.cancel();
       _locationTimer = null;
       _sharingAssignmentId = null;
@@ -117,30 +125,35 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   Future<void> _setLocationSharing(bool enabled) async {
     final job = _jobDetail;
     if (job == null || _locationConsentRequestInProgress) return;
-    setState(() => _locationConsentRequestInProgress = true);
+    setState(() {
+      _locationConsentRequestInProgress = true;
+      if (!enabled) _locationSharingEnabled = false;
+    });
+    if (!enabled) _configureLocationSharing(job);
     try {
-      if (enabled && !await _ensureBackgroundLocationPermission()) {
+      if (enabled && !await _ensureJobLocationPermission()) {
         if (mounted) setState(() => _locationConsentRequestInProgress = false);
         return;
       }
+      if (!mounted) return;
       await WorkerApi.setJobLocationSharing(
         job.assignmentId,
         enabled: enabled,
       );
-      if (!mounted) return;
+      if (!mounted || _jobDetail?.assignmentId != job.assignmentId) {
+        if (enabled) {
+          WorkerApi.setJobLocationSharing(job.assignmentId, enabled: false).ignore();
+        }
+        if (mounted) setState(() => _locationConsentRequestInProgress = false);
+        return;
+      }
       setState(() {
         _locationSharingEnabled = enabled;
         _locationConsentRequestInProgress = false;
         if (enabled) _locationPermissionBlocked = false;
       });
-      if (!enabled) {
-        _locationTimer?.cancel();
-        _locationTimer = null;
-        _sharingAssignmentId = null;
-        await _stopLocationStream();
-      } else {
-        _configureLocationSharing(job);
-      }
+      _configureLocationSharing(_jobDetail!);
+      _scheduleContactUnlock(_jobDetail!);
     } catch (e) {
       if (!mounted) return;
       setState(() => _locationConsentRequestInProgress = false);
@@ -153,7 +166,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
   }
 
-  Future<bool> _ensureBackgroundLocationPermission() async {
+  Future<bool> _ensureJobLocationPermission() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -162,22 +175,32 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       }
       return false;
     }
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final settings = await FirebaseMessaging.instance.getNotificationSettings();
+      if (settings.authorizationStatus != AuthorizationStatus.authorized) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: const Text('Allow notifications for the live location indicator. You can work without sharing.'),
+            action: SnackBarAction(label: 'Settings', onPressed: () {
+              Geolocator.openAppSettings();
+            }),
+          ));
+        }
+        return false;
+      }
+    }
     var permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
     }
-    if (permission == LocationPermission.whileInUse) {
-      // iOS can show the second-stage Always permission prompt here.
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission != LocationPermission.always) {
-      if (permission != LocationPermission.deniedForever) {
-        await Geolocator.openAppSettings();
-      }
+    if (!_canUsePermission(permission)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Set AIRway location permission to “Allow all the time” to keep customer tracking active in the background.'),
+          SnackBar(
+            content: const Text('Location access is off. You can still complete this job.'),
+            action: SnackBarAction(label: 'Settings', onPressed: () {
+              Geolocator.openAppSettings();
+            }),
           ),
         );
       }
@@ -185,6 +208,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
     return true;
   }
+
+  bool _canUsePermission(LocationPermission permission) =>
+      permission == LocationPermission.always ||
+      permission == LocationPermission.whileInUse;
 
   Future<void> _stopLocationStream() async {
     final subscription = _locationSubscription;
@@ -198,7 +225,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _sharingAssignmentId != assignmentId) return;
     try {
       final permission = await Geolocator.checkPermission();
-      if (permission != LocationPermission.always) {
+      if (!mounted || !_locationSharingEnabled ||
+          _sharingAssignmentId != assignmentId || _locationSubscription != null ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      if (!_canUsePermission(permission)) {
         _locationPermissionBlocked = true;
         return;
       }
@@ -272,6 +302,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _sharingAssignmentId = null;
         _contactRefreshTimer?.cancel();
         unawaited(_stopLocationStream());
+        _locationSharingEnabled = false;
         _jobDetail = null;
         if (mounted) {
           setState(() {
@@ -292,6 +323,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _sharingAssignmentId = null;
         _contactRefreshTimer?.cancel();
         unawaited(_stopLocationStream());
+        _locationSharingEnabled = false;
         _jobDetail = null;
         if (mounted) {
           setState(() {
@@ -317,12 +349,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       }
       if (mounted && version == _detailVersion) {
         _cashStatusStale = false;
+        _locationSharingEnabled = _locationSharingEnabled &&
+            _jobDetail?.assignmentId == parsedDetail.assignmentId &&
+            parsedDetail.assignment.locationSharingEnabled;
         _jobDetail = parsedDetail;
         _scheduleContactUnlock(parsedDetail);
         setState(() {
           _hasRatedCustomer = hasRatedCustomer;
           _adminReviewPending = selectedJob['start_otp_exception_status'] == 'pending';
-          _locationSharingEnabled = parsedDetail.assignment.locationSharingEnabled;
           _loading = false;
         });
         _configureLocationSharing(parsedDetail);
@@ -349,7 +383,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
     // Keep checking after unlock too: a reschedule or terminal status must
     // revoke a phone number that was previously visible in this screen.
-    if (job.customerContactAvailable) {
+    if (job.customerContactAvailable || _locationSharingEnabled) {
       _contactRefreshTimer = Timer(const Duration(minutes: 1), _refreshContactAccess);
       return;
     }
@@ -367,7 +401,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   Future<void> _refreshContactAccess() async {
     final current = _jobDetail;
     if (!mounted || current == null || _loading ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+        (!_locationSharingEnabled && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)) return;
     if (_isActionInProgress) {
       _scheduleContactUnlock(current);
       return;
@@ -379,8 +413,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       final updated = WorkerAssignmentDetail.fromMap(data);
       setState(() {
         _jobDetail = updated;
+        if (!_locationConsentRequestInProgress &&
+            !updated.assignment.locationSharingEnabled) {
+          _locationSharingEnabled = false;
+        }
         _cashStatusStale = false;
       });
+      _configureLocationSharing(updated);
       _scheduleContactUnlock(updated);
     } catch (_) {
       if (!mounted || version != _detailVersion || _jobDetail != current) return;
@@ -1249,8 +1288,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                         Expanded(
                           child: Text(
                             AirwayText.tr(
-                              'Share your live location with this booking’s customer while this job screen is open. Sharing pauses in the background and stops when the job ends. This is optional.',
-                              'इस जॉब स्क्रीन के खुले रहने तक अपनी लाइव लोकेशन इस बुकिंग के ग्राहक के साथ साझा करें। बैकग्राउंड में शेयरिंग रुक जाती है और जॉब खत्म होने पर बंद हो जाती है। यह वैकल्पिक है।',
+                              'Optional. AIRway shares your live location with this customer from 30 minutes before the visit. Keep this job open. Sharing can continue with the screen locked and stops when you tap Stop, leave the job or finish it.',
+                              'वैकल्पिक। विज़िट से 30 मिनट पहले से AIRway इस ग्राहक को आपकी लाइव लोकेशन दिखाता है। जॉब खुली रखें। स्क्रीन लॉक होने पर भी शेयरिंग चल सकती है। रोकें दबाने, जॉब से बाहर जाने या काम पूरा होने पर यह बंद हो जाती है।',
                             ),
                             style: const TextStyle(fontSize: 12, height: 1.4),
                           ),

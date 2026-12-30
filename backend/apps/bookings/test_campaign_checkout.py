@@ -1,4 +1,4 @@
-from datetime import timedelta
+from apps.bookings.testing import cover_services, visit_at_eleven
 from decimal import Decimal
 
 from django.test import TestCase
@@ -26,7 +26,7 @@ class CustomerCampaignCheckoutTests(TestCase):
             name="Campaign Checkout",
         )
         self.city = City.objects.create(
-            name="Campaign Checkout City",
+            name="Campaign Checkout City", booking_enabled=True,
             state="Rajasthan",
         )
         self.zone = Zone.objects.create(
@@ -95,6 +95,7 @@ class CustomerCampaignCheckoutTests(TestCase):
             pricing_snapshot={"line_total": "1180.00"},
         )
         self.client.force_authenticate(user=self.customer)
+        cover_services(self.service)
 
     def create_campaign(self, **overrides):
         values = {
@@ -116,7 +117,7 @@ class CustomerCampaignCheckoutTests(TestCase):
             {
                 "items": [{
                     "cart_item_id": self.cart_item.pk,
-                    "scheduled_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                    "scheduled_at": visit_at_eleven().isoformat(),
                 }],
             },
             format="json",

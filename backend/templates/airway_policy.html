@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if deletion %}Delete your account{% else %}Privacy policy{% endif %} | AIRway</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#f4f8fa;color:#182e40;font:1rem/1.65 system-ui,sans-serif}
+    main{max-width:46rem;margin:auto;padding:clamp(1rem,5vw,3rem);overflow-wrap:anywhere}
+    header,footer{border-bottom:1px solid #d6e3e9;padding:1rem 0}header{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+    strong,a{color:#00675c}header strong{font-size:1.4rem;letter-spacing:-.04em}
+    h1{font-size:clamp(2rem,6vw,2.8rem);line-height:1.1;letter-spacing:-.04em}h2{font-size:1.2rem;margin:2rem 0 .5rem}
+    p{margin:.5rem 0}aside{background:white;padding:1.2rem;border:1px solid #d6e3e9;border-radius:1rem;margin-top:1rem}
+    .action{display:inline-block;background:#00675c;color:white;border-radius:.65rem;text-decoration:none;padding:.8rem 1.2rem;margin:.5rem 0}
+    .draft{color:#84450d}a:focus-visible{outline:3px solid #136ad0;outline-offset:4px}
+  </style>
+</head>
+<body><main>
+  <header><strong>AIRway</strong>
+    {% if deletion %}<a href="{% url 'privacy' %}">Privacy policy</a>
+    {% else %}<a href="{% url 'delete-account' %}">Delete account</a>{% endif %}
+  </header>
+  {% if not approved %}<p class="draft">Draft for testing · Operator review pending</p>{% endif %}
+  {% if deletion %}
+    <h1>Delete your AIRway account</h1>
+    <p>One request covers both your customer and worker profiles. Uninstalling the app does not close the account.</p>
+    <aside>
+      <strong>Without the app</strong>
+      {% if contact %}
+        <p>Email us from your registered address or include your registered mobile number and ask us to delete your account. We will verify that it belongs to you.</p>
+        <a class="action" href="mailto:{{ contact|urlencode:"@" }}?subject=Delete%20my%20AIRway%20account">Request deletion by email</a>
+        <p>You can also write directly to {{ contact }}.</p>
+      {% else %}
+        <p>External requests are unavailable in this test environment.</p>
+      {% endif %}
+      <p>Never send a password, OTP, payment PIN, bank details or identity document by email.</p>
+    </aside>
+    <h2>In the app</h2>
+    <p>Go to Profile → Delete account, review your open items and submit your request. Support reviews it before closing the account.</p>
+    <h2>What happens next</h2>
+    <p>Open jobs, prepaid visits, disputes, wallet balances, payments, refunds or worker settlements may need attention first. You can still request deletion. Once processed, access ends and your live profile, device registrations, saved vehicles, favourites and saved payout destination are removed or cleared.</p>
+  {% else %}
+    <h1>AIRway privacy policy</h1>
+    <p>This notice covers customers booking home services and professionals providing them.</p>
+    <h2>Accounts and contact</h2>
+    <p>We use your name, phone or verified Google identity, email, preferences, profile photo and device notification token to sign you in, deliver updates and provide support. Firebase handles authentication and push delivery. SMS verification sends your phone number to Google for verification and abuse prevention.</p>
+    <h2>Addresses and live location</h2>
+    <p>We use saved addresses, map searches and selected pins to check coverage and arrange visits. Map and routing providers may receive searches and coordinates. A worker’s registered pin determines nearby offers. Assigned participants can see the details needed for a visit.</p>
+    <p>Workers can choose to send live coordinates to AIRway for the customer of an active job. Sharing can continue with the screen locked. Tap Stop or leave the job screen to end it. You can also revoke location access in device settings.</p>
+    <h2>Bookings, verification and payments</h2>
+    <p>We use service requests, photos, vehicle information, messages, ratings and complaints to fulfil bookings and resolve disputes. Worker applications may include identity documents, address, skills and bank details for verification and payouts. Authorised staff review these records. Payment and banking providers process payment or verification information. AIRway keeps transaction, refund, wallet and payout records.</p>
+    <h2>Your choices</h2>
+    <p>Use Profile to update your details, change notification preferences or <a href="{% url 'delete-account' %}">request account deletion</a>. Contact us for access, corrections or privacy questions.</p>
+  {% endif %}
+  <h2>Records we retain</h2>
+  <p>Booking records including service addresses, payment and settlement records, support history and verification documents can be retained for accounting, disputes, fraud prevention or legal obligations.</p>
+  {% if retention %}<p>{{ retention|linebreaksbr }}</p>{% endif %}
+  <footer>
+    {% if operator %}<strong>{{ operator }}</strong><p>{{ address }}</p>{% endif %}
+    {% if contact %}<a href="mailto:{{ contact|urlencode:"@" }}">{{ contact }}</a>{% endif %}
+  </footer>
+</main></body>
+</html>

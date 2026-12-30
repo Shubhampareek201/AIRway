@@ -14,6 +14,9 @@ from rest_framework.views import APIView
 from .models import WorkerPayoutBank, WorkerProfile
 
 
+# This module only implements synthetic lookup. A live key alone cannot verify a beneficiary.
+LIVE_VERIFICATION_AVAILABLE = False
+
 # Synthetic test records only. Never infer a holder from the worker's profile.
 _DEMO_ACCOUNTS = {
     ("DEMO0000001", "000000002411"): ("demo-01", "Aarav Sharma"),
@@ -23,7 +26,8 @@ _SALT = "workers.bank-confirmation.v1"
 
 
 def demo_enabled():
-    return settings.WORKER_BANK_DEMO and settings.RAZORPAY_KEY_ID.startswith("rzp_test_")
+    return (not getattr(settings, "AIRWAY_PRODUCTION", False)
+            and settings.WORKER_BANK_DEMO and settings.RAZORPAY_KEY_ID.startswith("rzp_test_"))
 
 
 def current_bank(worker):

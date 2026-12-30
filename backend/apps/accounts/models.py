@@ -67,6 +67,7 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
     )
     name = models.CharField(max_length=150, blank=True)
     email = models.EmailField(blank=True)
+    last_password_change = models.DateTimeField(null=True, editable=False)
     firebase_uid = models.CharField(max_length=128, unique=True, null=True, blank=True)
     gender = models.CharField(max_length=20, choices=Gender.choices, blank=True)
     photo = models.ImageField(upload_to="users/", blank=True)

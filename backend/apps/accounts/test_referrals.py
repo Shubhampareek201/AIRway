@@ -1,3 +1,5 @@
+from unittest.mock import patch
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -163,12 +165,18 @@ class CustomerReferralAPITests(APITestCase):
         self.assertFalse(WalletTransaction.objects.exists())
 
 
-    def test_registration_applies_referral_code_exactly_once(self):
+    @patch("apps.accounts.views.verify_firebase_token")
+    def test_registration_applies_referral_code_exactly_once(self, verify):
+        verify.return_value = {
+            "firebase": {"sign_in_provider": "phone"}, "phone_number": "+919876543212",
+            "auth_time": int(timezone.now().timestamp()),
+        }
         response = self.client.post(
             "/api/v1/auth/register/",
             {
                 "phone": "+919876543212",
                 "name": "Signup Referred",
+                "id_token": "verified-test-token",
                 "password": "StrongPass!234",
                 "confirm_password": "StrongPass!234",
                 "referral_code": self.referrer.referral_code,

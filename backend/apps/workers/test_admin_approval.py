@@ -71,6 +71,8 @@ class WorkerApprovalServiceTests(TestCase):
         )
 
     def make_eligible(self):
+        self.worker.latitude, self.worker.longitude = 24.93, 75.59
+        self.worker.save(update_fields=["latitude", "longitude"])
         self.add_verified_document(WorkerDocument.DocumentType.AADHAAR)
         self.add_verified_document(WorkerDocument.DocumentType.PHOTO)
         WorkerService.objects.create(worker=self.worker, service=self.service)
@@ -90,10 +92,10 @@ class WorkerApprovalServiceTests(TestCase):
         self.assertEqual(
             result["missing"],
             [
+                "Valid registered map pin for the 20 km service radius",
                 "Verified ID (Aadhaar or other ID)",
                 "Verified profile photograph",
                 "At least one active service in an active category",
-                "At least one active zone in an active city",
                 "At least one active working schedule",
             ],
         )

@@ -873,7 +873,9 @@ class CreateOrderView(APIView):
 
         with transaction.atomic():
             try:
-                booking = Booking.objects.select_for_update().select_related(
+                # A variant is optional. PostgreSQL cannot lock its outer join.
+                # Serialize checkout attempts on the booking itself.
+                booking = Booking.objects.select_for_update(of=("self",)).select_related(
                     "address", "service", "variant"
                 ).get(pk=booking_id, customer=request.user)
             except Booking.DoesNotExist:

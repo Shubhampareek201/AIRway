@@ -1,4 +1,7 @@
+import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'package:flutter/material.dart';
+import 'package:airway/core/storage/secure_session_storage.dart';
+import 'package:airway/features/auth/presentation/login_screen.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/auth/presentation/forgot_password_screen.dart';
@@ -84,10 +87,14 @@ class _AccountSecurityScreenState extends State<AccountSecurityScreen> {
         },
       );
       if (!mounted) return;
+      await PushNotificationService.forgetRegistration();
+      await SecureSessionStorage.clearSession();
+      if (!mounted) return;
       _oldPassword.clear();
       _newPassword.clear();
       _confirmPassword.clear();
-      _message(AirwayText.tr('Password changed successfully.', 'पासवर्ड सफलतापूर्वक बदल दिया गया।'));
+      _message(AirwayText.tr('Password changed. Please sign in again.', 'पासवर्ड बदल गया। फिर लॉगिन करें।'));
+      Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => const LoginScreen()), (_) => false);
     } catch (error) {
       if (!mounted) return;
       _message(error.toString().replaceFirst('Exception: ', ''));

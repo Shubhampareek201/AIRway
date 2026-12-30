@@ -18,7 +18,6 @@ from .views import (
     FirebaseLoginView,
     FavoriteServiceListCreateView,
     FavoriteServiceDetailView,
-    ForgotPasswordView,
     GeoapifyAutocompleteView,
     PinCoverageView,
     LocationReverseView,
@@ -32,7 +31,6 @@ from .views import (
     CustomerVehicleListCreateView,
     CustomerVehicleDetailView,
     SetDefaultCustomerVehicleView,
-    VerifyForgotOTPView,
     ZoneListView,
 )
 
@@ -48,8 +46,6 @@ urlpatterns = [
     path("legal-consent/", LegalConsentView.as_view(), name="legal-consent"),
     path("delete-account/", AccountDeletionRequestView.as_view(), name="account-deletion-request"),
     path("change-password/", ChangePasswordView.as_view(), name="change-password"),
-    path("forgot-password/", ForgotPasswordView.as_view(), name="forgot-password"),
-    path("verify-otp/", VerifyForgotOTPView.as_view(), name="verify-otp"),
     path("reset-password/", ResetPasswordView.as_view(), name="reset-password"),
     path(
         "firebase-login/",

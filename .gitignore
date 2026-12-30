@@ -47,3 +47,13 @@ backend/AIRway_diagnostics.txt
 
 # Temporary configuration backups
 *.backup
+*.jks
+*.keystore
+*.p12
+*.dump
+*.aab
+*.apk
+*firebase-adminsdk*.json
+**/key.properties
+**/play-service-account*.json
+backend/staticfiles/

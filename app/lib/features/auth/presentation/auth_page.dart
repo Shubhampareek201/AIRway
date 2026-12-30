@@ -270,8 +270,8 @@ class _AuthPasswordFieldState extends State<AuthPasswordField> {
         if (widget.match != null && widget.match!.text != value) {
           return t('Passwords do not match.', 'पासवर्ड मेल नहीं खाते।');
         }
-        return (value?.length ?? 0) < 6
-            ? t('Use at least 6 characters.', 'कम से कम 6 अक्षर रखें।') : null;
+        return (value?.length ?? 0) < 8
+            ? t('Use at least 8 characters.', 'कम से कम 8 अक्षर रखें।') : null;
       },
     );
   }

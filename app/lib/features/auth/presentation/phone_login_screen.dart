@@ -6,9 +6,13 @@ import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
 import 'auth_page.dart';
+import 'reset_password_screen.dart';
+
+enum PhonePurpose { signIn, registration, reset }
 
 class PhoneLoginScreen extends StatefulWidget {
-  const PhoneLoginScreen({super.key, this.initialPhone = ''});
+  const PhoneLoginScreen({super.key, this.initialPhone = '', this.purpose = PhonePurpose.signIn});
+  final PhonePurpose purpose;
   final String initialPhone;
 
   @override
@@ -19,7 +23,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
   late final _phoneController = TextEditingController(text: widget.initialPhone);
   final _otpController = TextEditingController();
   final _referralCodeController = TextEditingController();
-  final _auth = FirebaseAuth.instance;
+  late final _auth = FirebaseAuth.instance;
 
   final _form = GlobalKey<FormState>();
   bool _loading = false;
@@ -59,6 +63,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       _verificationId = null;
       _resendToken = null;
       _verifiedUser = null;
+      _verifying = false;
       _needsAccount = false;
       _termsAccepted = false;
       _privacyAccepted = false;
@@ -72,6 +77,10 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
     if (_loading || (!resend && !_form.currentState!.validate())) return;
     FocusScope.of(context).unfocus();
     final number = _phoneController.text.trim();
+    if (widget.purpose == PhonePurpose.registration && number != widget.initialPhone) {
+      _failed(AirwayText.tr('Go back to change your registration number.', 'नंबर बदलने के लिए वापस जाएँ।'));
+      return;
+    }
     final request = ++_request;
     // Firebase callbacks may arrive after the user has changed numbers.
     bool active() => mounted && request == _request && !_verifying && _verifiedUser == null;
@@ -169,6 +178,25 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
         _failed(AirwayText.tr('Verify your number again.', 'अपना नंबर दोबारा सत्यापित करें।'));
         return;
       }
+      if (widget.purpose != PhonePurpose.signIn) {
+        // Only the recent SMS proof is needed, never a persistent Firebase login.
+        await _auth.signOut();
+        if (!mounted) return;
+      }
+      if (widget.purpose == PhonePurpose.registration) {
+        Navigator.of(context).pop(token);
+        return;
+      }
+      if (widget.purpose == PhonePurpose.reset) {
+        await Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => ResetPasswordScreen(phone: user.phoneNumber!, idToken: token),
+        ));
+        if (mounted) {
+          setState(() => _loading = false);
+          _changeNumber();
+        }
+        return;
+      }
       final code = _referralCodeController.text.trim();
       final response = await AuthApi.firebaseLogin(
         idToken: token,
@@ -225,7 +253,11 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       action = t('Verify OTP', 'OTP सत्यापित करें');
       submit = _verifyOtp;
     } else {
-      title = t('SMS sign-in', 'SMS से लॉगिन');
+      title = switch (widget.purpose) {
+        PhonePurpose.reset => t('Reset password', 'पासवर्ड रीसेट करें'),
+        PhonePurpose.registration => t('Confirm your number', 'नंबर की पुष्टि करें'),
+        _ => t('SMS sign-in', 'SMS से लॉगिन'),
+      };
       hint = t('Enter your mobile number to receive a one-time code.', 'OTP पाने के लिए अपना मोबाइल नंबर दर्ज करें।');
       action = t('Send OTP', 'OTP भेजें');
       submit = _sendOtp;
@@ -234,6 +266,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       title: title,
       hint: hint,
       step: verified ? null : (sent ? 2 : 1),
+      totalSteps: widget.purpose == PhonePurpose.reset ? 3 : 2,
       children: [
         if (!verified)
           Form(
@@ -241,7 +274,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
             child: AuthNumberField(
               key: ValueKey((sent, _codeVersion)),
               controller: sent ? _otpController : _phoneController,
-              busy: _loading,
+              busy: _loading || (!sent && widget.purpose == PhonePurpose.registration),
               otp: sent,
               submit: submit,
             ),
@@ -274,7 +307,13 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
           ),
         if (sent || verified)
           TextButton(
-            onPressed: _loading ? null : _changeNumber,
+            onPressed: _loading ? null : () {
+              if (widget.purpose == PhonePurpose.registration) {
+                Navigator.pop(context);
+              } else {
+                _changeNumber();
+              }
+            },
             child: Text(t('Change mobile number', 'मोबाइल नंबर बदलें')),
           )
         else

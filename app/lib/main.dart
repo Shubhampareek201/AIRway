@@ -10,14 +10,83 @@ import 'package:airway/firebase_options.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  runApp(const AirwayStartup());
+}
+
+Future<void> _initialize() async {
   await AirwayLocale.initialize();
 
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
   PushNotificationService.registerBackgroundHandler();
+}
 
-  runApp(const AirwayApp());
+class AirwayStartup extends StatefulWidget {
+  const AirwayStartup({super.key, this.initialize = _initialize});
+
+  final Future<void> Function() initialize;
+
+  @override
+  State<AirwayStartup> createState() => _AirwayStartupState();
+}
+
+class _AirwayStartupState extends State<AirwayStartup> {
+  late Future<bool> _ready = _tryStart();
+
+  Future<bool> _tryStart() async {
+    try {
+      await widget.initialize().timeout(const Duration(seconds: 20));
+      return true;
+    } catch (_) {
+      // Always handle failures immediately, including before the next frame.
+      return false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<bool>(
+      future: _ready,
+      builder: (context, state) {
+        if (state.connectionState == ConnectionState.done && state.data == true) {
+          return const AirwayApp();
+        }
+        final failed = state.connectionState == ConnectionState.done;
+        final hindi = AirwayLocale.current.languageCode == 'hi';
+        return MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AirwayTheme.light,
+          home: Scaffold(
+            body: SafeArea(child: Center(child: SingleChildScrollView(
+              padding: const EdgeInsets.all(28),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (failed) ...[
+                  const Icon(Icons.cloud_off_rounded, size: 42),
+                  const SizedBox(height: 16),
+                  Text(hindi ? 'AIRway शुरू नहीं हो पाया। कृपया फिर से कोशिश करें।'
+                      : 'AIRway couldn’t start. Please try again.',
+                      textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () {
+                      final attempt = _tryStart();
+                      setState(() {
+                        _ready = attempt;
+                      });
+                    },
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: Text(hindi ? 'फिर से कोशिश करें' : 'Retry'),
+                  ),
+                ] else
+                  const CircularProgressIndicator.adaptive(),
+              ]),
+            ))),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class AirwayApp extends StatelessWidget {

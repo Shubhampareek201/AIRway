@@ -46,6 +46,38 @@ def get_account_deletion_obligations(user):
         status__in=(PaymentRefund.Status.PROCESSING, PaymentRefund.Status.PENDING),
     ).exists()
 
+    if worker_profile is not None:
+        from apps.finance.services import get_worker_cod_remittance_due, get_worker_recovery_due
+        from apps.workers.models import (
+            WorkerEarning, WorkerRewardWallet, WorkerRewardWithdrawal, WorkerWithdrawalRequest,
+        )
+
+        has_financial_obligations = has_financial_obligations or (
+            WorkerEarning.objects.filter(worker=worker_profile, status__in=(
+                WorkerEarning.Status.PENDING, WorkerEarning.Status.ON_HOLD,
+                WorkerEarning.Status.RESERVED, WorkerEarning.Status.AVAILABLE,
+            )).exists()
+            or WorkerWithdrawalRequest.objects.filter(
+                worker=worker_profile, status=WorkerWithdrawalRequest.Status.PENDING,
+            ).exists()
+            or WorkerRewardWallet.objects.filter(worker=worker_profile, balance__gt=0).exists()
+            or WorkerRewardWithdrawal.objects.filter(worker=worker_profile, status__in=(
+                WorkerRewardWithdrawal.Status.PENDING, WorkerRewardWithdrawal.Status.APPROVED,
+            )).exists()
+            or get_worker_cod_remittance_due(worker_id=worker_profile.pk) > 0
+            or get_worker_recovery_due(worker_id=worker_profile.pk) > 0
+        )
+
+    from apps.bookings.models import RecurringWashPlan, RecurringWashVisit
+    prepaid = RecurringWashPlan.objects.filter(customer=user)
+    has_financial_obligations = has_financial_obligations or prepaid.filter(
+        status=RecurringWashPlan.Status.PAID_PENDING_SETUP,
+    ).exists() or prepaid.filter(
+        status=RecurringWashPlan.Status.ACTIVE,
+        visits__status__in=(RecurringWashVisit.Status.PENDING_SETUP,
+                            RecurringWashVisit.Status.BOOKED, RecurringWashVisit.Status.IN_PROGRESS),
+    ).exists()
+
     return {
         "has_active_bookings": bool(active_booking_ids),
         "active_booking_count": len(active_booking_ids),

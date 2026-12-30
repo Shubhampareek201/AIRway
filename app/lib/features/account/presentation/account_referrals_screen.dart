@@ -175,7 +175,7 @@ class _AccountReferralsScreenState extends State<AccountReferralsScreen> {
                                       ? null
                                       : () async {
                                           await Clipboard.setData(ClipboardData(text: code));
-                                          if (mounted) {
+                                          if (context.mounted) {
                                             ScaffoldMessenger.of(context).showSnackBar(
                                               SnackBar(content: Text(t('Referral code copied.', 'रेफ़रल कोड कॉपी हो गया।'))),
                                             );

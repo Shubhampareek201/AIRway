@@ -22,7 +22,6 @@ class CustomerCartScreen extends StatefulWidget {
 
 class _CustomerCartScreenState extends State<CustomerCartScreen> {
   static const accent = AirwayColors.primary;
-  static const ink = AirwayColors.text;
   static const sub = CustomerUi.sub;
   static const bg = AirwayColors.background;
   static const pale = AirwayColors.primarySoft;

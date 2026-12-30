@@ -1,4 +1,5 @@
 from django.contrib import admin, messages
+from django.db import transaction
 from django.utils import timezone
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from unfold.admin import ModelAdmin, TabularInline
@@ -90,6 +91,7 @@ class AccountDeletionRequestAdmin(ModelAdmin):
     search_fields = ("user__phone", "user__name")
     readonly_fields = ("user", "created_at", "updated_at", "has_active_bookings", "has_financial_obligations", "active_booking_count")
 
+    @transaction.atomic
     def save_model(self, request, obj, form, change):
         if obj.status == AccountDeletionRequest.Status.COMPLETED:
             from .deletion import get_account_deletion_obligations
@@ -104,7 +106,7 @@ class AccountDeletionRequestAdmin(ModelAdmin):
                     (
                         "Resolve active bookings or disputes before closing this account."
                         if obligations["has_active_bookings"]
-                        else "Settle wallet funds, pending payments or refunds before closing this account."
+                        else "Resolve prepaid visits, wallet funds, payments, refunds, worker cash and payouts first."
                     ),
                 )
                 super().save_model(request, obj, form, change)
@@ -168,7 +170,7 @@ class AccountDeletionRequestAdmin(ModelAdmin):
                     photo_file = photo_document.file
                     photo_document.delete()
                     if photo_file:
-                        photo_file.delete(save=False)
+                        transaction.on_commit(lambda f=photo_file: f.delete(save=False), robust=True)
 
             user.is_active = False
             user.set_unusable_password()
@@ -186,7 +188,7 @@ class AccountDeletionRequestAdmin(ModelAdmin):
                 "photo", "updated_at",
             ])
             if old_photo:
-                old_photo.delete(save=False)
+                transaction.on_commit(lambda: old_photo.delete(save=False), robust=True)
             obj.reviewed_at = timezone.now()
         elif obj.status in (
             AccountDeletionRequest.Status.REJECTED,

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
+
 class AuthApiException implements Exception {
   const AuthApiException(this.message);
 
@@ -17,12 +19,13 @@ class AuthApi {
 
   static const String baseUrl = String.fromEnvironment(
     'AIRWAY_API_BASE_URL',
-    defaultValue: 'http://192.168.1.4:8000',
+    defaultValue: kReleaseMode ? '' : 'http://192.168.1.4:8000',
   );
 
   static Future<Map<String, dynamic>> register({
     required String phone,
     required String name,
+    required String idToken,
     required String password,
     required String confirmPassword,
     String? email,
@@ -41,6 +44,7 @@ class AuthApi {
       final body = utf8.encode(
         jsonEncode({
           'phone': phone,
+          'id_token': idToken,
           'name': name,
           'password': password,
           'confirm_password': confirmPassword,
@@ -142,98 +146,9 @@ class AuthApi {
     }
   }
 
-  static Future<Map<String, dynamic>> forgotPassword({
-    required String phone,
-  }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-
-    try {
-      final request = await client.postUrl(
-        Uri.parse('$baseUrl/api/v1/auth/forgot-password/'),
-      );
-
-      final body = utf8.encode(jsonEncode({'phone': phone}));
-
-      request.headers.contentType = ContentType.json;
-      request.contentLength = body.length;
-      request.add(body);
-
-      final response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
-
-      final responseBody = await utf8.decoder.bind(response).join();
-      final decoded = jsonDecode(responseBody);
-
-      if (decoded is! Map<String, dynamic>) {
-        throw const AuthApiException('Unexpected server response.');
-      }
-
-      if (response.statusCode != HttpStatus.ok) {
-        throw AuthApiException(decoded['error']?.toString() ?? 'Failed to send OTP.');
-      }
-
-      return decoded;
-    } on SocketException {
-      throw const AuthApiException('Cannot connect to AIRway server.');
-    } on TimeoutException {
-      throw const AuthApiException('AIRway server did not respond in time.');
-    } on FormatException {
-      throw const AuthApiException('Invalid response from AIRway server.');
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  static Future<Map<String, dynamic>> verifyOtp({
-    required String phone,
-    required String otp,
-  }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-
-    try {
-      final request = await client.postUrl(
-        Uri.parse('$baseUrl/api/v1/auth/verify-otp/'),
-      );
-
-      final body = utf8.encode(jsonEncode({'phone': phone, 'otp': otp, 'purpose': 'forgot_password'}));
-
-      request.headers.contentType = ContentType.json;
-      request.contentLength = body.length;
-      request.add(body);
-
-      final response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
-
-      final responseBody = await utf8.decoder.bind(response).join();
-      final decoded = jsonDecode(responseBody);
-
-      if (decoded is! Map<String, dynamic>) {
-        throw const AuthApiException('Unexpected server response.');
-      }
-
-      if (response.statusCode != HttpStatus.ok) {
-        throw AuthApiException(decoded['error']?.toString() ?? 'OTP verification failed.');
-      }
-
-      return decoded;
-    } on SocketException {
-      throw const AuthApiException('Cannot connect to AIRway server.');
-    } on TimeoutException {
-      throw const AuthApiException('AIRway server did not respond in time.');
-    } on FormatException {
-      throw const AuthApiException('Invalid response from AIRway server.');
-    } finally {
-      client.close(force: true);
-    }
-  }
-
   static Future<Map<String, dynamic>> resetPassword({
     required String phone,
-    required String otp,
+    required String idToken,
     required String newPassword,
     required String confirmNewPassword,
   }) async {
@@ -247,7 +162,7 @@ class AuthApi {
 
       final body = utf8.encode(jsonEncode({
         'phone': phone,
-        'otp': otp,
+        'id_token': idToken,
         'new_password': newPassword,
         'confirm_new_password': confirmNewPassword,
       }));
@@ -268,7 +183,7 @@ class AuthApi {
       }
 
       if (response.statusCode != HttpStatus.ok) {
-        throw AuthApiException(decoded['error']?.toString() ?? 'Password reset failed.');
+        throw AuthApiException((decoded['error'] ?? decoded['detail'])?.toString() ?? 'Password reset failed.');
       }
 
       return decoded;

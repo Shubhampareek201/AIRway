@@ -52,7 +52,7 @@ def send_push_notification(user, title, body="", data=None, channel_id="airway_g
                     channel_id=channel_id,
                     sound="default",
                     priority="max",
-                    visibility="public",
+                    visibility="private",
                     tag=offer_tag,
                 ),
             ),
@@ -73,11 +73,11 @@ def send_push_notification(user, title, body="", data=None, channel_id="airway_g
             if result.success:
                 continue
             error_code = getattr(result.exception, "code", "")
-            if error_code in (
+            if isinstance(result.exception, messaging.UnregisteredError) or error_code in (
                 "messaging/registration-token-not-registered",
                 "messaging/invalid-registration-token",
             ):
-                DeviceToken.objects.filter(token=tokens[index]).delete()
+                DeviceToken.objects.filter(user=user, token=tokens[index]).delete()
         return response.success_count
     except Exception:
         logger.exception("Firebase push delivery failed for user %s", user.pk)
