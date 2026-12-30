@@ -379,6 +379,8 @@ class WorkerProfileAdmin(ModelAdmin):
             return
 
         context = {
+            **self.admin_site.each_context(request),
+            "opts": self.model._meta,
             "title": "Confirm worker rejection",
             "objects": queryset,
             "count": queryset.count(),

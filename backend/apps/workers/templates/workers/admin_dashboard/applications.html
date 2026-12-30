@@ -1,10 +1,33 @@
 {% extends "workers/admin_dashboard/base.html" %}
-{% block title %}Worker applications · AIRway Admin{% endblock %}
-{% block content %}
-<div class="page-head"><div><div class="eyebrow">People / Workers</div><h1>Worker applications</h1><div class="muted">Review applications, verify identity documents and manage worker status.</div></div></div>
-<div class="panel"><div class="panel-head"><div><h2>Applications <span class="muted">({{ workers|length }} shown)</span></h2></div><form method="get" class="toolbar"><input class="field" type="search" name="q" value="{{ query }}" placeholder="Search name, phone, email"><select class="field" name="status" onchange="this.form.submit()"><option value="pending" {% if status_filter == 'pending' %}selected{% endif %}>Pending</option><option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option><option value="rejected" {% if status_filter == 'rejected' %}selected{% endif %}>Rejected</option><option value="suspended" {% if status_filter == 'suspended' %}selected{% endif %}>Suspended</option><option value="all" {% if status_filter == 'all' %}selected{% endif %}>All statuses</option></select><button class="btn btn-primary" type="submit">Search</button></form></div>
-<div class="table-wrap"><table><thead><tr><th>Worker</th><th>Contact</th><th>Services</th><th>Registered base</th><th>Documents</th><th>Status</th><th>Applied</th><th></th></tr></thead><tbody>
-{% for worker in workers %}<tr><td><span class="person">{{ worker.user.name|default:"Name not provided" }}</span><span class="subline">#{{ worker.pk }} · {{ worker.get_gender_display|default:"Gender not specified" }}</span></td><td>{{ worker.user.phone|default:"—" }}<span class="subline">{{ worker.user.email|default:"No email" }}</span></td><td>{% for link in worker.worker_services.all %}{{ link.service.title }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</td><td>{{ worker.registered_base_label }}</td><td>{{ worker.documents.count }} file(s)</td><td><span class="pill {{ worker.status }}">{{ worker.get_status_display }}</span></td><td>{{ worker.created_at|date:"d M Y" }}</td><td><a class="btn btn-light" href="{% url 'admin_dashboard:application_detail' worker.pk %}">Review →</a></td></tr>
-{% empty %}<tr><td colspan="8" class="empty">No applications match these filters.</td></tr>{% endfor %}
-</tbody></table></div></div>
+{% block workspace %}
+<div class="aw-heading">
+    <div><span class="aw-kicker">People</span><h2>Worker applications</h2></div>
+    <a class="aw-link" href="{% url 'admin:workers_workerprofile_changelist' %}">Manage worker profiles →</a>
+</div>
+<div class="aw-panel">
+    <form method="get" class="aw-filters aw-pad">
+        <label>Find a worker
+            <input name="q" type="search" value="{{ query }}" placeholder="Name, phone or email" autocomplete="off">
+        </label>
+        <label>Status
+            <select name="status">
+                {% for value, name in statuses %}<option value="{{ value }}" {% if value == status_filter %}selected{% endif %}>{{ name }}</option>{% endfor %}
+                <option value="all" {% if status_filter == "all" %}selected{% endif %}>All statuses</option>
+            </select>
+        </label>
+        <button class="aw-btn aw-primary" type="submit">Search</button>
+        {% if query or status_filter != "pending" %}<a class="aw-btn" href="{% url 'admin_dashboard:applications' %}">Reset</a>{% endif %}
+    </form>
+    <div class="aw-caption">
+        {{ workers.paginator.count }} result{{ workers.paginator.count|pluralize }} · {% if status_filter == "pending" %}Oldest first{% else %}Newest first{% endif %}
+    </div>
+    {% include "workers/admin_dashboard/worker_rows.html" %}
+    {% if workers.has_other_pages %}
+        <nav aria-label="Application pages" class="aw-row">
+            {% if workers.has_previous %}<a class="aw-btn" href="{% querystring page=workers.previous_page_number %}">← Previous</a>{% endif %}
+            <span>Page {{ workers.number }} of {{ workers.paginator.num_pages }}</span>
+            {% if workers.has_next %}<a class="aw-btn" href="{% querystring page=workers.next_page_number %}">Next →</a>{% endif %}
+        </nav>
+    {% endif %}
+</div>
 {% endblock %}

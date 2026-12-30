@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 
+from config.admin_theme import UNFOLD
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = "test-secret-key-for-pytesting-12345"
@@ -48,7 +50,7 @@ ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [{
     'BACKEND': 'django.template.backends.django.DjangoTemplates',
-    'DIRS': [],
+    'DIRS': [BASE_DIR / 'templates'],
     'APP_DIRS': True,
     'OPTIONS': {
         'context_processors': [

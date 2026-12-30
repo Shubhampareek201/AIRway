@@ -1,0 +1,20 @@
+{% extends "admin/change_list.html" %}
+{% block content %}
+{% if not is_popup %}
+    <div class="aw-list-head" data-model="{{ opts.label_lower }}">
+        <div>
+            <h2>{{ opts.verbose_name_plural|capfirst }}</h2>
+            <span>{{ cl.result_count }} result{{ cl.result_count|pluralize }}{% if cl.query %} for “{{ cl.query }}”{% endif %}</span>
+        </div>
+        <div class="aw-actions">
+            {% if opts.label_lower == 'workers.workerprofile' and request.user.is_superuser %}
+                <a class="aw-btn" href="{% url 'admin_dashboard:applications' %}">Review applications</a>
+            {% elif opts.label_lower == 'catalog.service' %}
+                <a class="aw-btn" href="{% url 'admin:catalog_service_profitability_report' %}">Service profitability report</a>
+            {% endif %}
+            <button type="button" class="aw-btn" data-columns aria-controls="result_list" hidden>All columns</button>
+        </div>
+    </div>
+{% endif %}
+{{ block.super }}
+{% endblock %}

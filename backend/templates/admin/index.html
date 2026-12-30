@@ -1,0 +1,69 @@
+{% extends "admin/base_site.html" %}
+{% load airway_console log %}
+{% block title %}Overview · AIRway Admin{% endblock %}
+{% block content %}
+{% console_home as home %}
+<div class="aw-page">
+    <div class="aw-heading">
+        <div><span class="aw-kicker">{% now "l, j F Y" %}</span><h2>Operations overview</h2></div>
+        {% if home.queue %}
+            <span class="aw-badge {% if home.total %}pending{% else %}approved{% endif %}">
+                {% if home.total %}{{ home.total }} pending item{{ home.total|pluralize }}{% else %}All queues clear{% endif %}
+            </span>
+        {% endif %}
+    </div>
+    <div class="aw-home">
+        {% if home.queue %}
+            <section class="aw-panel aw-attention">
+                <div class="aw-panel-head">
+                    <h3>Needs attention</h3>
+                    <span class="material-symbols-outlined" aria-hidden="true">inbox</span>
+                </div>
+                {% for task in home.queue %}
+                    <a class="aw-task {% if task.count %}aw-waiting{% endif %}" href="{{ task.url }}">
+                        <span class="material-symbols-outlined" aria-hidden="true">{{ task.icon }}</span>
+                        <span>{{ task.title }}</span>
+                        <strong>{{ task.count }}</strong>
+                        <span class="material-symbols-outlined aw-arrow" aria-hidden="true">chevron_right</span>
+                    </a>
+                {% endfor %}
+            </section>
+        {% endif %}
+        {% if home.shortcuts %}
+            <section class="aw-tools">
+                <h3>Quick access</h3>
+                <div class="aw-grid">
+                    {% for tool in home.shortcuts %}
+                        <a href="{{ tool.url }}" class="aw-tile">
+                            <span class="aw-icon material-symbols-outlined" aria-hidden="true">{{ tool.icon }}</span>
+                            <div><strong>{{ tool.title }}</strong><small>{{ tool.hint }}</small></div>
+                        </a>
+                    {% endfor %}
+                </div>
+            </section>
+        {% else %}
+            <section class="aw-panel aw-pad">
+                <h3>Your tools</h3>
+                {% for app in app_list %}
+                    <a class="aw-task" href="{{ app.app_url }}">{{ app.name }}</a>
+                {% empty %}
+                    <p class="aw-muted">No tools have been assigned to this account.</p>
+                {% endfor %}
+            </section>
+        {% endif %}
+    </div>
+    {% get_admin_log 6 as recent for_user user %}
+    <details class="aw-panel aw-recent">
+        <summary><span class="material-symbols-outlined" aria-hidden="true">history</span> My recent changes
+            <span class="material-symbols-outlined aw-chevron" aria-hidden="true">expand_more</span>
+        </summary>
+        {% for entry in recent %}
+            <div class="aw-row">
+                <div>{% if entry.is_deletion %}Deleted{% elif entry.is_addition %}Added{% else %}Updated{% endif %}
+                {% if entry.get_admin_url and not entry.is_deletion %}<a href="{{ entry.get_admin_url }}">{{ entry.object_repr }}</a>{% else %}{{ entry.object_repr }}{% endif %}</div>
+                <small>{{ entry.action_time|date:"j M Y, g:i a" }}</small>
+            </div>
+        {% empty %}<p class="aw-empty">Your recent changes will appear here.</p>{% endfor %}
+    </details>
+</div>
+{% endblock %}

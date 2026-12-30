@@ -1,38 +1,41 @@
 {% extends "admin/base_site.html" %}
 {% load i18n %}
 {% block content %}
-<div id="content-main">
-  <p>Completed bookings only. Date filters use the booking completion date; bookings without a completion timestamp are excluded when a date range is applied. Actual contribution uses recorded finance data and excludes pass-through tax. Estimates use each booking's saved customer subtotal and worker payout snapshot with the service's <strong>current</strong> cost assumptions. Historical cost assumptions are not stored on legacy bookings, so this is not a reconstructed historical forecast.</p>
+<div id="content-main" class="aw-page aw-report">
+  <div class="aw-heading"><div><a class="aw-link" href="{{ service_changelist_url }}">← Services</a><h2>Service profitability</h2></div></div>
+  <details class="aw-panel"><summary>How contribution is calculated <span class="material-symbols-outlined aw-chevron" aria-hidden="true">expand_more</span></summary>
+  <p class="aw-pad">Completed bookings only. Date filters use the booking completion date; bookings without a completion timestamp are excluded when a date range is applied. Actual contribution uses recorded finance data and excludes pass-through tax. Estimates use each booking's saved customer subtotal and worker payout snapshot with the service's <strong>current</strong> cost assumptions. Historical cost assumptions are not stored on legacy bookings, so this is not a reconstructed historical forecast.</p></details>
   {% if date_error %}<p class="errornote">{{ date_error }}</p>{% endif %}
-  <form method="get" class="module aligned">
-    <div class="form-row">
-      <label for="id_start_date">Completed from</label>
-      <input type="date" id="id_start_date" name="start_date" value="{{ start_date }}">
-      <label for="id_end_date">Completed to</label>
-      <input type="date" id="id_end_date" name="end_date" value="{{ end_date }}">
-    </div>
-    <div class="form-row">
-      <label for="id_category">Category</label>
+  <form method="get" class="aw-panel aw-filters aw-pad">
+
+      <label for="id_start_date">Completed from
+      <input type="date" id="id_start_date" name="start_date" value="{{ start_date }}"></label>
+      <label for="id_end_date">Completed to
+      <input type="date" id="id_end_date" name="end_date" value="{{ end_date }}"></label>
+
+
+      <label for="id_category">Category
       <select id="id_category" name="category">
         <option value="">All categories</option>
         {% for category in categories %}
           <option value="{{ category.pk }}" {% if selected_category == category.pk|stringformat:"s" %}selected{% endif %}>{{ category.title }}</option>
         {% endfor %}
-      </select>
-      <label for="id_service">Service</label>
+      </select></label>
+      <label for="id_service">Service
       <select id="id_service" name="service">
         <option value="">All services</option>
         {% for service in services %}
           <option value="{{ service.pk }}" {% if selected_service == service.pk|stringformat:"s" %}selected{% endif %}>{{ service.title }}</option>
         {% endfor %}
-      </select>
-    </div>
-    <div class="submit-row"><input type="submit" value="Apply filters" class="default"></div>
+      </select></label>
+
+    <button type="submit" class="aw-btn aw-primary">Apply filters</button>
+    <a class="aw-btn" href="{{ report_url }}">Reset</a>
   </form>
 
-  <div class="module">
-    <h2>Category profitability</h2>
-    <table>
+  <div class="aw-panel">
+    <h3 class="aw-panel-head">Category profitability</h3>
+    <div class="aw-table" tabindex="0"><table>
       <thead><tr><th>Category</th><th>Completed</th><th>Finance complete</th><th>Finance incomplete</th><th>Estimated count</th><th>Comparable count</th><th>Actual contribution</th><th>Estimated total</th><th>Average actual</th><th>Average estimated</th><th>Variance (comparable)</th><th>Profitability</th></tr></thead>
       <tbody>
         {% for row in category_rows %}
@@ -54,12 +57,12 @@
           <tr><td colspan="12">No completed bookings match these filters.</td></tr>
         {% endfor %}
       </tbody>
-    </table>
+    </table></div>
   </div>
 
-  <div class="module">
-    <h2>Service profitability</h2>
-    <table>
+  <div class="aw-panel">
+    <h3 class="aw-panel-head">Service profitability</h3>
+    <div class="aw-table" tabindex="0"><table>
       <thead><tr><th>Category</th><th>Service</th><th>Completed</th><th>Finance complete</th><th>Finance incomplete</th><th>Estimated count</th><th>Comparable count</th><th>Actual total</th><th>Estimated total</th><th>Average actual</th><th>Average estimated</th><th>Variance (comparable)</th><th>Profitability</th></tr></thead>
       <tbody>
         {% for row in service_rows %}
@@ -82,8 +85,8 @@
           <tr><td colspan="13">No completed bookings match these filters.</td></tr>
         {% endfor %}
       </tbody>
-    </table>
+    </table></div>
   </div>
-  <p><a href="{{ service_changelist_url }}">Back to services</a></p>
+  <p><a class="aw-link" href="{{ service_changelist_url }}">Back to services</a></p>
 </div>
 {% endblock %}

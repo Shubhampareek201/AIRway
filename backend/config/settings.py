@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 import os
 from pathlib import Path
 
+from config.admin_theme import UNFOLD
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -88,7 +90,7 @@ ROOT_URLCONF = 'config.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -215,44 +217,3 @@ UNPAID_CHECKOUT_TIMEOUT_MINUTES = int(os.environ.get('UNPAID_CHECKOUT_TIMEOUT_MI
 DISPATCH_BATCH_SIZE = int(os.environ.get('DISPATCH_BATCH_SIZE', '5'))
 DISPATCH_MAX_RETRY_BATCHES = int(os.environ.get('DISPATCH_MAX_RETRY_BATCHES', '3'))
 OFFER_EXPIRY_MINUTES = int(os.environ.get('OFFER_EXPIRY_MINUTES', '30'))
-
-# Django Unfold: keep a clear route back to the AIRway operations dashboard.
-from django.urls import reverse_lazy
-
-UNFOLD = {
-    "SITE_TITLE": "AIRway Advanced Admin",
-    "SITE_HEADER": "AIRway",
-    "SITE_SUBHEADER": "Advanced administration",
-    "SITE_URL": "/control/",
-    "SITE_DROPDOWN": [
-        {
-            "title": "AIRway Operations Dashboard",
-            "icon": "dashboard",
-            "link": reverse_lazy("admin_dashboard:dashboard"),
-        },
-    ],
-    "SIDEBAR": {
-        "show_search": True,
-        "show_all_applications": True,
-        "navigation": [
-            {
-                "title": "AIRway Workspace",
-                "separator": True,
-                "collapsible": False,
-                "items": [
-                    {
-                        "title": "Back to Operations Dashboard",
-                        "icon": "arrow_back",
-                        "link": reverse_lazy("admin_dashboard:dashboard"),
-                        "permission": lambda request: (
-                            request.user.is_authenticated
-                            and request.user.is_active
-                            and request.user.is_staff
-                            and request.user.is_superuser
-                        ),
-                    },
-                ],
-            },
-        ],
-    },
-}

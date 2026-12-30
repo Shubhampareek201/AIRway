@@ -1,0 +1,16 @@
+{% extends "admin/base_site.html" %}
+{% load airway_console %}
+{% block content %}
+{% console_app as tools %}
+<div class="aw-page">
+    <div class="aw-heading"><div><a href="{% url 'admin:index' %}" class="aw-link">← Overview</a><h2>{{ app_list.0.name }}</h2></div></div>
+    <div class="aw-grid">
+        {% for tool in tools %}
+            <div class="aw-panel aw-row">
+                <a class="aw-link" href="{{ tool.url }}">{{ tool.title }}</a>
+                {% if tool.add_url and tool.add_url != tool.url %}<a class="aw-btn" href="{{ tool.add_url }}">Add</a>{% endif %}
+            </div>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}

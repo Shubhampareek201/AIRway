@@ -1,0 +1,47 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Sign in · AIRway Admin</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="robots" content="noindex,nofollow">
+    <link rel="stylesheet" href="{% static 'unfold/fonts/inter/styles.css' %}">
+    <link rel="stylesheet" href="{% static 'core/console/workspace.css' %}">
+    <script src="{% static 'core/console/workspace.js' %}" defer></script>
+    {% if form %}{{ form.media }}{% endif %}
+</head>
+<body class="aw-auth">
+    <main>
+        {% include "console/brand.html" %}
+        <section class="aw-login">
+            <h1>Welcome back</h1>
+            <p>{% block intro %}Sign in with your AIRway staff account.{% endblock %}</p>
+            {% for message in messages %}<div role="status">{{ message }}</div>{% endfor %}
+            {% if error or form.errors %}
+                <div role="alert">
+                    {{ error }}{{ form.non_field_errors }}{{ form.username.errors }}{{ form.password.errors }}
+                </div>
+            {% endif %}
+            <form method="post" id="login-form" {% if app_path %}action="{{ app_path }}"{% endif %}>
+                {% csrf_token %}
+                {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+                <label for="id_username">Phone number</label>
+                {% block username %}{{ form.username }}{% endblock %}
+                <label for="id_password">Password</label>
+                <div class="aw-password">
+                    {% block password %}{{ form.password }}{% endblock %}
+                    <button hidden data-password type="button" aria-controls="id_password">Show</button>
+                </div>
+                <button class="aw-btn aw-primary" type="submit">Sign in</button>
+                {% url 'admin_password_reset' as reset %}
+                {% url 'admin:admin_password_reset' as admin_reset %}
+                {% if form and reset or form and admin_reset %}
+                    <a class="aw-link" href="{{ reset|default:admin_reset }}">Forgot password?</a>
+                {% endif %}
+            </form>
+        </section>
+        <small>Restricted to authorised AIRway staff</small>
+    </main>
+</body>
+</html>

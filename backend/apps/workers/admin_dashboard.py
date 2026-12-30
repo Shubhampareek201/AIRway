@@ -1,13 +1,14 @@
-from django.contrib import messages
+from django.contrib import admin, messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import user_passes_test
-from django.db.models import Q
+from django.core.paginator import Paginator
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from .models import WorkerDocument, WorkerProfile
-from .approval import approve_worker, get_approval_requirements
-from .models import WorkerService
+from .approval import APPROVAL_REQUIREMENTS, approve_worker, get_approval_requirements
+from .models import WorkerDocument, WorkerProfile, WorkerService
 
 
 def _is_super_admin(user):
@@ -44,37 +45,44 @@ def admin_logout(request):
     return redirect("admin_dashboard:login")
 
 
+def _workspace(request, page, title, **data):
+    # Use exactly the same navigation, alerts, theme and search as /admin/.
+    return render(request, f"workers/admin_dashboard/{page}.html", {
+        **admin.site.each_context(request), "title": title, "active_page": page, **data,
+    })
+
+
+def _filters(request):
+    status = request.GET.get("status", "pending")
+    if status not in {"all", *WorkerProfile.Status.values}:
+        status = "pending"
+    return status, request.GET.get("q", "").strip()
+
+
 @super_admin_required
 def dashboard(request):
-    counts = {
-        "pending": WorkerProfile.objects.filter(status=WorkerProfile.Status.PENDING).count(),
-        "approved": WorkerProfile.objects.filter(status=WorkerProfile.Status.APPROVED).count(),
-        "rejected": WorkerProfile.objects.filter(status=WorkerProfile.Status.REJECTED).count(),
-        "suspended": WorkerProfile.objects.filter(status=WorkerProfile.Status.SUSPENDED).count(),
-        "total": WorkerProfile.objects.count(),
-    }
-    recent = (
-        WorkerProfile.objects.select_related("user")
-        .order_by("-created_at")[:6]
+    counts = WorkerProfile.objects.aggregate(
+        total=Count("pk"),
+        **{
+            value: Count("pk", filter=Q(status=value))
+            for value in WorkerProfile.Status.values
+        },
     )
-    return render(request, "workers/admin_dashboard/dashboard.html", {
-        "counts": counts,
-        "recent_applications": recent,
-        "active_page": "dashboard",
-    })
+    workers = WorkerProfile.objects.select_related("user").prefetch_related("worker_services__service")
+    if counts["pending"]:
+        workers = workers.filter(status=WorkerProfile.Status.PENDING).order_by("created_at", "pk")
+    else:
+        workers = workers.order_by("-created_at", "-pk")
+    return _workspace(
+        request, "dashboard", "Worker review", counts=counts, workers=workers[:6],
+        status_filter="pending" if counts["pending"] else "all",
+    )
 
 
 @super_admin_required
 def applications(request):
-    status_filter = request.GET.get("status", "pending")
-    allowed_statuses = {value for value, _label in WorkerProfile.Status.choices}
-    if status_filter not in allowed_statuses and status_filter != "all":
-        status_filter = "pending"
-
-    query = request.GET.get("q", "").strip()
-    queryset = WorkerProfile.objects.select_related("user").prefetch_related(
-        "documents", "worker_services__service"
-    )
+    status_filter, query = _filters(request)
+    queryset = WorkerProfile.objects.select_related("user").prefetch_related("worker_services__service")
     if status_filter != "all":
         queryset = queryset.filter(status=status_filter)
     if query:
@@ -84,20 +92,20 @@ def applications(request):
             | Q(user__email__icontains=query)
         )
 
-    return render(request, "workers/admin_dashboard/applications.html", {
-        "workers": queryset.order_by("-created_at"),
-        "status_filter": status_filter,
-        "query": query,
-        "active_page": "applications",
-    })
+    ordering = ("created_at", "pk") if status_filter == "pending" else ("-created_at", "-pk")
+    page = Paginator(queryset.order_by(*ordering), 20).get_page(request.GET.get("page"))
+    return _workspace(
+        request, "applications", "Worker applications", workers=page, status_filter=status_filter,
+        query=query, statuses=WorkerProfile.Status.choices,
+    )
 
 
 @super_admin_required
 def application_detail(request, worker_id):
     worker = get_object_or_404(
-        WorkerProfile.objects.select_related("user", "approved_by").prefetch_related(
+        WorkerProfile.objects.select_related("user", "approved_by", "payout_bank").prefetch_related(
             "documents__verified_by",
-            "worker_services__service",
+            "worker_services__service__category",
             "schedules",
         ),
         pk=worker_id,
@@ -106,22 +114,26 @@ def application_detail(request, worker_id):
     documents = list(worker.documents.all())
     requirements = get_approval_requirements(worker)
 
-    return render(request, "workers/admin_dashboard/application_detail.html", {
-        "worker": worker,
-        "documents": documents,
-        "has_verified_id": requirements["has_verified_id"],
-        "has_photo": requirements["has_verified_photo"],
-        "has_verified_photo": requirements["has_verified_photo"],
-        "has_service": requirements["has_service"],
-        "has_base": requirements["has_base"],
-        "has_schedule": requirements["has_schedule"],
-        "approval_requirements": requirements,
-        "can_approve": (
-            worker.status == WorkerProfile.Status.PENDING
-            and requirements["eligible"]
-        ),
-        "active_page": "applications",
-    })
+    checklist = [
+        {"label": label, "done": requirements[key]}
+        for key, label in APPROVAL_REQUIREMENTS.items()
+    ]
+    return _workspace(
+        request, "application_detail", "Review application", worker=worker, documents=documents,
+        checklist=checklist, completed_checks=sum(item["done"] for item in checklist),
+        can_approve=worker.status == WorkerProfile.Status.PENDING and requirements["eligible"],
+    )
+
+
+def _back_to_application(request, worker_id):
+    # Keep only list filters, never redirect to a user-supplied URL.
+    url = reverse("admin_dashboard:application_detail", args=[worker_id])
+    query = request.GET.copy()
+    for key in list(query):
+        if key not in {"q", "status", "page"}:
+            del query[key]
+    return redirect(f"{url}?{query.urlencode()}" if query else url)
+
 
 @require_POST
 @super_admin_required
@@ -143,7 +155,7 @@ def review_document(request, worker_id, document_id):
         messages.success(request, "Document marked as rejected.")
     else:
         messages.error(request, "Invalid document action.")
-    return redirect("admin_dashboard:application_detail", worker_id=worker.pk)
+    return _back_to_application(request, worker.pk)
 
 
 @require_POST
@@ -159,7 +171,7 @@ def verify_service_capabilities(request, worker_id, service_link_id):
         link.capabilities_verified = True
         link.save(update_fields=["capabilities_verified", "updated_at"])
         messages.success(request, f"Capabilities verified for {link.service.title}.")
-    return redirect("admin_dashboard:application_detail", worker_id=worker.pk)
+    return _back_to_application(request, worker.pk)
 
 
 @require_POST
@@ -184,7 +196,7 @@ def approve_application(request, worker_id):
     else:
         messages.error(request, "This worker application could not be found.")
 
-    return redirect("admin_dashboard:application_detail", worker_id=worker_id)
+    return _back_to_application(request, worker_id)
 
 @require_POST
 @super_admin_required
@@ -201,4 +213,4 @@ def reject_application(request, worker_id):
         worker.is_online = False
         worker.save(update_fields=["status", "rejection_reason", "is_online", "updated_at"])
         messages.success(request, "Worker application rejected.")
-    return redirect("admin_dashboard:application_detail", worker_id=worker_id)
+    return _back_to_application(request, worker_id)

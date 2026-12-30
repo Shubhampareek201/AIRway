@@ -1,0 +1,19 @@
+{% load unfold %}
+<div class="aw-crumbs">
+    {% if is_nav_sidebar_enabled and not is_popup %}
+        <button class="aw-menu" aria-label="Toggle navigation" aria-controls="nav-sidebar" x-bind:aria-expanded="sidebarOpen" x-on:click="sidebarToggle()" type="button">
+            <span class="material-symbols-outlined" aria-hidden="true">menu</span>
+        </button>
+    {% endif %}
+    {% if not is_popup %}{% include "unfold/helpers/header_back_button.html" %}{% endif %}
+    <h1>{% if index %}AIRway{% else %}{% header_title %}{% endif %}</h1>
+    {% if cl and cl.full_result_count != cl.result_count and cl.show_full_result_count %}
+        <a class="aw-reset" href="?{% if cl.is_popup %}_popup=1{% endif %}">Clear filters</a>
+    {% endif %}
+</div>
+{% if not is_popup %}
+    <button class="aw-command" type="button" aria-label="Search admin" x-on:click="$dispatch('opencommand')">
+        <span class="material-symbols-outlined" aria-hidden="true">search</span>
+        <span>Search</span><kbd>{% if "Macintosh" in request.META.HTTP_USER_AGENT %}⌘{% else %}Ctrl{% endif %} K</kbd>
+    </button>
+{% endif %}

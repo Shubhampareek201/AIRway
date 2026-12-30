@@ -1,0 +1,23 @@
+{% for worker in workers %}
+    <a class="aw-worker" href="{% url 'admin_dashboard:application_detail' worker.pk %}{% querystring status=status_filter %}">
+        <div class="aw-person">
+            <span class="aw-avatar">{{ worker.user.name|default:"W"|first|upper }}</span>
+            <div><strong>{{ worker.user.name|default:"Name not provided" }}</strong>
+                <small>#{{ worker.pk }} · {{ worker.user.phone|default:"No phone" }}</small></div>
+        </div>
+        <div class="aw-services">
+            {% with services=worker.worker_services.all %}
+                {% for link in services|slice:":2" %}{{ link.service.title }}{% if not forloop.last %}, {% endif %}{% empty %}No services selected{% endfor %}
+                {% if services|length > 2 %}<small>+{{ services|length|add:"-2" }} more</small>{% endif %}
+            {% endwith %}
+        </div>
+        <small>{{ worker.created_at|date:"j M Y" }}</small>
+        <span class="aw-badge {{ worker.status }}">{{ worker.get_status_display }}</span>
+        <span class="material-symbols-outlined aw-arrow" aria-hidden="true">chevron_right</span>
+    </a>
+{% empty %}
+    <div class="aw-empty">
+        {% if active_page == "dashboard" %}No applications received yet.
+        {% else %}No matching applications. <a class="aw-link" href="{% url 'admin_dashboard:applications' %}?status=all">View all workers</a>{% endif %}
+    </div>
+{% endfor %}

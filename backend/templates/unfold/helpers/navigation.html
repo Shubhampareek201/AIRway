@@ -1,0 +1,58 @@
+{% load airway_console %}
+{% console_sections as sections %}
+<button type="button" aria-label="Close menu" class="aw-shade" tabindex="-1" x-on:click="sidebarToggle()"></button>
+<nav id="nav-sidebar-inner" class="aw-rail" aria-label="Admin navigation"
+     x-trap.noscroll="sidebarOpen &amp;&amp; window.innerWidth &lt;= 1280 &amp;&amp; !openCommandResults" x-on:keydown.escape="if (window.innerWidth <= 1280) sidebarToggle()">
+    <div class="aw-brand-row">
+        {% include "console/brand.html" %}
+        <button class="aw-close" type="button" aria-label="Close menu" x-on:click="sidebarToggle()">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+        </button>
+    </div>
+    <label class="aw-find" for="aw-nav-search">
+        <span class="material-symbols-outlined" aria-hidden="true">search</span>
+        <input type="search" id="aw-nav-search" placeholder="Find a tool" aria-label="Find an admin tool" autocomplete="off">
+    </label>
+    <div class="aw-scroll">
+        <div class="aw-nav-main">
+            <a href="{% url 'admin:index' %}" {% if index %}aria-current="page"{% endif %}>
+                <span class="material-symbols-outlined" aria-hidden="true">space_dashboard</span>Overview
+            </a>
+            {% if request.user.is_superuser %}
+                <a href="{% url 'admin_dashboard:dashboard' %}" {% if active_page == "dashboard" %}aria-current="page"{% endif %}>
+                    <span class="material-symbols-outlined" aria-hidden="true">badge</span>Worker review
+                </a>
+                <a href="{% url 'admin_dashboard:applications' %}" {% if active_page == "applications" or active_page == "application_detail" %}aria-current="page"{% endif %}>
+                    <span class="material-symbols-outlined" aria-hidden="true">fact_check</span>Applications
+                </a>
+            {% endif %}
+        </div>
+        {% if sections %}<p class="aw-kicker">Manage</p>{% endif %}
+        {% for section in sections %}
+            <details class="aw-group" data-name="{{ section.name }}" {% if section.active %}open{% endif %}>
+                <summary>
+                    <span class="material-symbols-outlined" aria-hidden="true">{{ section.icon }}</span>
+                    {{ section.name }}
+                    <span class="material-symbols-outlined aw-chevron" aria-hidden="true">expand_more</span>
+                </summary>
+                <div>
+                    {% for link in section.links %}
+                        <a href="{{ link.url }}" data-keywords="{{ link.keywords }}" {% if link.active %}aria-current="page"{% endif %}>{{ link.title }}</a>
+                    {% endfor %}
+                </div>
+            </details>
+        {% endfor %}
+        <p class="aw-miss" role="status" hidden>No matching tools. Try another name.</p>
+    </div>
+    <details class="aw-account">
+        <summary>
+            <span class="aw-avatar">{{ request.user.name|default:"A"|first|upper }}</span>
+            <span>{{ request.user.name|default:request.user.get_username }}<small>{% if request.user.is_superuser %}Super admin{% else %}Staff{% endif %}</small></span>
+            <span class="material-symbols-outlined aw-chevron" aria-hidden="true">expand_more</span>
+        </summary>
+        {% if request.user.has_usable_password %}<a href="{% url 'admin:password_change' %}">Change password</a>{% endif %}
+        <form method="post" action="{% if active_page %}{% url 'admin_dashboard:logout' %}{% else %}{% url 'admin:logout' %}{% endif %}">
+            {% csrf_token %}<button type="submit">Sign out</button>
+        </form>
+    </details>
+</nav>
