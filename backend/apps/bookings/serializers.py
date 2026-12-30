@@ -977,9 +977,18 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
                 locked = locked.filter(booking__order_item__order_id=obj.order_id)
             else:
                 locked = locked.filter(booking_id=obj.booking_id)
-            locked_rows = list(locked.exclude(net_amount__isnull=True))
+            from apps.workers.earnings import settled_components
+            locked_rows = list(
+                locked.exclude(booking__status=Booking.Status.CANCELLED)
+                .exclude(net_amount__isnull=True)
+                .prefetch_related("cod_allocations", "cod_remittance_offsets", "recovery_offsets")
+            )
             if locked_rows:
-                locked_total = sum((row.net_amount for row in locked_rows), Decimal("0.00"))
+                # Match the job screen even when part of the pay was kept in cash.
+                locked_total = sum(
+                    (row.net_amount + sum(settled_components(row)) for row in locked_rows),
+                    Decimal("0.00"),
+                )
                 return str(locked_total) if locked_total > 0 else None
         fixed_models = ("fixed_service_payout_v1", "admin_approved_quote_payout_v1")
         if obj.appointment_group_id:

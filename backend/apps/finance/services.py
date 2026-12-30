@@ -428,6 +428,7 @@ def settle_cod_cash_allocation(*, allocation):
                 "net_amount", "status", "hold_reason", "available_at", "updated_at",
             ])
             apply_worker_cod_remittance_offsets(earning=earning)
+            apply_worker_recovery_offsets(earning=earning)
         else:
             earning.status = WorkerEarning.Status.PAID
             earning.payout_reference = f"COD-CASH-{locked.pk}"[:100]
@@ -491,7 +492,13 @@ def apply_worker_cod_remittance_offsets(*, earning):
     already_offset = sum((row.amount for row in existing_offsets), Decimal("0.00"))
     if already_offset > original_payable:
         raise InvalidJournal("Recorded COD offsets exceed the original worker earning payable.")
-    remaining_payable = original_payable - already_offset
+    # The journal predates any refund recovery or manual adjustment. Debit
+    # only newly applied cash offsets from the current, locked balance.
+    if (not earning.net_amount or earning.net_amount < 0
+            or earning.withdrawal_request_id or earning.settlement_batch_id):
+        return earning
+    starting_payable = min(original_payable - already_offset, earning.net_amount)
+    remaining_payable = starting_payable
 
     allocations = list(
         CODCashAllocation.objects.select_for_update()
@@ -570,7 +577,9 @@ def apply_worker_cod_remittance_offsets(*, earning):
             allocation.status = CODCashAllocation.Status.PARTIALLY_REMITTED
             allocation.save(update_fields=["status", "updated_at"])
 
-    final_payable = remaining_payable
+    if starting_payable == remaining_payable:
+        return earning
+    final_payable = earning.net_amount - (starting_payable - remaining_payable)
     if final_payable < 0:
         raise InvalidJournal("COD remittance offsets cannot make a worker earning negative.")
     earning.net_amount = final_payable

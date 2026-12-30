@@ -306,18 +306,14 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
             margin: const EdgeInsets.symmetric(vertical: 12),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: WorkerLook.soft, borderRadius: BorderRadius.circular(12)),
-            child: WorkerAmounts(t('Payout after completion', 'काम के बाद कमाई'),
+            child: WorkerAmounts(offer.orderServices.length > 1
+                ? t('Pay for all services', 'सभी सेवाओं की कमाई')
+                : pending ? t('Your estimated pay', 'आपकी अनुमानित कमाई')
+                : t('Service pay', 'काम की कमाई'),
               offer.workerPayout == null ? t('Not set', 'तय नहीं है') : '₹${offer.workerPayout!.toStringAsFixed(2)}'),
           ),
           if (pending && offer.workerPayout == null)
             Text(t('You can accept once AIRway sets the payout.', 'कमाई तय होने के बाद आप अनुरोध स्वीकार कर सकते हैं।'), style: WorkerLook.small),
-          if (ratingCount > 0) ...[
-            WorkerInfo(Icons.star_outline_rounded, '${offer.customerReputation['customer_rating_average']}/5 ($ratingCount)'),
-            for (final comment in (offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2))
-              WorkerInfo(Icons.comment_outlined, comment.toString()),
-          ],
-          if (offer.customerName?.trim().isNotEmpty == true)
-            _infoLine(Icons.person_outline_rounded, offer.customerName!),
           _infoLine(Icons.calendar_month_outlined, offer.scheduledAt == null
               ? t('Schedule to be confirmed', 'समय की पुष्टि बाकी है')
               : _formatDateTime(offer.scheduledAt!)),
@@ -339,19 +335,6 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           ] else if (pending) ...[
             const SizedBox(height: 8),
             _infoLine(Icons.lock_outline_rounded, AirwayText.tr('Exact customer address is shared after you accept.', 'ग्राहक का पूरा पता स्वीकार करने के बाद दिखेगा।')),
-          ],
-          if (offer.serviceDescription?.trim().isNotEmpty == true) ...[
-            const SizedBox(height: 12),
-            Text(AirwayText.tr('What you need to do', 'आपको क्या काम करना है'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-            const SizedBox(height: 5),
-            Text(offer.serviceDescription!, style: const TextStyle(fontSize: 13, height: 1.45)),
-          ],
-          if (offer.customerIssuePhotoUrl?.isNotEmpty == true) ...[
-            const SizedBox(height: 12),
-            Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-            const SizedBox(height: 6),
-            WorkerPhoto(offer.customerIssuePhotoUrl!, height: 180,
-                headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
           ],
           const Divider(height: 24),
           _infoLine(Icons.timer_outlined, t('${offer.expectedDurationMinutes} min estimated', 'लगभग ${offer.expectedDurationMinutes} मिनट')),
@@ -392,33 +375,64 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
               ]),
             )),
           ],
-          if (offer.bookingNotes?.trim().isNotEmpty == true) ...[
-            const SizedBox(height: 10),
-            WorkerInfo(Icons.notes_rounded, '${t('Customer instructions', 'ग्राहक के निर्देश')} · ${offer.bookingNotes}'),
-          ],
-          if (offer.customerAnswers.isNotEmpty || offer.formResponses.isNotEmpty || offer.addons.isNotEmpty) ...[
-            const SizedBox(height: 10),
+          if (offer.customerName?.trim().isNotEmpty == true || ratingCount > 0 ||
+              offer.serviceDescription?.trim().isNotEmpty == true || offer.customerIssuePhotoUrl?.isNotEmpty == true ||
+              offer.bookingNotes?.trim().isNotEmpty == true || offer.customerAnswers.isNotEmpty ||
+              offer.formResponses.isNotEmpty || offer.addons.isNotEmpty)
             ExpansionTile(
+              title: Text(t('Customer & job details', 'ग्राहक और काम की जानकारी'), style: WorkerLook.title),
               tilePadding: EdgeInsets.zero,
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              title: Text(AirwayText.tr('Service details & customer answers', 'सेवा विवरण और ग्राहक के जवाब'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final entry in offer.customerAnswers.entries)
-                  Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(workerCustomerAnswerLabel(entry.key, entry.value), style: const TextStyle(fontSize: 12)))),
-                for (final answer in offer.formResponses) ...[
-                  Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text('${answer['field_label'] ?? answer['label'] ?? answer['key']}: ${answer['value']}', style: const TextStyle(fontSize: 12)))),
-                  if (answer['photo_url']?.toString().isNotEmpty == true)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: WorkerPhoto(answer['photo_url'].toString(),
-                          headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
-                    ),
+                if (ratingCount > 0) ...[
+                  WorkerInfo(Icons.star_outline_rounded, '${offer.customerReputation['customer_rating_average']}/5 ($ratingCount)'),
+                  for (final comment in (offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2))
+                    WorkerInfo(Icons.comment_outlined, comment.toString()),
                 ],
-                if (offer.addons.isNotEmpty)
-                  Align(alignment: Alignment.centerLeft, child: Text('Add-ons: ${offer.addons.map((addon) => addon['title']).join(', ')}', style: const TextStyle(fontSize: 12))),
+                if (offer.customerName?.trim().isNotEmpty == true)
+                  _infoLine(Icons.person_outline_rounded, offer.customerName!),
+                if (offer.serviceDescription?.trim().isNotEmpty == true) ...[
+                  const SizedBox(height: 12),
+                  Text(AirwayText.tr('What you need to do', 'आपको क्या काम करना है'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  const SizedBox(height: 5),
+                  Text(offer.serviceDescription!, style: const TextStyle(fontSize: 13, height: 1.45)),
+                ],
+                if (offer.customerIssuePhotoUrl?.isNotEmpty == true) ...[
+                  const SizedBox(height: 12),
+                  Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  const SizedBox(height: 6),
+                  WorkerPhoto(offer.customerIssuePhotoUrl!, height: 180,
+                      headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
+                ],
+                if (offer.bookingNotes?.trim().isNotEmpty == true) ...[
+                  const SizedBox(height: 10),
+                  WorkerInfo(Icons.notes_rounded, '${t('Customer instructions', 'ग्राहक के निर्देश')} · ${offer.bookingNotes}'),
+                ],
+                if (offer.customerAnswers.isNotEmpty || offer.formResponses.isNotEmpty || offer.addons.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 8),
+                    title: Text(AirwayText.tr('Service details & customer answers', 'सेवा विवरण और ग्राहक के जवाब'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                    children: [
+                      for (final entry in offer.customerAnswers.entries)
+                        Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(workerCustomerAnswerLabel(entry.key, entry.value), style: const TextStyle(fontSize: 12)))),
+                      for (final answer in offer.formResponses) ...[
+                        Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text('${answer['field_label'] ?? answer['label'] ?? answer['key']}: ${answer['value']}', style: const TextStyle(fontSize: 12)))),
+                        if (answer['photo_url']?.toString().isNotEmpty == true)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: WorkerPhoto(answer['photo_url'].toString(),
+                                headers: _photoHeaders ??= WorkerApi.getAuthHeaders()),
+                          ),
+                      ],
+                      if (offer.addons.isNotEmpty)
+                        Align(alignment: Alignment.centerLeft, child: Text('Add-ons: ${offer.addons.map((addon) => addon['title']).join(', ')}', style: const TextStyle(fontSize: 12))),
+                    ],
+                  ),
+                ],
               ],
             ),
-          ],
           if (offer.currentStatus == WorkerOffer.accepted)
             Padding(padding: const EdgeInsets.only(top: 12), child: TextButton.icon(
               onPressed: () => Navigator.of(context).pop(offer),

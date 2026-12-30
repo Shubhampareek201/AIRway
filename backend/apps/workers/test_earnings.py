@@ -183,6 +183,11 @@ class WorkerEarningLedgerTests(TestCase):
         response = worker_client.get("/api/v1/workers/earnings/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["results"][0]["settlement_batch_id"], batch.pk)
+        self.assertEqual(response.data["summary"]["available"], "0.00")
+        self.assertEqual(response.data["summary"]["weekly"], "80.00")
+        self.assertEqual(response.data["summary"]["earned"], "80.00")
+        replay = sync_worker_earning(self.booking.pk, self.payment.pk)
+        self.assertEqual(replay.settlement_batch_id, batch.pk)
         self.assertEqual(
             response.data["results"][0]["settlement_period_start"],
             batch.period_start.isoformat(),
@@ -268,7 +273,12 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(len(first_ids | second_ids), 52)
         self.assertTrue(all(row["earning_reference"] for row in first_page.data["results"] + second_page.data["results"]))
         self.assertEqual(first_page.data["summary"], {
-            "earned": "4160.00",
+            "earned": "1760.00",  # 10 paid and 12 available, excluding estimates and holds.
+            "on_hold": "800.00",
+            "unpriced": 0,
+            "weekly": "0.00",
+            "cash_kept": "0.00",
+            "bank_paid": "800.00",
             "available": "960.00",
             "reserved": "0.00",
             "pending": "1600.00",
@@ -308,6 +318,42 @@ class WorkerEarningLedgerTests(TestCase):
         self._add_available_earning(Decimal("100.00"))
         self._add_available_earning(Decimal("100.00"))
         return Decimal("580.00")
+
+    def test_request_must_match_reviewed_balance_and_excludes_zero_rows(self):
+        self._add_withdrawable_balance()
+        zero = self._add_available_earning(Decimal("0.00"))
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+        path = "/api/v1/workers/earnings/"
+        review = client.get(path).data
+        self.assertTrue(review["withdrawal"]["can_request"])
+        payload = {"bank_version": self.bank_version, "expected_amount": review["summary"]["available"]}
+        self._add_available_earning(Decimal("0.01"))
+        self.assertEqual(client.post(path, payload, format="json").status_code, 409)
+        self.assertFalse(WorkerWithdrawalRequest.objects.exists())
+        payload["expected_amount"] = "580.01"
+        response = client.post(path, payload, format="json")
+        self.assertIn(response.status_code, (200, 201), response.data)
+        zero.refresh_from_db()
+        self.assertIsNone(zero.withdrawal_request_id)
+        review = client.get(path).data
+        self.assertEqual(review["summary"]["reserved"], "580.01")
+        self.assertEqual(review["summary"]["earned"], "580.01")
+        self.assertEqual(review["withdrawal"]["lock_reason"], "requested")
+
+    def test_cancelled_and_unassigned_estimates_leave_history(self):
+        estimate = self._add_available_earning(Decimal("100.00"))
+        estimate.status = WorkerEarning.Status.PENDING
+        estimate.save()
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+        path = "/api/v1/workers/earnings/"
+        self.assertEqual(client.get(path).data["results"], [])
+        BookingAssignment.objects.create(booking=estimate.booking, worker=self.worker)
+        self.assertEqual(client.get(path).data["summary"]["pending"], "100.00")
+        estimate.booking.status = Booking.Status.CANCELLED
+        estimate.booking.save()
+        self.assertEqual(client.get(path).data["summary"]["pending"], "0.00")
 
     def test_stale_bank_cannot_reserve_job_earnings(self):
         self._add_withdrawable_balance()
@@ -412,6 +458,11 @@ class WorkerEarningLedgerTests(TestCase):
         )
         self.worker.refresh_from_db()
         self.assertTrue(self.worker.withdrawal_locked)
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+        data = client.get("/api/v1/workers/earnings/").data
+        self.assertEqual(data["withdrawal"]["lock_reason"], "finance_review")
+        self.assertFalse(data["withdrawal"]["can_request"])
 
     def test_admin_paid_withdrawal_marks_reserved_earnings_paid_and_is_idempotent(self):
         self._add_withdrawable_balance()
@@ -487,6 +538,14 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertEqual(retried.commission_amount, Decimal("20.00"))
         self.assertEqual(retried.net_amount, Decimal("80.00"))
 
+    def test_acceptance_retry_never_reopens_a_settled_earning(self):
+        from apps.workers.earnings import snapshot_worker_earning_for_assignment
+        earning = sync_worker_earning(self.booking.pk, self.payment.pk)
+        snapshot_worker_earning_for_assignment(self.booking, self.worker)
+        earning.refresh_from_db()
+        self.assertEqual(earning.status, WorkerEarning.Status.AVAILABLE)
+        self.assertEqual(earning.net_amount, Decimal("80.00"))
+
     def test_manual_adjustment_is_preserved_on_idempotent_sync(self):
         earning = sync_worker_earning(self.booking.pk, self.payment.pk)
         earning.adjustment_amount = Decimal("-5.00")
@@ -497,6 +556,8 @@ class WorkerEarningLedgerTests(TestCase):
 
         self.assertEqual(retried.net_amount, Decimal("75.00"))
         self.assertEqual(retried.adjustment_amount, Decimal("-5.00"))
+        retried.refresh_from_db()
+        self.assertEqual(retried.net_amount, Decimal("75.00"))
 
     def test_recovery_settled_earning_is_not_reopened_or_marked_as_bank_paid(self):
         earning = sync_worker_earning(self.booking.pk, self.payment.pk)
@@ -604,6 +665,21 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertIsNone(future_earning.paid_at)
         self.assertIsNone(future_earning.paid_by)
         self.assertEqual(get_worker_recovery_due(worker_id=self.worker.pk), Decimal("20.00"))
+
+        # The next ₹80 job offsets the last ₹20. A replay must not restore ₹80.
+        future_booking.pk = None
+        future_booking.save()
+        BookingAssignment.objects.create(booking=future_booking, worker=self.worker, completed_at=timezone.now())
+        future_payment.pk = None
+        future_payment.booking = future_booking
+        future_payment.save()
+        for _ in range(2):
+            partial = sync_worker_earning(future_booking.pk, future_payment.pk)
+            partial.refresh_from_db()
+            self.assertEqual(partial.net_amount, Decimal("60.00"))
+            self.assertEqual(partial.recovery_offsets.count(), 1)
+            self.assertEqual(calculate_worker_earning_net(partial), Decimal("60.00"))
+        self.assertEqual(get_worker_recovery_due(worker_id=self.worker.pk), Decimal("0.00"))
 
     def test_missing_commission_rate_holds_earning_without_guessing_net(self):
         self.worker.commission_rate = None
@@ -894,6 +970,10 @@ class WorkerEarningLedgerTests(TestCase):
             {"expected_amount": "70.00"}, format="json",
         )
         self.assertEqual(again.data["receipt"]["id"], receipt["id"])
+        from apps.notifications.models import Notification
+        notices = Notification.objects.filter(data__cash_receipt_id=receipt["id"])
+        self.assertEqual(notices.count(), 1)
+        self.assertEqual(notices.get().data["notification_kind"], "cash_review")
         from apps.payments.views import create_or_get_order_payment
         from apps.payments.customer_money import order_money
         order.refresh_from_db()
@@ -916,6 +996,9 @@ class WorkerEarningLedgerTests(TestCase):
         order.refresh_from_db()
         self.assertTrue(order_money(order)[0]["ready_for_balance"])
         client.force_authenticate(user=self.worker_user)
+        detail = client.get(f"/api/v1/workers/jobs/{self.booking.assignment.pk}/").data
+        self.assertTrue(detail["cash_collection"]["declined"])
+        self.assertEqual(detail["cash_collection"]["status"], "available")
         report = client.post(
             f"/api/v1/workers/jobs/{self.booking.assignment.pk}/cash-received/",
             {"expected_amount": "70.00"}, format="json",
@@ -955,6 +1038,22 @@ class WorkerEarningLedgerTests(TestCase):
         cod_item = CODCashAllocationItem.objects.get(earning=cash_earning)
         self.assertEqual(cash_earning.net_amount, cod_item.additional_worker_payout_due)
         self.assertEqual(cash_earning.hold_reason, "")
+        self.assertEqual(calculate_worker_earning_net(cash_earning), Decimal("10.00"))
+        client.force_authenticate(user=self.worker_user)
+        wallet = client.get("/api/v1/workers/earnings/").data
+        self.assertEqual(wallet["summary"]["available"], "10.00")
+        self.assertEqual(wallet["summary"]["cash_kept"], "70.00")
+        self.assertEqual(wallet["summary"]["earned"], "80.00")
+        self.assertEqual(wallet["summary"]["bank_paid"], "0.00")
+        detail = client.get(f"/api/v1/workers/jobs/{self.booking.assignment.pk}/").data
+        self.assertEqual(detail["worker_payout"], "80.00")
+        self.assertEqual(detail["cash_collection"]["method"], "cash")
+        from apps.bookings.models import WorkerOffer
+        from apps.bookings.serializers import WorkerOfferSerializer
+        accepted = WorkerOffer(booking=self.booking, worker=self.worker, status=WorkerOffer.Status.ACCEPTED)
+        self.assertEqual(WorkerOfferSerializer().get_worker_payout(accepted), "80.00")
+        jobs = client.get("/api/v1/workers/jobs/").data
+        self.assertEqual(jobs[0]["worker_payout"], "80.00")
         order.refresh_from_db()
         self.assertEqual(order.status, Order.Status.PAID)
 

@@ -2,95 +2,50 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import 'package:airway/core/localization/airway_text.dart';
-import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
-
-// Use the server's decimal strings for display and threshold arithmetic. Never
-// infer a balance from the current page of history or add gross holds to net pay.
-int? _paise(Object? amount) {
-  final match = RegExp(r'^(-?)(\d+)(?:\.(\d{1,2}))?$').firstMatch('$amount');
-  if (match == null) return null;
-  final rupees = int.tryParse(match[2]!);
-  if (rupees == null) return null;
-  final value = rupees * 100 + int.parse((match[3] ?? '').padRight(2, '0'));
-  return match[1] == '-' ? -value : value;
-}
-
-String _money(int? paise) => paise == null ? '—' : NumberFormat.currency(
-  locale: 'en_IN', symbol: '₹', decimalDigits: paise % 100 == 0 ? 0 : 2,
-).format(paise / 100);
+import 'package:airway/features/worker/presentation/worker_money.dart';
 
 class JobPayout {
   JobPayout(Map<String, dynamic> summary, Map<String, dynamic> withdrawal)
-      : available = _paise(summary['available']),
-        pending = _paise(summary['pending']) ?? 0,
-        held = _paise(summary['on_hold_gross']) ?? 0,
-        reserved = _paise(summary['reserved']) ?? 0,
-        earned = _paise(summary['earned']),
-        paid = _paise(summary['paid']),
-        cashDue = _paise(summary['cod_remittance_due']) ?? 0,
-        adjusted = _paise(summary['cod_remittance_adjusted']) ?? 0,
-        remitted = _paise(summary['cod_cash_remitted']) ?? 0,
-        minimum = _paise(withdrawal['minimum_amount']),
+      : available = workerPaise(summary['available']),
+        pending = workerPaise(summary['pending']) ?? 0,
+        held = workerPaise(summary['on_hold']) ?? 0,
+        unpriced = int.tryParse('${summary['unpriced']}') ?? 0,
+        weekly = workerPaise(summary['weekly']) ?? 0,
+        bankPaid = workerPaise(summary['bank_paid']),
+        cashKept = workerPaise(summary['cash_kept']) ?? 0,
+        reason = withdrawal['lock_reason']?.toString() ?? '',
+        reserved = workerPaise(summary['reserved']) ?? 0,
+        earned = workerPaise(summary['earned']),
+        paid = workerPaise(summary['paid']),
+        cashDue = workerPaise(summary['cod_remittance_due']) ?? 0,
+        adjusted = workerPaise(summary['cod_remittance_adjusted']) ?? 0,
+        remitted = workerPaise(summary['cod_cash_remitted']) ?? 0,
+        minimum = workerPaise(withdrawal['minimum_amount']),
         latest = withdrawal['latest_request'] is Map
             ? Map<String, dynamic>.from(withdrawal['latest_request'] as Map) : null,
         _locked = withdrawal['locked'] == true,
         _eligible = withdrawal['can_request'] == true;
 
-  final int? available, minimum, earned, paid;
+  final int? available, minimum, earned, paid, bankPaid;
+  final int unpriced, weekly, cashKept;
+  final String reason;
   final int pending, held, reserved, cashDue, adjusted, remitted;
   final Map<String, dynamic>? latest;
   final bool _locked, _eligible;
 
   bool get requested => reserved > 0 || latest?['status'] == 'pending';
-  bool get canRequest => _eligible && !_locked && !requested && cashDue == 0 && (available ?? 0) > 0;
-  String get balance => _money(available);
+  bool get canRequest => _eligible && reason.isEmpty && !_locked && !requested && cashDue == 0 &&
+      minimum != null && (available ?? 0) > 0 && available! >= minimum!;
+  String get balance => workerMoney(available);
 
-  Future<bool> review(BuildContext context, String upi) async {
-    final t = AirwayText.tr;
-    return await showModalBottomSheet<bool>(
-      context: context, isScrollControlled: true, useSafeArea: true,
-      backgroundColor: Colors.white, constraints: const BoxConstraints(maxWidth: 560),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (sheet) => SafeArea(top: false, child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(t('Review payout', 'भुगतान की जाँच करें'), style: WorkerLook.page),
-          const SizedBox(height: 18),
-          Container(
-            decoration: const BoxDecoration(color: WorkerLook.soft, borderRadius: WorkerLook.corners),
-            padding: const EdgeInsets.all(16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t('Full payout balance', 'भुगतान की पूरी राशि'), style: WorkerLook.small),
-              Text(balance, style: WorkerLook.page.copyWith(fontSize: 26, color: WorkerLook.forest)),
-              const Divider(height: 24),
-              Text(t('Payout UPI ID', 'भुगतान की UPI ID'), style: WorkerLook.small),
-              Text(upi.isEmpty ? t('No UPI ID added', 'UPI ID नहीं जोड़ी गई है') : upi,
-                  style: WorkerLook.heading),
-            ]),
-          ),
-          const SizedBox(height: 16),
-          if (upi.isEmpty) Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(t('For a UPI payout, go back and add your ID first.',
-                'UPI से भुगतान के लिए वापस जाकर पहले अपनी ID जोड़ें।'),
-                style: WorkerLook.title.copyWith(color: WorkerLook.amber)),
-          ),
-          Text(t('AIRway will reserve the full available balance. You can request another payout after the team processes this one and unlocks withdrawals.',
-              'AIRway पूरी उपलब्ध राशि इस अनुरोध के लिए अलग रखेगा। टीम की कार्रवाई और निकासी दोबारा खुलने के बाद ही अगला अनुरोध भेज सकेंगे।'),
-              style: WorkerLook.small.copyWith(fontSize: 13)),
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: () => Navigator.pop(sheet, true),
-            style: FilledButton.styleFrom(backgroundColor: WorkerLook.green, minimumSize: const Size(48, 50)),
-            child: Text(t('Request $balance', '$balance का अनुरोध करें')),
-          ),
-          TextButton(onPressed: () => Navigator.pop(sheet, false), child: Text(t('Go back', 'वापस जाएँ'))),
-        ]),
-      )),
-    ) ?? false;
+  String get expectedAmount {
+    final cents = available!;
+    return '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
   }
+
+  bool get hasHolds => held > 0 || unpriced > 0;
 }
 
 class WorkerEarningsTabs extends StatelessWidget {
@@ -167,28 +122,39 @@ class WorkerEarningsOverview extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _BalanceCard(payout: p, onRequest: onRequest, busy: busy, onRetry: onRetry),
       const SizedBox(height: 12),
-      account,
       if (p.latest != null || p.reserved > 0) ...[
         const SizedBox(height: 12),
         _LatestRequest(payout: p),
       ],
-      if (p.pending > 0 || p.held > 0) ...[
+      if (p.weekly > 0) ...[
+        const SizedBox(height: 10),
+        Card(margin: EdgeInsets.zero, child: _AmountRow(
+          title: t('Weekly payout', 'साप्ताहिक भुगतान'), amount: workerMoney(p.weekly),
+          detail: t('Already scheduled', 'भुगतान तय है'), icon: Icons.event_available_rounded,
+          onTap: () => onHistory('weekly'),
+        )),
+      ],
+      const SizedBox(height: 12),
+      account,
+      if (p.pending > 0 || p.hasHolds) ...[
         const SizedBox(height: 22),
         Text(t('Not yet available', 'अभी उपलब्ध नहीं'), style: WorkerLook.heading),
         const SizedBox(height: 9),
         Card(margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias, child: Column(children: [
           if (p.pending > 0)
             _AmountRow(
-              icon: Icons.schedule_rounded, title: t('Pending settlement', 'सेटलमेंट बाकी'),
-              amount: _money(p.pending), onTap: () => onHistory('pending'),
-              detail: t('View jobs awaiting settlement.', 'सेटलमेंट के लिए बाकी काम देखें।'),
+              icon: Icons.schedule_rounded, title: t('Estimated earnings', 'अनुमानित कमाई'),
+              amount: workerMoney(p.pending), onTap: () => onHistory('pending'),
+              detail: t('After completion and payment', 'काम और भुगतान के बाद'),
             ),
-          if (p.pending > 0 && p.held > 0) const Divider(height: 1, indent: 58),
-          if (p.held > 0)
+          if (p.pending > 0 && p.hasHolds) const Divider(height: 1, indent: 58),
+          if (p.hasHolds)
             _AmountRow(
               icon: Icons.pause_circle_outline_rounded, title: t('On hold', 'रोक लगी है'),
-              amount: _money(p.held), onTap: () => onHistory('on_hold'),
-              detail: t('Service value before deductions. View jobs.', 'कटौती से पहले सेवा का मूल्य। काम देखें।'),
+              amount: p.held > 0 ? workerMoney(p.held) : '—', onTap: () => onHistory('on_hold'),
+              detail: p.unpriced > 0
+                  ? t('Amount pending for ${p.unpriced} job(s)', '${p.unpriced} काम की राशि अभी तय नहीं है')
+                  : t('Under review by AIRway', 'AIRway जाँच कर रहा है'),
             ),
         ])),
       ],
@@ -217,9 +183,13 @@ class _BalanceCard extends StatelessWidget {
         target > 0 && available >= 0 && available < target;
     final status = p.available == null
         ? t('Balance unavailable. Refresh to try again.', 'राशि नहीं दिख रही। रीफ़्रेश करें।')
+        : p.reason == 'finance_review'
+            ? t('Payouts paused for refund review.', 'रिफ़ंड की जाँच तक भुगतान रुका है।')
+        : p.reason == 'approval'
+            ? t('Your profile needs approval.', 'आपकी प्रोफ़ाइल की मंज़ूरी बाकी है।')
         : p.cashDue > 0
-            ? t('${_money(p.cashDue)} cash due to AIRway. Eligible earnings will clear this before payouts resume.',
-                'AIRway का ${_money(p.cashDue)} नकद बकाया है। अगली योग्य कमाई से बकाया कटने तक निकासी रुकी है।')
+            ? t('${workerMoney(p.cashDue)} cash due to AIRway. Eligible earnings will clear this before payouts resume.',
+                'AIRway का ${workerMoney(p.cashDue)} नकद बकाया है। अगली योग्य कमाई से बकाया कटने तक निकासी रुकी है।')
         : p.requested
             ? t('Your pending payout is separate from this balance.',
                 'अनुरोध की गई राशि इस बैलेंस से अलग है।')
@@ -227,8 +197,10 @@ class _BalanceCard extends StatelessWidget {
             ? t('Payouts are paused until AIRway reopens withdrawals.',
                 'AIRway की ओर से निकासी दोबारा खुलने तक भुगतान रुका है।')
         : progress
-            ? t('${_money(target - available)} more to reach the ${_money(target)} minimum',
-                '${_money(target)} की न्यूनतम राशि के लिए ${_money(target - available)} और चाहिए')
+            ? t('${workerMoney(target - available)} more to reach the ${workerMoney(target)} minimum',
+                '${workerMoney(target)} की न्यूनतम राशि के लिए ${workerMoney(target - available)} और चाहिए')
+        : p.reason == 'bank_required'
+            ? t('Confirm your bank account below.', 'नीचे अपने बैंक खाते की पुष्टि करें।')
         : !p.canRequest
             ? t('Payouts are currently unavailable.', 'अभी भुगतान का अनुरोध नहीं कर सकते।')
         : '';
@@ -363,27 +335,29 @@ class _LatestRequest extends StatelessWidget {
         : paid ? t('Last payout sent', 'पिछला भुगतान भेजा गया')
         : row?['status'] == 'rejected' ? t('Payout declined', 'भुगतान अनुरोध अस्वीकृत')
         : t('Latest payout request', 'पिछला भुगतान अनुरोध');
-    final amount = _paise(row?['amount']) ?? (pending ? payout.reserved : null);
+    final amount = workerPaise(row?['amount']) ?? (pending ? payout.reserved : null);
     final reference = row?['payout_reference']?.toString().trim() ?? '';
     final note = row?['admin_note']?.toString().trim() ?? '';
-    final date = DateTime.tryParse((paid ? row?['paid_at'] : row?['requested_at'])?.toString() ?? '');
+    final dateKey = paid ? 'paid_at' : 'requested_at';
+    final date = DateTime.tryParse(row?[dateKey]?.toString() ?? '');
     final details = [
-      if (row?['id'] != null) '#${row!['id']}',
       if (date != null) DateFormat('d MMM yyyy').format(date.toLocal()),
       if (pending) t('Awaiting payment', 'भुगतान बाकी है'),
     ];
     return Card(margin: EdgeInsets.zero, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _AmountRow(
-        title: status, amount: _money(amount), detail: details.join('  ·  '),
+        title: status, amount: workerMoney(amount), detail: details.join('  ·  '),
         icon: pending ? Icons.hourglass_top_rounded : paid ? Icons.task_alt_rounded : Icons.receipt_long_outlined,
       ),
-      if (reference.isNotEmpty || note.isNotEmpty)
-        Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 14), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (reference.isNotEmpty) SelectableText('UTR · $reference', style: WorkerLook.title),
-            if (note.isNotEmpty) Text(note, style: WorkerLook.small),
-          ],
-        )),
+      if (note.isNotEmpty && !paid)
+        Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 14), child: Text(note, style: WorkerLook.small)),
+      if (paid && reference.isNotEmpty)
+        ExpansionTile(
+          dense: true,
+          title: Text(t('Transfer reference', 'भुगतान का रेफ़रेंस'), style: WorkerLook.small),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          children: [SelectableText(reference, style: WorkerLook.title)],
+        ),
     ]));
   }
 }
@@ -409,28 +383,27 @@ class _LifetimeDetails extends StatelessWidget {
       title: Text(t('All-time job earnings', 'अब तक की कुल कमाई'), style: WorkerLook.title),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const SizedBox(height: 5),
-        Text(_money(p.earned), style: WorkerLook.page),
+        Text(workerMoney(p.earned), style: WorkerLook.page),
         const SizedBox(height: 3),
-        Text(t('Includes past payouts and cash kept from jobs.',
-            'इसमें पहले मिले भुगतान और काम से मिला नकद भी शामिल है।'), style: WorkerLook.small),
+        Text(t('After adjustments · Excludes estimates and holds',
+            'कटौती के बाद · अनुमानित और रुकी राशि अलग हैं'), style: WorkerLook.small),
       ]),
       children: [
         const Divider(height: 18),
-        WorkerAmounts(t('Paid to you', 'आपको मिला भुगतान'), _money(p.paid)),
-        const SizedBox(height: 4),
-        Text(t('Includes transfers and cash you kept. Jobs in weekly settlement appear in History.',
-            'इसमें बैंक में मिला भुगतान और आपके पास रहा नकद शामिल है। साप्ताहिक सेटलमेंट वाले काम इतिहास में देखें।'),
-            style: WorkerLook.small),
-        if (p.adjusted > 0) ...[
-          const SizedBox(height: 14),
-          WorkerAmounts(t('Used to clear COD dues', 'COD बकाये में कटौती'), _money(p.adjusted)),
-          const SizedBox(height: 4),
-          Text(t('Part of lifetime earnings used to settle cash owed to AIRway.',
-              'यह कमाई AIRway का नकद बकाया चुकाने में लगी।'), style: WorkerLook.small),
-        ],
+        for (final part in [
+          (t('Payout balance', 'भुगतान बैलेंस'), p.available),
+          (t('Requested', 'अनुरोध भेजा'), p.reserved),
+          (t('Weekly payout', 'साप्ताहिक भुगतान'), p.weekly),
+          (t('Transferred', 'खाते में मिला'), p.bankPaid),
+          (t('Cash kept', 'अपने पास रखा नकद'), p.cashKept),
+          (t('Used to clear cash dues', 'नकद बकाया चुकाया'), p.adjusted),
+        ])
+          if ((part.$2 ?? 0) != 0)
+            Padding(padding: const EdgeInsets.symmetric(vertical: 5),
+              child: WorkerAmounts(part.$1, workerMoney(part.$2))),
         if (p.remitted > 0) ...[
           const Divider(height: 20),
-          WorkerAmounts(t('Cash returned to AIRway', 'AIRway को लौटाया नकद'), _money(p.remitted)),
+          WorkerAmounts(t('Cash returned separately', 'अलग से लौटाया नकद'), workerMoney(p.remitted)),
         ],
         const SizedBox(height: 8),
         TextButton.icon(

@@ -218,6 +218,24 @@ class WorkerRewardLedgerTests(TestCase):
         self.assertEqual(wallet.__class__.objects.get(pk=wallet.pk).balance, Decimal("100.00"))
         self.assertFalse(WorkerRewardWithdrawal.objects.filter(worker=self.referred).exists())
 
+    def test_money_history_filters_progress_before_paging(self):
+        wallet = WorkerRewardWallet.objects.create(worker=self.referred, balance=Decimal("150.00"))
+        WorkerRewardTransaction.objects.create(
+            wallet=wallet, worker=self.referred, type="mission_reward", amount=Decimal("150.00"),
+            reference_key="mission-reward:test",
+        )
+        WorkerRewardTransaction.objects.bulk_create([
+            WorkerRewardTransaction(wallet=wallet, worker=self.referred, type="eligible_job",
+                                    amount=Decimal("0.00"), reference_key=f"progress:{index}")
+            for index in range(51)
+        ])
+        client = APIClient()
+        client.force_authenticate(user=self.referred_user)
+        page = client.get("/api/v1/workers/mission-wallet/?money_only=1").data
+        self.assertIsNone(page["transactions_next_offset"])
+        self.assertEqual([row["amount"] for row in page["transactions"]], ["150.00"])
+        self.assertEqual(wallet.transactions.count(), 52)
+
     def test_reward_wallet_api_returns_auditable_transaction_references(self):
         wallet = WorkerRewardWallet.objects.create(worker=self.referred, balance=Decimal("150.00"))
         WorkerRewardTransaction.objects.create(

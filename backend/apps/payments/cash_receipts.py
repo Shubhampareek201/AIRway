@@ -39,11 +39,18 @@ def _save(order, receipts):
 
 
 def _notify(user_id, order, title, body, receipt):
-    Notification.objects.create(
+    from apps.notifications.service import send_push_notification
+    notice = Notification.objects.create(
         user_id=user_id, type=Notification.Type.SYSTEM_ANNOUNCEMENT,
         title=title, body=body, channel=Notification.Channel.IN_APP,
-        data={"order_id": order.pk, "appointment_group_id": receipt["group_id"],
+        data={"notification_kind": "cash_review", "order_id": order.pk,
+              "assignment_id": receipt["assignment_id"] if user_id == receipt["worker_user_id"] else None,
+              "appointment_group_id": receipt["group_id"],
               "booking_id": receipt["booking_ids"][0], "cash_receipt_id": receipt["id"]},
+    )
+    transaction.on_commit(
+        lambda: send_push_notification(notice.user, title, body, data=notice.data),
+        robust=True,
     )
 
 
@@ -100,15 +107,26 @@ def worker_cash_state(booking, worker_id):
         Q(appointment_group_id=group_id) | Q(appointment_group__isnull=True),
         stage=Payment.Stage.BALANCE,
     )
-    if balances.filter(status=Payment.Status.PAID).exists():
-        return {"status": "settled"}
+    paid = balances.filter(status=Payment.Status.PAID).first()
+    if paid:
+        if paid.method == Payment.Method.COD:
+            return {"status": "settled", "method": "cash", "amount": format(paid.amount, ".2f")}
+        return {"status": "settled", "method": "wallet" if paid.method == Payment.Method.WALLET else "online"}
+    from .stage_rules import fully_covered_inspection
+    if fully_covered_inspection(item):
+        return {"status": "settled", "method": "advance"}
     if balances.exists():
-        return {"status": "online_attempt"}
+        # A late callback may still arrive. Never enable cash over an online attempt.
+        retry = not balances.exclude(status=Payment.Status.FAILED).exists()
+        return {"status": "online_attempt", "retry": retry}
     try:
         terms = _cash_terms(order, group_id, worker_id)
     except ValueError:
         return {}
-    return {"status": "available", "amount": terms["amount"]}
+    last = next((r for r in reversed((order.metadata or {}).get(KEY, []))
+                 if r["group_id"] == group_id and r["worker_id"] == worker_id), None)
+    return {"status": "available", "amount": terms["amount"],
+            "declined": bool(last and last["status"] == "declined")}
 
 
 @transaction.atomic

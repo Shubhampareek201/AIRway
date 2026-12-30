@@ -77,16 +77,19 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
     )
     refunds_exist = refunds.exists()
 
-    # Once a COD allocation has finalized an earning, its reduced net amount
-    # is authoritative. A webhook replay must not restore the pre-COD payout.
-    if existing is not None and payment is not None and payment.method == Payment.Method.COD:
-        from apps.finance.models import CODCashAllocationItem
-        if CODCashAllocationItem.objects.filter(earning=existing).exists():
-            if refunds_exist:
-                existing.status = WorkerEarning.Status.ON_HOLD
-                existing.hold_reason = "A refund is pending or has been processed; finance reconciliation is required."
-                existing.save(update_fields=["status", "hold_reason", "updated_at"])
-            return existing
+    # A repeat payment callback cannot undo a reservation, retained cash or
+    # a partial deduction. Only a new refund review may freeze this balance.
+    if existing and (
+        existing.withdrawal_request_id or existing.settlement_batch_id
+        or existing.cod_allocations.exists()
+        or existing.cod_remittance_offsets.exists()
+        or existing.recovery_offsets.exists()
+    ):
+        if refunds_exist and existing.status != WorkerEarning.Status.ON_HOLD:
+            existing.status = WorkerEarning.Status.ON_HOLD
+            existing.hold_reason = "A refund is pending or has been processed; finance reconciliation is required."
+            existing.save(update_fields=["status", "hold_reason", "updated_at"])
+        return existing
 
     payout_snapshot = booking.worker_payout_snapshot or {}
     fixed_model = payout_snapshot.get("pricing_model") in (
@@ -180,8 +183,24 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
     )
 
 
+def settled_components(earning):
+    """Parts already accounted for outside the current bank-payable amount."""
+    zero = Decimal("0.00")
+    cash = sum((r.worker_cash_retained for r in earning.cod_allocations.all()), zero)
+    offset = sum((r.amount for r in earning.cod_remittance_offsets.all()), zero)
+    recovery = sum((r.amount for r in earning.recovery_offsets.all()), zero)
+    return cash, offset, recovery
+
+
 def calculate_worker_earning_net(earning):
-    """Rebuild a held earning without replacing fixed catalogue payouts with commission math."""
+    """Releasing a hold must not repay retained cash or earlier deductions."""
+    amount = _calculated_service_pay(earning)
+    if amount is None or not getattr(earning, "pk", None):
+        return amount
+    return amount - sum(settled_components(earning))
+
+
+def _calculated_service_pay(earning):
     extra_work = getattr(earning, "extra_work", None)
     if getattr(earning, "extra_work_id", None):
         if extra_work is not None and extra_work.worker_payout_amount is not None:
@@ -242,7 +261,8 @@ def snapshot_worker_earning_for_assignment(booking, worker):
     existing = WorkerEarning.objects.select_for_update().filter(
         booking=booking, extra_work__isnull=True
     ).first()
-    if existing and existing.status == WorkerEarning.Status.PAID:
+    # Replayed acceptance can never change an earning that reached settlement.
+    if existing and (existing.status != WorkerEarning.Status.PENDING or existing.payment_id):
         return existing
     net = (
         fixed_payout if fixed_payout is not None else gross - commission
@@ -416,7 +436,7 @@ MINIMUM_WORKER_WITHDRAWAL = Decimal("500.00")
 
 
 @transaction.atomic
-def create_worker_withdrawal_request(worker_id, *, bank_version=None):
+def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_amount=None):
     """Reserve every currently available job earning in one worker-initiated request."""
     worker = WorkerProfile.objects.select_for_update().get(pk=worker_id)
     if worker.withdrawal_locked:
@@ -452,6 +472,8 @@ def create_worker_withdrawal_request(worker_id, *, bank_version=None):
         .order_by("pk")
     )
     amount = sum((earning.net_amount for earning in earnings), Decimal("0.00"))
+    if expected_amount is not None and str(expected_amount) != format(amount, ".2f"):
+        raise ValidationError("Your balance changed. Refresh and review the new amount.")
     if amount < MINIMUM_WORKER_WITHDRAWAL:
         raise ValidationError(
             f"Minimum withdrawal balance is ₹{MINIMUM_WORKER_WITHDRAWAL:.2f}. "
@@ -644,6 +666,20 @@ def _get_paid_base_payment(booking):
     return legacy, None
 
 
+def _post_available(earning):
+    if (earning.status != WorkerEarning.Status.AVAILABLE
+            or earning.settlement_batch_id or earning.withdrawal_request_id):
+        return
+    from apps.finance.services import (
+        record_worker_earning_payable, apply_worker_cod_remittance_offsets,
+        apply_worker_recovery_offsets,
+    )
+    record_worker_earning_payable(earning)
+    apply_worker_cod_remittance_offsets(earning=earning)
+    apply_worker_recovery_offsets(earning=earning)
+    earning.refresh_from_db()
+
+
 @transaction.atomic
 def sync_worker_earning(booking_id, payment_id):
     """Finalize the locked worker earning after completion and final settlement."""
@@ -683,11 +719,7 @@ def sync_worker_earning(booking_id, payment_id):
             Decimal(str(target_extra_work.subtotal)),
             extra_work=target_extra_work,
         )
-        if earning.status == WorkerEarning.Status.AVAILABLE:
-            from apps.finance.services import record_worker_earning_payable, apply_worker_cod_remittance_offsets, apply_worker_recovery_offsets
-            record_worker_earning_payable(earning)
-            apply_worker_cod_remittance_offsets(earning=earning)
-            apply_worker_recovery_offsets(earning=earning)
+        _post_available(earning)
         return earning
 
     if payment.pk != base_payment.pk:
@@ -716,11 +748,7 @@ def sync_worker_earning(booking_id, payment_id):
         gross,
         extra_work=None,
     )
-    if service_earning.status == WorkerEarning.Status.AVAILABLE:
-        from apps.finance.services import record_worker_earning_payable, apply_worker_cod_remittance_offsets, apply_worker_recovery_offsets
-        record_worker_earning_payable(service_earning)
-        apply_worker_cod_remittance_offsets(earning=service_earning)
-        apply_worker_recovery_offsets(earning=service_earning)
+    _post_available(service_earning)
 
     paid_extra_work = BookingExtraWork.objects.filter(
         booking=booking,
@@ -740,11 +768,7 @@ def sync_worker_earning(booking_id, payment_id):
             Decimal(str(proposal.subtotal)),
             extra_work=proposal,
         )
-        if extra_earning.status == WorkerEarning.Status.AVAILABLE:
-            from apps.finance.services import record_worker_earning_payable, apply_worker_cod_remittance_offsets, apply_worker_recovery_offsets
-            record_worker_earning_payable(extra_earning)
-            apply_worker_cod_remittance_offsets(earning=extra_earning)
-            apply_worker_recovery_offsets(earning=extra_earning)
+        _post_available(extra_earning)
 
     return service_earning
 
@@ -782,10 +806,11 @@ def sync_rework_worker_earning(booking_id):
         gross,
         extra_work=None,
     )
-    if earning.status == WorkerEarning.Status.AVAILABLE:
+    if (earning.status == WorkerEarning.Status.AVAILABLE
+            and not earning.settlement_batch_id and not earning.withdrawal_request_id):
         from apps.finance.services import record_worker_earning_payable, apply_worker_recovery_offsets
         record_worker_earning_payable(earning, funding_source="rework")
-        apply_worker_recovery_offsets(earning=earning)
+        return apply_worker_recovery_offsets(earning=earning)
     return earning
 
 

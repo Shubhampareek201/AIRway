@@ -352,6 +352,8 @@ class WorkerAssignmentDetail {
   final double? workerPayout;
   final String? paymentLabel;
   final Map<String, dynamic> cashCollection;
+  final Map<String, dynamic> earningBreakdown;
+  final List<Map<String, dynamic>> extraEarnings;
   final String? notes;
   final String? issuePhotoUrl;
   final String? workerNotes;
@@ -392,6 +394,8 @@ class WorkerAssignmentDetail {
     this.workerPayout,
     this.paymentLabel,
     this.cashCollection = const {},
+    this.earningBreakdown = const {},
+    this.extraEarnings = const [],
     this.notes,
     this.issuePhotoUrl,
     this.workerNotes,
@@ -434,6 +438,9 @@ class WorkerAssignmentDetail {
       amount: double.tryParse(map['amount'].toString()) ?? 0.0,
       workerPayout: double.tryParse(map['worker_payout']?.toString() ?? ''),
       paymentLabel: map['payment_label']?.toString(),
+      earningBreakdown: Map<String, dynamic>.from(map['earning_breakdown'] as Map? ?? const {}),
+      extraEarnings: (map['extra_earnings'] as List? ?? const []).whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row)).toList(),
       cashCollection: Map<String, dynamic>.from(map['cash_collection'] as Map? ?? const {}),
       notes: map['notes'],
       issuePhotoUrl: map['issue_photo_url']?.toString(),

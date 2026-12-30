@@ -21,8 +21,11 @@ class StagedOrderPaymentServiceTests(TestCase):
         self.customer = User.objects.create_user(
             phone="+919876543211", password="password123"
         )
-        city = City.objects.create(name="Jaipur", state="Rajasthan")
-        zone = Zone.objects.create(name="Payment Test Zone", city=city, is_active=True)
+        city = City.objects.create(name="Jaipur", state="Rajasthan", booking_enabled=True)
+        zone = Zone.objects.create(
+            name="Payment Test Zone", city=city, is_active=True, boundary=Zone.Boundary.RADIUS,
+            latitude=26.9124, longitude=75.7873, coverage_radius_meters=3000,
+        )
         self.address = Address.objects.create(
             user=self.customer,
             label="home",
@@ -85,6 +88,7 @@ class StagedOrderPaymentServiceTests(TestCase):
             user=worker_user,
             status=WorkerProfile.Status.APPROVED,
             is_online=True,
+            latitude=self.address.latitude, longitude=self.address.longitude,
             commission_rate=Decimal("20.00"),
         )
         self.worker = worker
@@ -243,6 +247,12 @@ class StagedOrderPaymentServiceTests(TestCase):
         api.force_authenticate(self.worker.user)
         self.assertEqual(api.post(path).status_code, 404)
         api.force_authenticate(self.customer)
+        self.assertEqual(api.post(path).status_code, 409)  # Expired visits cannot request matching.
+        self.booking.scheduled_at = timezone.now() + timedelta(hours=2)
+        self.booking.save(update_fields=["scheduled_at"])
+        for _ in range(2):
+            record_dispatch_gap(self.booking, self.order, first_offer=timezone.now() - timedelta(hours=3))
+        self.assertEqual(customer_follow_up(self.booking, advance_paid=True), "no_match")
         for _ in range(2):
             self.assertEqual(api.post(path).status_code, 200)
         self.assertEqual(BookingFollowUp.objects.filter(booking=self.booking).count(), 1)

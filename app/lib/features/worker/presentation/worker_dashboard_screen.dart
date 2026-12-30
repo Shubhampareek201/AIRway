@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
 import 'package:airway/features/worker/presentation/worker_earnings_overview.dart';
+import 'package:airway/features/worker/presentation/worker_money.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -102,7 +103,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   void _changeTab(int index) {
     FocusScope.of(context).unfocus();
+    final reload = index == 2 && _selectedTab != 2;
     setState(() => _selectedTab = index);
+    if (reload) _refresh();
   }
 
   void _showPayouts() {
@@ -172,11 +175,30 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _pollNewOffers();
+    if (state == AppLifecycleState.resumed) {
+      if (_selectedTab == 2) {
+        _refresh();
+      } else {
+        _pollNewOffers();
+      }
+    }
   }
 
   Future<void> _handlePushOpen(RemoteMessage message, {bool foreground = false}) async {
-    if (message.data['notification_kind'] != 'worker_offer' || !mounted) return;
+    if (!mounted) return;
+    if (message.data['notification_kind'] == 'cash_review') {
+      final id = int.tryParse(message.data['assignment_id']?.toString() ?? '');
+      if (id == null) return;
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        if (foreground) {
+          await _refresh();
+        } else {
+          _openAssignedJobs(assignmentId: id);
+        }
+      }
+      return;
+    }
+    if (message.data['notification_kind'] != 'worker_offer') return;
     final offerId = int.tryParse(message.data['offer_id']?.toString() ?? '');
     final version = ++_offerVersion;
     try {
@@ -321,7 +343,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                         : AirwayText.tr('Request declined.', 'रिक्वेस्ट अस्वीकार कर दी गई।')),
                   ));
                   await _refresh();
-              if (accept && mounted) _openAccepted(offer);
+                  if (accept && mounted) _openAccepted(offer);
                 }
               } catch (error) {
                 if (mounted) await _refresh();
@@ -373,31 +395,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                         const SizedBox(height: 10),
                         Wrap(spacing: 8, runSpacing: 6, children: [
                           WorkerTag(offer.workerPayout == null ? t('Payout pending', 'कमाई तय नहीं')
-                              : '₹${offer.workerPayout!.toStringAsFixed(2)}', icon: Icons.account_balance_wallet_outlined),
+                              : '${offer.orderServices.length > 1 ? t('Total pay', 'कुल कमाई') : t('Your pay', 'आपकी कमाई')} · ${workerMoney(workerPaise(offer.workerPayout!.toStringAsFixed(2)))}', icon: Icons.account_balance_wallet_outlined),
                           WorkerTag(countdownLabel(), icon: Icons.timer_outlined, color: WorkerLook.amber),
                         ]),
                         const SizedBox(height: 8),
                         if (offer.scheduledAt != null)
                           WorkerInfo(Icons.schedule_rounded, _dateLabel(offer.scheduledAt)),
-                        if (offer.customerName?.trim().isNotEmpty == true)
-                          WorkerInfo(Icons.person_outline_rounded, offer.customerName!),
-                        if ((offer.customerReputation['customer_rating_count'] as num? ?? 0) > 0) ...[
-                          WorkerInfo(Icons.star_outline_rounded,
-                            "${offer.customerReputation['customer_rating_average']}/5 (${offer.customerReputation['customer_rating_count']})"),
-                          ...((offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2).map((comment) => Text('“${comment.toString()}”', style: const TextStyle(fontSize: 12, fontStyle: FontStyle.italic)))),
-                        ],
-                        if (offer.serviceDescription?.trim().isNotEmpty == true)
-                          Padding(padding: const EdgeInsets.only(top: 8), child: Text(offer.serviceDescription!, style: const TextStyle(fontSize: 12, height: 1.4))),
-                        if (offer.customerIssuePhotoUrl?.isNotEmpty == true) ...[
-                          const SizedBox(height: 8),
-                          Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                          if (photoHeaders != null)
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Image.network(offer.customerIssuePhotoUrl!, headers: photoHeaders, height: 130, width: double.infinity, fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => const SizedBox.shrink()),
-                            ),
-                        ],
                         if (offer.orderServices.length > 1) ...[
                           const SizedBox(height: 10),
                           Text(AirwayText.tr('Services in this order', 'इस ऑर्डर की सेवाएँ'), style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -423,25 +426,55 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                             label: Text(AirwayText.tr('Open customer location', 'ग्राहक की लोकेशन खोलें')),
                           ),
                         ],
-                        if (offer.bookingNotes?.trim().isNotEmpty == true)
-                          Padding(padding: const EdgeInsets.only(top: 6), child: Text(AirwayText.tr('Customer message: ${offer.bookingNotes}', 'ग्राहक का संदेश: ${offer.bookingNotes}'), style: const TextStyle(fontSize: 12, height: 1.35))),
                         if (offer.quantity > 1)
                           WorkerInfo(Icons.format_list_numbered_rounded, '${t('Quantity', 'मात्रा')} · ${offer.quantity}'),
                         if (offer.serviceMaterialRequirements.isNotEmpty)
                           WorkerInfo(Icons.home_repair_service_outlined, offer.serviceMaterialRequirements.join(', ')),
-                        for (final entry in offer.customerAnswers.entries)
-                          Text(workerCustomerAnswerLabel(entry.key, entry.value)),
-                        for (final answer in offer.formResponses) ...[
-                          Text('${answer['label'] ?? answer['key']}: ${answer['value']}'),
-                          if ((answer['photo_url']?.toString() ?? '').isNotEmpty && photoHeaders != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 5),
-                              child: Image.network(answer['photo_url'].toString(), headers: photoHeaders, height: 110, fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => const SizedBox.shrink()),
-                            ),
-                        ],
-                        if (offer.addons.isNotEmpty)
-                          Text(AirwayText.tr('Add-ons: ${offer.addons.map((item) => item['title']).join(', ')}', 'अतिरिक्त सेवाएँ: ${offer.addons.map((item) => item['title']).join(', ')}')),
+                        if (offer.customerName?.isNotEmpty == true || offer.customerAnswers.isNotEmpty ||
+                            offer.formResponses.isNotEmpty || offer.customerIssuePhotoUrl?.isNotEmpty == true ||
+                            offer.serviceDescription?.isNotEmpty == true || offer.bookingNotes?.isNotEmpty == true ||
+                            offer.addons.isNotEmpty || offer.customerReputation.isNotEmpty)
+                          ExpansionTile(
+                            title: Text(t('Customer & job details', 'ग्राहक और काम की जानकारी'), style: WorkerLook.title),
+                            tilePadding: EdgeInsets.zero,
+                            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (offer.customerName?.trim().isNotEmpty == true)
+                                WorkerInfo(Icons.person_outline_rounded, offer.customerName!),
+                              if ((offer.customerReputation['customer_rating_count'] as num? ?? 0) > 0) ...[
+                                WorkerInfo(Icons.star_outline_rounded,
+                                  "${offer.customerReputation['customer_rating_average']}/5 (${offer.customerReputation['customer_rating_count']})"),
+                                ...((offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2).map((comment) => Text('“${comment.toString()}”', style: const TextStyle(fontSize: 12, fontStyle: FontStyle.italic)))),
+                              ],
+                              if (offer.serviceDescription?.trim().isNotEmpty == true)
+                                Padding(padding: const EdgeInsets.only(top: 8), child: Text(offer.serviceDescription!, style: const TextStyle(fontSize: 12, height: 1.4))),
+                              if (offer.customerIssuePhotoUrl?.isNotEmpty == true) ...[
+                                const SizedBox(height: 8),
+                                Text(AirwayText.tr('Customer reference photo', 'ग्राहक की भेजी फोटो'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                                if (photoHeaders != null)
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Image.network(offer.customerIssuePhotoUrl!, headers: photoHeaders, height: 130, width: double.infinity, fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                                  ),
+                              ],
+                              if (offer.bookingNotes?.trim().isNotEmpty == true)
+                                Padding(padding: const EdgeInsets.only(top: 6), child: Text(AirwayText.tr('Customer message: ${offer.bookingNotes}', 'ग्राहक का संदेश: ${offer.bookingNotes}'), style: const TextStyle(fontSize: 12, height: 1.35))),
+                              for (final entry in offer.customerAnswers.entries)
+                                Text(workerCustomerAnswerLabel(entry.key, entry.value)),
+                              for (final answer in offer.formResponses) ...[
+                                Text('${answer['label'] ?? answer['key']}: ${answer['value']}'),
+                                if ((answer['photo_url']?.toString() ?? '').isNotEmpty && photoHeaders != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 5),
+                                    child: Image.network(answer['photo_url'].toString(), headers: photoHeaders, height: 110, fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                                  ),
+                              ],
+                              if (offer.addons.isNotEmpty)
+                                Text(AirwayText.tr('Add-ons: ${offer.addons.map((item) => item['title']).join(', ')}', 'अतिरिक्त सेवाएँ: ${offer.addons.map((item) => item['title']).join(', ')}')),
+                            ],
+                          ),
                         if (responseError != null)
                           Padding(padding: const EdgeInsets.only(top: 8), child: Text(responseError!, style: const TextStyle(color: Colors.red, fontSize: 12))),
                         const SizedBox(height: 8),
@@ -1101,7 +1134,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
     setState(() => _earningsWithdrawalSubmitting = true);
     try {
-      final result = await WorkerApi.requestEarningsWithdrawal(bank.version!);
+      final result = await WorkerApi.requestEarningsWithdrawal(bank.version!, expectedAmount: payout.expectedAmount);
       if (!mounted) return;
       final value = (result['withdrawal'] as Map?)?['amount'];
       final amount = value == null ? payout.balance : '₹$value';
@@ -1113,8 +1146,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(t('Could not confirm the request. Check the latest payout. $error',
-              'अनुरोध की पुष्टि नहीं हुई। पिछला भुगतान जाँचें। $error'))),
+          SnackBar(content: Text(t('Could not confirm the request. Review your updated balance.',
+              'अनुरोध की पुष्टि नहीं हुई। नया बैलेंस जाँचें।'))),
         );
         await _refresh();
       }
@@ -1183,12 +1216,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (balance <= 0) return;
     final bank = _profile?.bank;
     if (bank == null || bank.version == null) return;
-    final amount = _missionWithdrawalAmount ?? balance.toStringAsFixed(2);
+    final amount = balance.toStringAsFixed(2);
+    if (_missionWithdrawalAmount != amount) {
+      _missionWithdrawalRequestKey = null;
+      _missionWithdrawalAmount = null;
+    }
     final confirmed = await reviewBankPayout(context, bank, '₹$amount', rewards: true);
     if (!confirmed || !mounted || _missionWithdrawalSaving) return;
-    if (_profile?.bank?.version != bank.version) {
+    if (_profile?.bank?.version != bank.version ||
+        workerPaise(_missionWallet?['balance']) != workerPaise(amount)) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr(
-        'Bank changed. Review the payout again.', 'बैंक बदल गया है। भुगतान फिर जाँचें।'))));
+        'Bank or balance changed. Review the payout again.', 'बैंक या बैलेंस बदल गया है। भुगतान फिर जाँचें।'))));
       return;
     }
     _missionWithdrawalRequestKey ??= DateTime.now().microsecondsSinceEpoch.toString();
@@ -1232,8 +1270,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
     final jobs = int.tryParse('${data['monthly_eligible_jobs_count'] ?? 0}') ?? 0;
     final balance = double.tryParse('${data['balance'] ?? 0}') ?? 0;
-    final totalEarned = double.tryParse('${data['total_earned'] ?? 0}') ?? 0;
-    final totalWithdrawn = double.tryParse('${data['total_withdrawn'] ?? 0}') ?? 0;
+    final t = AirwayText.tr;
     final milestones = (data['milestones'] as List? ?? const [])
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
@@ -1244,6 +1281,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         .toList();
     final transactions = (data['transactions'] as List? ?? const [])
         .whereType<Map>()
+        .where((row) => (workerPaise(row['amount']) ?? 0) != 0)
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
     final hasBank = _profile?.bank?.version != null;
@@ -1259,176 +1297,135 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const Icon(Icons.emoji_events_rounded, color: Color(0xFF315C46)),
-            const SizedBox(width: 8),
-            Expanded(child: Text(AirwayText.tr('Worker rewards wallet', 'वर्कर रिवॉर्ड वॉलेट'),
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
-          ]),
-          const SizedBox(height: 12),
           Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(15),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEAF1EA),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(AirwayText.tr('Withdrawable reward balance', 'निकालने योग्य रिवॉर्ड बैलेंस'),
-                  style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
-              const SizedBox(height: 3),
-              Text('₹${balance.toStringAsFixed(2)}',
-                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: Color(0xFF315C46))),
-              Text(AirwayText.tr('Total rewards earned: ₹${totalEarned.toStringAsFixed(2)}', 'कुल रिवॉर्ड कमाई: ₹${totalEarned.toStringAsFixed(2)}'),
-                  style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
-              Text(AirwayText.tr('Total withdrawn: ₹${totalWithdrawn.toStringAsFixed(2)}', 'कुल निकासी: ₹${totalWithdrawn.toStringAsFixed(2)}'),
-                  style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
+            padding: const EdgeInsets.all(16),
+            decoration: const BoxDecoration(color: WorkerLook.soft, borderRadius: WorkerLook.corners),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(t('Reward balance', 'रिवॉर्ड बैलेंस'), style: WorkerLook.title),
+              const SizedBox(height: 4),
+              Text(workerMoney(workerPaise(data['balance'])),
+                  style: WorkerLook.page.copyWith(fontSize: 25, color: WorkerLook.forest)),
+              Text(t('Separate from job earnings', 'काम की कमाई से अलग'), style: WorkerLook.small),
+              if (balance > 0 && hasBank) ...[
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: _missionWithdrawalSaving ? null : _withdrawMissionRewards,
+                  icon: _missionWithdrawalSaving
+                      ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.payments_outlined, size: 18),
+                  label: Text(t('Request reward payout', 'रिवॉर्ड का भुगतान माँगें'), textAlign: TextAlign.center),
+                ),
+              ],
             ]),
           ),
-          const SizedBox(height: 10),
+          if (balance > 0) ...[
+            const SizedBox(height: 10),
+            _payoutAccount(),
+          ],
+          const SizedBox(height: 16),
           Text(AirwayText.tr('${data['mission_month'] ?? ''} · ${jobs} eligible services completed', '${data['mission_month'] ?? ''} · ${jobs} योग्य सेवाएँ पूरी कीं'),
               style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 5),
-              if (milestones.isNotEmpty) Builder(builder: (context) {
-                final targets = milestones.map((row) => int.tryParse('${row['jobs']}') ?? 0)
-                    .where((threshold) => threshold > 0).toList()..sort();
-                if (targets.isEmpty) return const SizedBox.shrink();
-                final next = targets.firstWhere((n) => n > jobs, orElse: () => targets.last);
-                return Padding(padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: WorkerProgress(jobs / next, label: AirwayText.tr(
-                    '$jobs of $next eligible jobs', '$next में से $jobs योग्य काम')),
-                );
-              }),
-          for (final milestone in milestones)
-            Builder(builder: (_) {
-              final threshold = int.tryParse('${milestone['jobs']}') ?? 0;
-              final reward = double.tryParse('${milestone['reward']}') ?? 0;
-              final reached = milestone['achieved'] == true;
-              return ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(reached ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                    color: reached ? AirwayColors.success : WorkerLook.muted),
-                title: Text(AirwayText.tr('$threshold completed jobs', '$threshold पूरे किए गए काम'),
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(AirwayText.tr('₹${reward.toStringAsFixed(0)} extra reward', '₹${reward.toStringAsFixed(0)} अतिरिक्त रिवॉर्ड')),
-                trailing: Text(reached ? AirwayText.tr('Earned', 'मिल गया') : AirwayText.tr('Pending', 'बाकी'),
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
-                        color: reached ? AirwayColors.success : WorkerLook.muted)),
-              );
-            }),
-          const SizedBox(height: 5),
-          Text(AirwayText.tr('Only completed and OTP-verified services with an original service charge above ₹500 count. Discounts do not affect eligibility; cancelled, disputed or refunded bookings are excluded. Progress resets monthly; history stays available.', 'सिर्फ OTP से सत्यापित पूरी सेवाएँ जिनका मूल सर्विस चार्ज ₹500 से अधिक है, गिनी जाएँगी। डिस्काउंट से पात्रता नहीं बदलेगी; रद्द, विवादित या रिफंड बुकिंग शामिल नहीं होंगी। प्रगति हर महीने रीसेट होगी; इतिहास सुरक्षित रहेगा।'),
-              style: TextStyle(color: WorkerLook.muted, fontSize: 11, height: 1.4)),
-          const Divider(height: 24),
-          Text(AirwayText.tr('Invite another worker', 'दूसरे वर्कर को आमंत्रित करें'),
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 5),
-          Text(AirwayText.tr('Share your code. When the invited worker is admin-approved and completes 5 eligible services above ₹500, you earn a withdrawable reward.', 'अपना कोड शेयर करें। आमंत्रित वर्कर के एडमिन से स्वीकृत होने और ₹500 से अधिक की 5 योग्य सेवाएँ पूरी करने पर आपको निकासी योग्य रिवॉर्ड मिलेगा।'),
-              style: TextStyle(color: WorkerLook.muted, fontSize: 11, height: 1.4)),
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(color: const Color(0xFFF7F5F0), borderRadius: BorderRadius.circular(12)),
-            child: Row(children: [
-              Expanded(child: Text(referralCode, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 1.2))),
-              IconButton(
-                tooltip: 'Copy referral code',
-                onPressed: referralCode.isEmpty ? null : () async {
-                  await Clipboard.setData(ClipboardData(text: referralCode));
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Worker referral code copied.')));
-                },
-                icon: const Icon(Icons.copy_rounded),
-              ),
-            ]),
+          if (milestones.isNotEmpty) Builder(builder: (context) {
+            final targets = milestones.map((row) => int.tryParse('${row['jobs']}') ?? 0)
+                .where((threshold) => threshold > 0).toList()..sort();
+            if (targets.isEmpty) return const SizedBox.shrink();
+            final next = targets.firstWhere((n) => n > jobs, orElse: () => targets.last);
+            return Padding(padding: const EdgeInsets.symmetric(vertical: 10),
+              child: WorkerProgress(jobs / next, label: AirwayText.tr(
+                '$jobs of $next eligible jobs', '$next में से $jobs योग्य काम')),
+            );
+          }),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero, expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            title: Text(t('Milestones & eligibility', 'लक्ष्य और पात्रता'), style: WorkerLook.title),
+            children: [
+              for (final milestone in milestones)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: WorkerAmounts(
+                    '${milestone['jobs']} ${t('jobs', 'काम')} · ${milestone['achieved'] == true ? t('Earned', 'मिल गया') : t('Goal', 'लक्ष्य')}',
+                    workerMoney(workerPaise(milestone['reward'])),
+                  ),
+                ),
+              Text(t('Each month, OTP-verified jobs over ₹500 before discounts count. Cancelled, disputed and refunded jobs are excluded.',
+                  'हर महीने छूट से पहले ₹500 से ऊपर के OTP सत्यापित काम गिने जाते हैं। रद्द, विवादित और रिफ़ंड वाले काम शामिल नहीं हैं।'),
+                  style: WorkerLook.small),
+              const SizedBox(height: 12),
+            ],
           ),
-          const SizedBox(height: 5),
-          Text(
-            data['worker_referral_active'] == false
-                ? 'Worker referral rewards are temporarily paused.'
-                : 'Reward per successful referral: ₹${referralReward.toStringAsFixed(0)}',
-            style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF315C46)),
-          ),
-          if (workerReferrals.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text('No worker referrals yet.', style: TextStyle(color: WorkerLook.muted, fontSize: 12)),
-            ),
-          for (final referral in workerReferrals)
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF315C46)),
-              title: Text(referral['worker_name']?.toString() ?? 'Invited worker',
-                  style: const TextStyle(fontWeight: FontWeight.w700)),
-              subtitle: Text(
-                referral['status'] == 'rewarded'
-                    ? 'Reward credited · ₹${referral['reward_amount'] ?? referralReward}'
-                    : referral['status'] == 'awaiting_approval'
-                        ? 'Waiting for admin approval'
-                        : referral['status'] == 'application_not_submitted'
-                            ? 'Worker has not submitted an application'
-                            : referral['status'] == 'not_eligible'
-                                ? 'Worker is not currently approved'
-                                : '${referral['eligible_jobs_count'] ?? 0}/5 eligible services completed',
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero, expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            title: Text(t('Invite another worker', 'दूसरे वर्कर को आमंत्रित करें'), style: WorkerLook.title),
+            children: [
+              Text(t('Share your code. Earn a reward when an approved worker completes 5 eligible jobs over ₹500.',
+                  'अपना कोड शेयर करें। स्वीकृत वर्कर के ₹500 से अधिक के 5 योग्य काम पूरे होने पर रिवॉर्ड मिलेगा।'),
+                  style: TextStyle(color: WorkerLook.muted, fontSize: 11, height: 1.4)),
+              const SizedBox(height: 10),
+              if (data['worker_referral_active'] != false && referralCode.isNotEmpty) Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(color: const Color(0xFFF7F5F0), borderRadius: BorderRadius.circular(12)),
+                child: Row(children: [
+                  Expanded(child: Text(referralCode, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 1.2))),
+                  IconButton(
+                    tooltip: 'Copy referral code',
+                    onPressed: referralCode.isEmpty ? null : () async {
+                      await Clipboard.setData(ClipboardData(text: referralCode));
+                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Code copied.', 'कोड कॉपी हो गया।'))));
+                    },
+                    icon: const Icon(Icons.copy_rounded),
+                  ),
+                ]),
               ),
-              trailing: referral['rewarded'] == true
-                  ? const Icon(Icons.check_circle, color: AirwayColors.success)
-                  : Text('${referral['eligible_jobs_count'] ?? 0}/5',
+              const SizedBox(height: 5),
+              Text(
+                data['worker_referral_active'] == false
+                    ? t('Referrals paused', 'रेफ़रल अभी रुके हैं')
+                    : '${t('Per referral', 'प्रति रेफ़रल')} · ${workerMoney(workerPaise(referralReward.toStringAsFixed(2)))}',
+                style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF315C46)),
+              ),
+              for (final referral in workerReferrals)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF315C46)),
+                  title: Text(referral['worker_name']?.toString() ?? 'Invited worker',
                       style: const TextStyle(fontWeight: FontWeight.w700)),
-            ),
-          const SizedBox(height: 12),
-          _payoutAccount(),
-          const SizedBox(height: 10),
-          if (hasBank)
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: balance > 0 && !_missionWithdrawalSaving ? _withdrawMissionRewards : null,
-                icon: _missionWithdrawalSaving
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.payments_outlined),
-                label: Text(AirwayText.tr('Withdraw reward balance', 'रिवॉर्ड बैलेंस निकालें')),
-              ),
-            ),
+                  subtitle: Text(
+                    referral['status'] == 'rewarded'
+                        ? 'Reward credited · ₹${referral['reward_amount'] ?? referralReward}'
+                        : referral['status'] == 'awaiting_approval'
+                            ? 'Waiting for admin approval'
+                            : referral['status'] == 'application_not_submitted'
+                                ? 'Worker has not submitted an application'
+                                : referral['status'] == 'not_eligible'
+                                    ? 'Worker is not currently approved'
+                                    : '${referral['eligible_jobs_count'] ?? 0}/5 eligible services completed',
+                  ),
+                  trailing: referral['rewarded'] == true
+                      ? const Icon(Icons.check_circle, color: AirwayColors.success)
+                      : Text('${referral['eligible_jobs_count'] ?? 0}/5',
+                          style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+            ],
+          ),
           if (transactions.isNotEmpty) ...[
             const Divider(height: 22),
             Text(AirwayText.tr('Reward transaction history', 'रिवॉर्ड लेन-देन का इतिहास'),
                 style: const TextStyle(fontWeight: FontWeight.w700)),
-            for (final item in transactions)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text(item['type_display']?.toString() ?? item['type']?.toString() ?? 'Reward'),
-                subtitle: Text(
-                  '${item['description'] ?? ''}\nRef: ${item['reference_key'] ?? '—'}',
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: (double.tryParse('${item['amount'] ?? '0'}') ?? 0) > 0
-                    ? Text(
-                        '${item['type'] == 'withdrawal' ? '-' : '+'}₹${double.tryParse('${item['amount']}')?.toStringAsFixed(2) ?? item['amount']}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      )
-                    : null,
-              ),
+            for (final item in transactions) WorkerRewardRow(item),
           ],
-          if (withdrawals.isNotEmpty) ...[
-            const Divider(height: 22),
-            Text(AirwayText.tr('Withdrawal requests', 'निकासी अनुरोध'),
-                style: const TextStyle(fontWeight: FontWeight.w700)),
-            for (final withdrawal in withdrawals)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text('₹${withdrawal['amount'] ?? '0'}'),
-                subtitle: Text(withdrawal['payout_destination']?.toString().isNotEmpty == true
-                    ? withdrawal['payout_destination'].toString()
-                    : maskedWorkerUpi(withdrawal['payout_upi_id']?.toString() ?? '')),
-                trailing: Text(withdrawal['status']?.toString().toUpperCase() ?? 'PENDING',
-                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
-              ),
-          ],
+          if (withdrawals.isNotEmpty || (workerPaise(data['total_earned']) ?? 0) > 0)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(AirwayText.tr('Reward payouts', 'रिवॉर्ड भुगतान'), style: WorkerLook.title),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                WorkerAmounts(t('Total earned', 'कुल रिवॉर्ड'), workerMoney(workerPaise(data['total_earned']))),
+                WorkerAmounts(t('Transferred', 'खाते में मिला'), workerMoney(workerPaise(data['total_withdrawn']))),
+                for (final row in withdrawals) WorkerRewardRow(row, request: true),
+              ],
+            ),
           if (data['transactions_next_offset'] != null ||
               data['withdrawals_next_offset'] != null) ...[
             const SizedBox(height: 8),
@@ -1485,7 +1482,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (_earningTab == 1) {
       final query = _earningSearch.text.trim().toLowerCase().replaceFirst(RegExp(r'^#(?=\d)'), '');
       final filtered = _earnings.where((row) {
-        if (_historyStatus != null && row['status'] != _historyStatus) return false;
+        if (_historyStatus == 'weekly') {
+          if (row['settlement_batch_id'] == null || row['status'] != 'available') return false;
+        } else if (_historyStatus != null && row['status'] != _historyStatus) {
+          return false;
+        }
         return query.isEmpty ||
             ['service_title', 'booking_id', 'earning_reference', 'payment_reference', 'payout_reference']
                 .any((key) => (row[key]?.toString() ?? '').toLowerCase().contains(query));
@@ -1493,8 +1494,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       return _page([
         if (_historyStatus != null)
           Align(alignment: Alignment.centerLeft, child: InputChip(
-            label: Text(_historyStatus == 'pending'
-                ? t('Pending settlement', 'सेटलमेंट बाकी') : t('On hold', 'रोक लगी है')),
+            label: Text(_historyStatus == 'weekly' ? t('Weekly payout', 'साप्ताहिक भुगतान')
+                : _historyStatus == 'pending' ? t('Estimated earnings', 'अनुमानित कमाई') : t('On hold', 'रोक लगी है')),
             onDeleted: () => setState(() => _historyStatus = null),
             deleteButtonTooltipMessage: t('Show all earnings', 'सारी कमाई देखें'),
           )),
@@ -1521,7 +1522,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             subtitle: t('Verified earnings appear after payment settles.', 'भुगतान पूरा होने के बाद कमाई यहाँ दिखेगी।'),
           )
         else
-          ...filtered.map(_buildEarningRow),
+          for (final row in filtered)
+            WorkerEarningRow(row, key: ValueKey(row['id'])),
         if (_earningsNextOffset != null) ...[
           const SizedBox(height: 8),
           SizedBox(
@@ -1776,9 +1778,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   Widget _overview(WorkerProfile profile, int requests, int today) {
     final t = AirwayText.tr;
     final online = profile.isOnline;
-    final available = double.tryParse(_earningsSummary['available']?.toString() ?? '');
-    final payout = available == null || _earningsError != null ? '—'
-        : NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2).format(available);
+    final payout = _earningsError == null ? _payout.balance : '—';
     Widget metric(String value, String label, VoidCallback onTap) => Expanded(
       child: InkWell(
         onTap: onTap,
@@ -1830,7 +1830,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           const SizedBox(height: 26, child: VerticalDivider(width: 1)),
           metric(_jobsError == null ? '$today' : '—', t('Today', 'आज के काम'), () => _showJobs(today: true)),
           const SizedBox(height: 26, child: VerticalDivider(width: 1)),
-          metric(payout, t('Available', 'उपलब्ध राशि'), _showPayouts),
+          metric(payout, t('Payout balance', 'भुगतान बैलेंस'), _showPayouts),
         ]),
       ]),
     );
@@ -1949,116 +1949,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     );
   }
 
-  Widget _buildEarningRow(Map<String, dynamic> item) {
-    final gross = double.tryParse('${item['gross_amount']}') ?? 0;
-    final commission = double.tryParse('${item['commission_amount']}') ?? 0;
-    final net = double.tryParse('${item['net_amount']}') ?? 0;
-    final codRetained = double.tryParse('${item['cod_cash_retained_amount']}') ?? 0;
-    final codOffset = double.tryParse('${item['cod_remittance_offset_amount']}') ?? 0;
-    final codOriginalPayout = double.tryParse('${item['cod_original_worker_payout']}');
-    final payoutReference = item['payout_reference']?.toString() ?? '';
-    final status = item['status']?.toString() ?? 'pending';
-    final t = AirwayText.tr;
-    final statusLabel = switch (status) {
-      'available' => item['settlement_batch_id'] != null
-          ? t('In weekly settlement', 'साप्ताहिक सेटलमेंट में') : t('Available', 'उपलब्ध'),
-      'paid' => payoutReference.startsWith('COD-OFFSET-')
-          ? AirwayText.tr('Adjusted against COD due', 'COD बकाये में एडजस्ट')
-          : t('Paid', 'भुगतान हो गया'),
-      'reserved' => t('Withdrawal requested', 'निकासी का अनुरोध किया'),
-      'on_hold' => t('On hold', 'रुकी हुई'),
-      'recovered' => t('Settled by adjustment', 'समायोजन से सेटल हुआ'),
-      _ => t('Pending settlement', 'सेटलमेंट बाकी'),
-    };
-    final statusColor = switch (status) {
-      'available' || 'paid' || 'recovered' => AirwayColors.success,
-      'reserved' || 'on_hold' => const Color(0xFFB45309),
-      _ => const Color(0xFF8A641B),
-    };
-    final title = item['service_title']?.toString().trim();
-    final reference = item['booking_id']?.toString() ?? '—';
-    final amount = item['net_amount'] == null ? t('Awaiting rate', 'दर तय नहीं')
-        : NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2).format(net);
-    return Card(
-      child: ExpansionTile(
-        key: PageStorageKey('earning-${item['id'] ?? item['earning_reference'] ?? item['created_at']}-$reference'),
-        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-        title: Text(title?.isNotEmpty == true ? title! : t('Service earning', 'सेवा की कमाई'),
-            style: WorkerLook.title),
-        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('#$reference · ${_dateLabel(item['available_at'] ?? item['created_at'])}',
-              style: WorkerLook.small),
-          const SizedBox(height: 7),
-          Wrap(spacing: 12, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center,
-            children: [Text(amount, style: WorkerLook.heading), WorkerTag(statusLabel, color: statusColor)]),
-          if ((item['hold_reason']?.toString() ?? '').isNotEmpty)
-            Text(item['hold_reason'].toString(), style: WorkerLook.small.copyWith(color: WorkerLook.amber)),
-        ]),
-        expandedCrossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-
-        if (item['settlement_batch_id'] != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              'Weekly settlement #${item['settlement_batch_id']} • ${item['settlement_period_start']} to ${item['settlement_period_end']}',
-              style: TextStyle(color: WorkerLook.muted, fontSize: 11),
-            ),
-          ),
-        const Divider(height: 18),
-        if (codOriginalPayout == null) ...[
-          _earningAmountLine(
-            item['extra_work_id'] != null
-                ? t('Approved extra work', 'स्वीकृत अतिरिक्त काम') : t('Service amount', 'सेवा राशि'),
-            gross,
-          ),
-          if (item['commission_amount'] != null)
-            _earningAmountLine(
-              item['commission_rate'] == null
-                  ? t('AIRway price–payout difference', 'AIRway मूल्य और भुगतान में अंतर')
-                  : t('AIRway commission (${item['commission_rate']}%)', 'AIRway कमीशन (${item['commission_rate']}%)'),
-              -commission,
-            ),
-        ] else
-          _earningAmountLine(AirwayText.tr('Fixed worker payout', 'निश्चित वर्कर पेआउट'), codOriginalPayout),
-        if (codRetained > 0)
-          _earningAmountLine(AirwayText.tr('COD cash already received', 'COD नकद पहले ही मिला'), -codRetained),
-        if (codOffset > 0)
-          _earningAmountLine(AirwayText.tr('Adjusted against earlier COD due', 'पुराने COD बकाये में एडजस्ट'), -codOffset),
-        if ((double.tryParse('${item['adjustment_amount'] ?? '0'}') ?? 0) != 0)
-          _earningAmountLine(
-            t('Finance adjustment', 'राशि में बदलाव'),
-            double.tryParse('${item['adjustment_amount']}') ?? 0,
-          ),
-        const SizedBox(height: 5),
-        WorkerAmounts(codOriginalPayout != null || codRetained > 0 || codOffset > 0
-            ? t('Remaining payable', 'बाकी भुगतान') : t('Your earning', 'आपकी कमाई'), amount),
-        if ((item['adjustment_note']?.toString() ?? '').isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text('Finance note: ${item['adjustment_note']}', style: TextStyle(color: WorkerLook.muted, fontSize: 11)),
-        ],
-        for (final field in {
-          'earning_reference': t('Earning reference', 'कमाई का रेफ़रेंस'),
-          'payment_reference': t('Payment reference', 'भुगतान का रेफ़रेंस'),
-          'payout_reference': t('Payout reference', 'पेआउट रेफ़रेंस'),
-        }.entries)
-          if ((item[field.key]?.toString() ?? '').isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: SelectableText('${field.value} · ${item[field.key]}', style: WorkerLook.small),
-            ),
-      ]),
-    );
-  }
-
-  Widget _earningAmountLine(String label, double amount) {
-    final prefix = amount < 0 ? '-₹' : '₹';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: WorkerAmounts(label, '$prefix${amount.abs().toStringAsFixed(2)}'),
-    );
-  }
-
   Widget _detailTile(IconData icon, String title, String value) {
     return ListTile(
       leading: Icon(icon, size: 20), title: Text(title), subtitle: Text(value),
@@ -2110,6 +2000,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 Wrap(spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   WorkerTag(label, color: showStartOtp ? WorkerLook.amber
                       : _isClosed(job) ? WorkerLook.muted : WorkerLook.green),
+                  if (job['worker_payout'] != null && (!_isClosed(job) || status == 'completed'))
+                    Text('${t('Your pay', 'आपकी कमाई')} · ${workerMoney(workerPaise(job['worker_payout']))}',
+                        style: WorkerLook.title.copyWith(color: WorkerLook.forest)),
                   Text('#${job['booking_id'] ?? job['id']}', style: WorkerLook.small),
                 ]),
                 const SizedBox(height: 9),

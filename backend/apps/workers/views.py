@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Count, Prefetch, Q, Sum
 from django import forms
 from rest_framework import status, permissions, viewsets
 from rest_framework.decorators import action
@@ -714,6 +714,30 @@ def _worker_payment_label(booking):
     return "Full booking payment received." if booking_paid else "Booking payment pending."
 
 
+def _job_earnings(profile):
+    return WorkerEarning.objects.filter(worker=profile).prefetch_related(
+        "cod_allocations", "cod_remittance_offsets", "recovery_offsets",
+    )
+
+
+def _earning_parts(earning):
+    """Reconstruct worker pay before settlement, never the customer price."""
+    if not earning:
+        return {}
+    from .earnings import settled_components
+    cash, offset, recovery = settled_components(earning)
+    net = earning.net_amount
+    return {
+        "status": earning.status,
+        "payout_before_offsets": str(net + cash + offset + recovery) if net is not None else None,
+        "net_amount": str(net) if net is not None else None,
+        "cod_cash_retained_amount": str(cash),
+        "cod_remittance_offset_amount": str(offset),
+        "recovery_offset_amount": str(recovery),
+        "settlement_batch_id": earning.settlement_batch_id,
+    }
+
+
 class WorkerJobListView(APIView):
     """Jobs assigned to the current worker."""
     permission_classes = [IsAuthenticated]
@@ -729,6 +753,10 @@ class WorkerJobListView(APIView):
             BookingAssignment.objects
             .filter(worker=profile)
             .select_related("booking__service", "booking__customer", "booking__address", "booking__rework_source")
+            .prefetch_related(Prefetch(
+                "booking__worker_earnings", queryset=_job_earnings(profile).filter(extra_work__isnull=True),
+                to_attr="base_pay",
+            ))
         )
         if status_param:
             query = query.filter(booking__status=status_param)
@@ -739,10 +767,8 @@ class WorkerJobListView(APIView):
             booking = assign.booking
             if booking.visit_overdue:
                 continue
-            earning = booking.worker_earnings.filter(
-                worker=profile, extra_work__isnull=True
-            ).first()
-            worker_payout = earning.net_amount if earning and earning.net_amount is not None else None
+            earning = next(iter(booking.base_pay), None)
+            worker_payout = _earning_parts(earning).get("payout_before_offsets")
             payment_label = (
                 "No-charge service recovery"
                 if getattr(booking, "rework_source", None) is not None
@@ -1015,10 +1041,10 @@ class WorkerJobDetailView(APIView):
         booking = assign.booking
         if booking.visit_overdue:
             return Response({"detail": "This appointment is under AIRway review."}, status=409)
-        earning = booking.worker_earnings.filter(
-            worker=profile, extra_work__isnull=True
-        ).first()
-        worker_payout = earning.net_amount if earning and earning.net_amount is not None else None
+        job_pay = list(_job_earnings(profile).filter(booking=booking))
+        earning = next((row for row in job_pay if not row.extra_work_id), None)
+        parts = _earning_parts(earning)
+        worker_payout = parts.get("payout_before_offsets")
         contact_access = worker_contact_access(assign)
         contact_available_at = contact_access["contact_available_at"]
         customer_contact_available = contact_access["phone_available"]
@@ -1178,6 +1204,8 @@ class WorkerJobDetailView(APIView):
             "amount": float(worker_payout or 0),
             "worker_payout": str(worker_payout) if worker_payout is not None else None,
             "payment_label": payment_label,
+            "earning_breakdown": parts,
+            "extra_earnings": [_earning_parts(row) for row in job_pay if row.extra_work_id],
             "cash_collection": worker_cash_state(booking, profile.pk) if not rework_proposal else {},
             "rework_case": rework_case_data,
             "recurring_visit": recurring_visit_data,
@@ -2006,12 +2034,24 @@ class WorkerEarningsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from apps.finance.models import CODCashAllocation, CODCashAllocationItem, CODCashRemittance, CODCashRemittanceOffset
+        from apps.finance.models import CODCashAllocationItem, CODCashRemittance, CODCashRemittanceOffset
 
-        totals = WorkerEarning.objects.filter(worker=profile).aggregate(
-            earned=Sum("net_amount", filter=Q(net_amount__isnull=False)),
-            available=Sum("net_amount", filter=Q(status=WorkerEarning.Status.AVAILABLE, settlement_batch__isnull=True, withdrawal_request__isnull=True)),
-            reserved=Sum("net_amount", filter=Q(withdrawal_request__status=WorkerWithdrawalRequest.Status.PENDING)),
+        from .earnings import MINIMUM_WORKER_WITHDRAWAL, _worker_has_open_refund_finance_review
+
+        ledger = WorkerEarning.objects.filter(worker=profile).filter(
+            ~Q(status=WorkerEarning.Status.PENDING)
+            | (Q(booking__assignment__worker=profile) & ~Q(booking__status=Booking.Status.CANCELLED))
+        )
+        available_rows = Q(status=WorkerEarning.Status.AVAILABLE, net_amount__gt=0)
+        held = Q(status=WorkerEarning.Status.ON_HOLD)
+        totals = ledger.aggregate(
+            reserved=Sum("net_amount", filter=Q(status=WorkerEarning.Status.RESERVED)),
+            available=Sum("net_amount", filter=available_rows & Q(
+                settlement_batch__isnull=True, withdrawal_request__isnull=True,
+            )),
+            weekly=Sum("net_amount", filter=available_rows & Q(settlement_batch__isnull=False)),
+            on_hold=Sum("net_amount", filter=held),
+            unpriced=Count("pk", filter=held & Q(net_amount__isnull=True)),
             pending=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PENDING)),
             on_hold_gross=Sum("gross_amount", filter=Q(status=WorkerEarning.Status.ON_HOLD)),
             paid=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PAID)),
@@ -2019,10 +2059,6 @@ class WorkerEarningsView(APIView):
         cod_retained_total = CODCashAllocationItem.objects.filter(
             earning__worker=profile,
         ).aggregate(total=Sum("worker_cash_retained"))["total"] or Decimal("0.00")
-        cod_remittance_due_total = CODCashAllocation.objects.filter(
-            worker=profile,
-            airway_remittance_due__gt=0,
-        ).aggregate(total=Sum("airway_remittance_due"))["total"] or Decimal("0.00")
         cod_remittance_adjusted_total = CODCashRemittanceOffset.objects.filter(
             allocation__worker=profile,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
@@ -2034,20 +2070,23 @@ class WorkerEarningsView(APIView):
         # COD cash retained and future earnings offset against older COD dues are
         # already-settled value. Keep both in lifetime totals, never withdrawable.
         settled_cod_value = cod_retained_total + cod_remittance_adjusted_total
-        totals["earned"] = (totals["earned"] or Decimal("0.00")) + settled_cod_value
+        totals["earned"] = settled_cod_value + sum(
+            totals[key] or Decimal("0.00") for key in ("available", "weekly", "reserved", "paid")
+        )
         # COD cash retained is already in the worker's hands; offsets clear a
         # receivable and are shown separately, not as money paid to the worker.
-        totals["paid"] = (totals["paid"] or Decimal("0.00")) + cod_retained_total
+        bank_paid = totals["paid"] or Decimal("0.00")
+        totals["paid"] = bank_paid + cod_retained_total
 
         limit = 50
         earnings = list(
-            WorkerEarning.objects.filter(worker=profile).select_related(
+            ledger.select_related(
                 "booking__service", "booking__rework_source", "payment",
                 "extra_work", "settlement_batch", "withdrawal_request",
             ).prefetch_related(
                 "cod_allocations__allocation__remittance_offsets",
                 "cod_allocations__allocation__remittances",
-                "cod_remittance_offsets",
+                "cod_remittance_offsets", "recovery_offsets",
             ).order_by("-created_at", "-pk")[offset:offset + limit + 1]
         )
         has_more = len(earnings) > limit
@@ -2055,10 +2094,6 @@ class WorkerEarningsView(APIView):
         results = []
         for earning in earnings:
             cod_item = next(iter(earning.cod_allocations.all()), None)
-            earning_cod_offsets = list(earning.cod_remittance_offsets.all())
-            earning_cod_offset_total = sum(
-                (row.amount for row in earning_cod_offsets), Decimal("0.00")
-            )
             allocation_cod_offset_total = (
                 sum(
                     (row.amount for row in cod_item.allocation.remittance_offsets.all()),
@@ -2095,7 +2130,6 @@ class WorkerEarningsView(APIView):
                     else "customer_payment"
                 ),
                 "extra_work_id": earning.extra_work_id,
-                "settlement_batch_id": earning.settlement_batch_id,
                 "settlement_period_start": (
                     earning.settlement_batch.period_start.isoformat()
                     if earning.settlement_batch_id else None
@@ -2115,9 +2149,7 @@ class WorkerEarningsView(APIView):
                 "commission_amount": str(earning.commission_amount) if earning.commission_amount is not None else None,
                 "adjustment_amount": str(earning.adjustment_amount),
                 "adjustment_note": earning.adjustment_note,
-                "net_amount": str(earning.net_amount) if earning.net_amount is not None else None,
                 "amount": str(earning.net_amount) if earning.net_amount is not None else "0.00",
-                "cod_cash_retained_amount": str(cod_item.worker_cash_retained) if cod_item else "0.00",
                 "cod_original_worker_payout": str(cod_item.worker_payout) if cod_item else None,
                 "cod_additional_payout_due": str(cod_item.additional_worker_payout_due) if cod_item else None,
                 "cod_remittance_due": (
@@ -2127,8 +2159,7 @@ class WorkerEarningsView(APIView):
                         Decimal("0.00"),
                     )) if cod_item else None
                 ),
-                "cod_remittance_offset_amount": str(earning_cod_offset_total),
-                "status": earning.status,
+                **_earning_parts(earning),
                 "hold_reason": earning.hold_reason if earning.status == WorkerEarning.Status.ON_HOLD else "",
                 "payout_reference": earning.payout_reference,
                 "paid_at": earning.paid_at.isoformat() if earning.paid_at else None,
@@ -2143,6 +2174,21 @@ class WorkerEarningsView(APIView):
             worker=profile
         ).order_by("-requested_at", "-pk").first()
         available = totals["available"] or Decimal("0.00")
+        reason = ""
+        if _worker_has_open_refund_finance_review(profile.pk):
+            reason = "finance_review"
+        elif pending_withdrawal_total > 0:
+            reason = "requested"
+        elif cod_remittance_due_total > 0:
+            reason = "cash_due"
+        elif profile.withdrawal_locked:
+            reason = "locked"
+        elif profile.status != WorkerProfile.Status.APPROVED:
+            reason = "approval"
+        elif not payout_banks.current_bank(profile):
+            reason = "bank_required"
+        elif available < MINIMUM_WORKER_WITHDRAWAL:
+            reason = "minimum"
         latest_data = None
         if latest_withdrawal:
             latest_data = {
@@ -2161,8 +2207,13 @@ class WorkerEarningsView(APIView):
             "summary": {
                 "earned": format(totals["earned"] or Decimal("0.00"), ".2f"),
                 "available": format(available, ".2f"),
-                "reserved": format(pending_withdrawal_total, ".2f"),
+                "reserved": format(totals["reserved"] or Decimal("0.00"), ".2f"),
                 "pending": format(totals["pending"] or Decimal("0.00"), ".2f"),
+                "weekly": format(totals["weekly"] or Decimal("0.00"), ".2f"),
+                "on_hold": format(totals["on_hold"] or Decimal("0.00"), ".2f"),
+                "unpriced": totals["unpriced"],
+                "bank_paid": format(bank_paid, ".2f"),
+                "cash_kept": format(cod_retained_total, ".2f"),
                 "on_hold_gross": format(totals["on_hold_gross"] or Decimal("0.00"), ".2f"),
                 "paid": format(totals["paid"] or Decimal("0.00"), ".2f"),
                 "cod_remittance_due": format(cod_remittance_due_total, ".2f"),
@@ -2170,20 +2221,10 @@ class WorkerEarningsView(APIView):
                 "cod_cash_remitted": format(cod_cash_remitted_total, ".2f"),
             },
             "withdrawal": {
-                "minimum_amount": "500.00",
-                "locked": (
-                    profile.withdrawal_locked
-                    or pending_withdrawal_total > 0
-                    or cod_remittance_due_total > 0
-                ),
-                "can_request": (
-                    payout_banks.current_bank(profile) is not None
-                    and profile.status == WorkerProfile.Status.APPROVED
-                    and not profile.withdrawal_locked
-                    and pending_withdrawal_total <= 0
-                    and cod_remittance_due_total <= 0
-                    and available >= Decimal("500.00")
-                ),
+                "minimum_amount": format(MINIMUM_WORKER_WITHDRAWAL, ".2f"),
+                "lock_reason": reason,
+                "locked": reason not in ("", "minimum", "bank_required"),
+                "can_request": not reason,
                 "latest_request": latest_data,
             },
         })
@@ -2194,7 +2235,10 @@ class WorkerEarningsView(APIView):
             return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
         from .earnings import create_worker_withdrawal_request
         try:
-            withdrawal = create_worker_withdrawal_request(profile.pk, bank_version=request.data.get("bank_version"))
+            withdrawal = create_worker_withdrawal_request(
+                profile.pk, bank_version=request.data.get("bank_version"),
+                expected_amount=request.data.get("expected_amount"),
+            )
         except DjangoValidationError as exc:
             detail = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
             return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
@@ -2256,7 +2300,10 @@ class WorkerMissionWalletView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "History offsets must be non-negative whole numbers."}, status=status.HTTP_400_BAD_REQUEST)
         transaction_limit, withdrawal_limit = 50, 20
-        tx_rows = list(wallet.transactions.order_by("-created_at", "-pk")[transaction_offset:transaction_offset + transaction_limit + 1])
+        transactions = wallet.transactions.all()
+        if request.query_params.get("money_only") == "1":
+            transactions = transactions.exclude(amount=0)
+        tx_rows = list(transactions.order_by("-created_at", "-pk")[transaction_offset:transaction_offset + transaction_limit + 1])
         wd_rows = list(wallet.withdrawals.order_by("-created_at", "-pk")[withdrawal_offset:withdrawal_offset + withdrawal_limit + 1])
         referral_settings = WorkerReferralSettings.objects.filter(pk=1).first()
         referral_amount = referral_settings.reward_amount if referral_settings else Decimal("150.00")

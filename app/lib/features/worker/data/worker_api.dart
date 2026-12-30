@@ -405,11 +405,11 @@ class WorkerApi {
     return Map<String, dynamic>.from(result);
   }
 
-  static Future<Map<String, dynamic>> requestEarningsWithdrawal(String bankVersion) async {
+  static Future<Map<String, dynamic>> requestEarningsWithdrawal(String bankVersion, {required String expectedAmount}) async {
     final result = await _request(
       '/api/v1/workers/earnings/',
       method: 'POST',
-      data: {'bank_version': bankVersion},
+      data: {'bank_version': bankVersion, 'expected_amount': expectedAmount},
     );
     if (result is! Map) {
       throw const FormatException('Unexpected withdrawal response');
@@ -422,6 +422,7 @@ class WorkerApi {
     int withdrawalOffset = 0,
   }) async {
     final query = Uri(queryParameters: {
+      'money_only': '1',
       'transaction_offset': transactionOffset.toString(),
       'withdrawal_offset': withdrawalOffset.toString(),
     }).query;

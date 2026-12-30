@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:airway/features/worker/presentation/worker_ui.dart';
+import 'package:airway/features/worker/presentation/worker_money.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -41,6 +43,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   Timer? _locationTimer;
   StreamSubscription<Position>? _locationSubscription;
   Timer? _contactRefreshTimer;
+  StreamSubscription<RemoteMessage>? _cashUpdates;
   int? _sharingAssignmentId;
   bool _locationPermissionBlocked = false;
   bool _locationSharingEnabled = false;
@@ -50,6 +53,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _cashUpdates = FirebaseMessaging.onMessage.listen((message) {
+      final job = _jobDetail;
+      if (mounted && job != null && message.data['notification_kind'] == 'cash_review' &&
+          message.data['assignment_id']?.toString() == job.assignmentId.toString()) {
+        unawaited(_refreshContactAccess());
+      }
+    });
     _loadAssignedJob();
   }
 
@@ -58,6 +68,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     _locationTimer?.cancel();
     _locationSubscription?.cancel();
     _contactRefreshTimer?.cancel();
+    _cashUpdates?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -230,9 +241,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             latitude: position.latitude,
             longitude: position.longitude,
             accuracyMeters: position.accuracy,
-          ).catchError((_) {
-            // A temporary network failure must not terminate the GPS stream.
-          });
+          ).ignore(); // A temporary network failure must not stop the GPS stream.
         },
         onError: (_) {
           _locationPermissionBlocked = true;
@@ -1013,8 +1022,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       builder: (dialogContext) => AlertDialog(
         title: Text(AirwayText.tr('Report ₹$amount in cash?', '₹$amount नकद मिले?')),
         content: Text(AirwayText.tr(
-          'Continue only if you received ₹$amount for this appointment. The customer must confirm the amount in their order before it counts as paid.',
-          'इस अपॉइंटमेंट के ₹$amount नकद मिल चुके हों तभी आगे बढ़ें। ग्राहक अपने ऑर्डर में राशि की पुष्टि करेगा, तभी भुगतान दर्ज होगा।',
+          'Confirm only if you have ₹$amount in cash for the whole appointment. The customer must confirm in AIRway. Never report UPI as cash.',
+          'पूरे अपॉइंटमेंट के ₹$amount नकद मिले हों तभी आगे बढ़ें। ग्राहक AIRway में पुष्टि करेंगे। UPI को नकद दर्ज न करें।',
         )),
         actions: [
           TextButton(
@@ -1030,8 +1039,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     );
     if (confirmed != true || !mounted) return;
 
+    await _refreshContactAccess();
+    if (!mounted || _isActionInProgress) return;
     if (_cashStatusStale || _jobDetail?.cashCollection['status'] != 'available' ||
         _jobDetail?.cashCollection['amount']?.toString() != amount ||
+        _jobDetail?.cashCollection['declined'] != job.cashCollection['declined'] ||
         _jobDetail?.assignmentId != job.assignmentId) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr(
           'The payment status changed. Check the appointment before collecting cash.',
@@ -1209,8 +1221,16 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               _buildEvidenceCard(job),
             ],
             if (!pinned && !showOtp && (waiting || active)) _buildActions(job),
-            _buildScheduleInfo(job),
-            _buildCustomerInfo(job),
+            if (completed)
+              Card(child: ExpansionTile(
+                title: Text(AirwayText.tr('Visit details', 'विज़िट की जानकारी'), style: WorkerLook.title),
+                leading: const Icon(Icons.event_note_outlined, size: 20),
+                children: [_buildScheduleInfo(job), _buildCustomerInfo(job), _buildServiceInfo(job)],
+              ))
+            else ...[
+              _buildScheduleInfo(job),
+              _buildCustomerInfo(job),
+            ],
             if (_canShareLocation(job))
               Container(
                 padding: const EdgeInsets.all(12),
@@ -1268,7 +1288,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ],
                 ),
               ),
-            _buildServiceInfo(job),
+            if (!completed) _buildServiceInfo(job),
             _buildAssignmentInfo(job),
             if (!completed) _buildPaymentInfo(job),
             if (!active) _buildQuoteCard(job),
@@ -1321,7 +1341,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 Expanded(child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 2),
                   child: Column(children: [
-                    Container(
+                    AnimatedContainer(
+                      duration: WorkerLook.motion(context, 260),
                       height: 4,
                       decoration: BoxDecoration(
                         color: i <= stage ? WorkerLook.green : WorkerLook.line,
@@ -1336,6 +1357,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ]),
                 )),
             ]),
+          if (stage != 3 && job.workerPayout != null) ...[
+            const Divider(height: 22),
+            WorkerAmounts(t('Estimated pay', 'अनुमानित कमाई'),
+              workerMoney(workerPaise(job.workerPayout!.toStringAsFixed(2)))),
+          ],
         ],
       ]),
     ));
@@ -1492,19 +1518,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           WorkerInfo(Icons.person_outline_rounded, job.customerName),
           const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: WorkerLook.soft, borderRadius: BorderRadius.circular(12)),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              WorkerAmounts(AirwayText.tr('Fixed payout', 'तय कमाई'), job.workerPayout == null
-                  ? AirwayText.tr('Unavailable', 'उपलब्ध नहीं') : '₹${job.workerPayout!.toStringAsFixed(2)}'),
-              const SizedBox(height: 4),
-              Text(AirwayText.tr('Settled after service completion.', 'काम पूरा होने के बाद सेटल होगी।'),
-                style: WorkerLook.small),
-            ]),
-          ),
-          const SizedBox(height: 10),
           if (job.customerContactAvailable && job.customerPhone != null) ...[
             WorkerActions(
               secondary: OutlinedButton.icon(
@@ -1568,72 +1581,51 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Widget _buildPaymentInfo(WorkerAssignmentDetail job) {
-    final status = job.status;
-    final isCompleted = status == BookingStatus.completed;
-    final cash = job.cashCollection;
-    final stale = isCompleted && _cashStatusStale;
-    final awaitingCash = !stale && cash['status'] == 'awaiting_customer';
-    final canReportCash = !stale && cash['status'] == 'available' && cash['amount'] != null;
-    final statusLabel = stale
-        ? AirwayText.tr('Refresh payment status', 'भुगतान की स्थिति जाँचें')
-        : cash['status'] == 'settled'
-        ? AirwayText.tr('Balance paid', 'शेष भुगतान मिल गया')
-        : cash['status'] == 'online_attempt'
-        ? AirwayText.tr('Online payment · No cash', 'ऑनलाइन भुगतान · नकद न लें')
-        : awaitingCash
-        ? AirwayText.tr('Customer confirmation pending', 'ग्राहक की पुष्टि बाकी है')
-        : isCompleted ? AirwayText.tr('Work completed', 'काम पूरा हुआ')
-        : AirwayText.tr('Advance / payment', 'अग्रिम / भुगतान');
-    final paymentLabel = stale
-        ? AirwayText.tr('Connection lost. Check payment status before taking cash.',
-            'कनेक्शन टूट गया। नकद लेने से पहले भुगतान जाँचें।')
-        : job.paymentLabel ??
-        (isCompleted ? AirwayText.tr('Service completed.', 'सेवा पूरी हुई।')
-            : AirwayText.tr('Payment status unavailable.', 'भुगतान की स्थिति उपलब्ध नहीं है।'));
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const WorkerIcon(Icons.payments_outlined),
-              title: Text(AirwayText.tr('Payment', 'भुगतान')),
-              subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(paymentLabel),
-                const SizedBox(height: 6),
-                WorkerTag(statusLabel, color: cash['status'] == 'settled' && !stale
-                    ? WorkerLook.green : WorkerLook.muted),
-                if (stale) TextButton.icon(
-                    onPressed: _refreshContactAccess, icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: Text(AirwayText.tr('Refresh', 'रीफ़्रेश करें'))),
-              ]),
-            ),
-              if (isCompleted && (canReportCash || awaitingCash)) ...[
-                const Divider(height: 18),
-                Text(AirwayText.tr('Appointment balance · ₹${cash['amount']}', 'अपॉइंटमेंट की शेष राशि · ₹${cash['amount']}'),
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 6),
-                Text(awaitingCash
-                    ? AirwayText.tr('Ask the customer to open the order. Do not collect again.',
-                        'ग्राहक से ऑर्डर खोलने को कहें। दोबारा भुगतान न लें।')
-                    : AirwayText.tr('Only report cash you have received. The customer confirms it in their app.',
-                        'नकद मिलने पर ही दर्ज करें। ग्राहक अपने ऐप में इसकी पुष्टि करेगा।'),
-                    style: const TextStyle(fontSize: 12, height: 1.4, color: WorkerLook.muted)),
-                if (canReportCash) ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: _isActionInProgress ? null : () => _recordCashReceived(job),
-                    icon: const Icon(Icons.payments_outlined),
-                    label: Text(AirwayText.tr('Report cash received', 'नकद मिला है')),
-                  ),
-                ],
-              ],
-          ],
-        ),
+    final t = AirwayText.tr;
+    if (job.status != BookingStatus.completed) {
+      if (job.paymentLabel == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: WorkerInfo(Icons.verified_user_outlined, job.paymentLabel!),
+      );
+    }
+    final pay = job.earningBreakdown;
+    final amount = workerPaise(pay['payout_before_offsets'] ?? job.workerPayout?.toStringAsFixed(2));
+    final estimate = pay.isEmpty || pay['status'] == 'pending';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      WorkerCollectionCard(
+        cash: job.cashCollection, fallback: job.paymentLabel,
+        stale: _cashStatusStale, busy: _isActionInProgress,
+        onRefresh: _refreshContactAccess, onCash: () => _recordCashReceived(job),
       ),
-    );
+      if (amount != null || pay.isNotEmpty || job.extraEarnings.isNotEmpty)
+        Card(child: Padding(padding: const EdgeInsets.all(14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (amount != null || pay.isNotEmpty) ...[
+              Wrap(alignment: WrapAlignment.spaceBetween, spacing: 10, runSpacing: 4, children: [
+                Text(estimate ? t('Estimated pay', 'अनुमानित कमाई') : t('Your service pay', 'आपकी कमाई'),
+                    style: WorkerLook.title),
+                Text(workerMoney(amount), style: WorkerLook.heading.copyWith(color: WorkerLook.green)),
+              ]),
+              if (estimate)
+                Text(t('Added once payment is confirmed.', 'भुगतान की पुष्टि के बाद जुड़ेगी।'),
+                    style: WorkerLook.small)
+              else if (pay['status'] == 'on_hold')
+                Text(t('Under review by AIRway', 'AIRway जाँच कर रहा है'), style: WorkerLook.small)
+              else if (['cod_cash_retained_amount', 'cod_remittance_offset_amount', 'recovery_offset_amount']
+                  .any((key) => (workerPaise(pay[key]) ?? 0) > 0))
+                WorkerPaySplit(pay)
+              else
+                Text(earningStatus(pay), style: WorkerLook.small),
+            ],
+            for (final extra in job.extraEarnings) ...[
+              const Divider(height: 20),
+              WorkerAmounts(t('Extra work', 'अतिरिक्त काम'), workerMoney(workerPaise(extra['payout_before_offsets']))),
+              WorkerPaySplit(extra),
+            ],
+          ]),
+        )),
+    ]);
   }
 
   Widget _buildQuoteCard(WorkerAssignmentDetail job) {
@@ -1682,17 +1674,17 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                 Text(AirwayText.tr('Waiting for the customer to approve or request a revision.', 'ग्राहक की स्वीकृति या संशोधन अनुरोध की प्रतीक्षा है।'),
                     style: TextStyle(color: AirwayColors.primary, fontWeight: FontWeight.w700, fontSize: 12)),
               ],
-              if (quote?['worker_payout_amount'] != null) ...[
+              if (quote['worker_payout_amount'] != null) ...[
                 const SizedBox(height: 6),
-                Text('Your configured earning: ₹${quote!['worker_payout_amount']}',
+                Text('Your configured earning: ₹${quote['worker_payout_amount']}',
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
               ],
-              if (quoteStatus == 'accepted' && quote?['repair_payment_status'] != 'paid') ...[
+              if (quoteStatus == 'accepted' && quote['repair_payment_status'] != 'paid') ...[
                 const SizedBox(height: 8),
                 Text(AirwayText.tr('Waiting for the customer’s remaining payment. Do not begin repair yet.', 'ग्राहक के बाकी भुगतान की प्रतीक्षा करें। अभी मरम्मत शुरू न करें।'),
                     style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w700, fontSize: 12)),
               ],
-              if (quoteStatus == 'accepted' && quote?['repair_payment_status'] == 'paid' && quote?['repair_started_at'] == null) ...[
+              if (quoteStatus == 'accepted' && quote['repair_payment_status'] == 'paid' && quote['repair_started_at'] == null) ...[
                 const SizedBox(height: 10),
                 SizedBox(width: double.infinity, child: FilledButton.icon(
                   onPressed: _isActionInProgress ? null : () => _startApprovedRepair(job),
@@ -1700,14 +1692,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   label: Text(AirwayText.tr('Start repair', 'मरम्मत शुरू करें')),
                 )),
               ],
-              if (quoteStatus == 'accepted' && quote?['repair_started_at'] != null) ...[
+              if (quoteStatus == 'accepted' && quote['repair_started_at'] != null) ...[
                 const SizedBox(height: 8),
                 Text(AirwayText.tr('Repair started after payment confirmation.', 'भुगतान की पुष्टि के बाद मरम्मत शुरू हो गई है।'),
                     style: const TextStyle(color: Colors.green, fontWeight: FontWeight.w700, fontSize: 12)),
               ],
-              if (quoteStatus == 'rejected' && quote?['customer_response_note']?.toString().isNotEmpty == true) ...[
+              if (quoteStatus == 'rejected' && quote['customer_response_note']?.toString().isNotEmpty == true) ...[
                 const SizedBox(height: 8),
-                Text('Customer feedback: ${quote!['customer_response_note']}',
+                Text('Customer feedback: ${quote['customer_response_note']}',
                     style: const TextStyle(color: Colors.deepOrange, fontSize: 12)),
               ],
             ],

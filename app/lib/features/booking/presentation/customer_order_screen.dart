@@ -120,7 +120,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       if (mounted && !_busy && !loading && ModalRoute.of(context)?.isCurrent == true &&
           message.data['order_id']?.toString() == widget.orderId.toString() &&
           const {'customer_worker_arrived', 'customer_visit_started', 'customer_completion_otp',
-              'customer_visit_completed', 'booking_availability', 'booking_expired', 'booking_review'}.contains(message.data['notification_kind'])) {
+              'customer_visit_completed', 'booking_availability', 'booking_expired', 'booking_review', 'cash_review'}.contains(message.data['notification_kind'])) {
         unawaited(loadOrder(showLoader: false));
       }
     });
