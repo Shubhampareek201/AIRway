@@ -6148,6 +6148,24 @@ class ConcurrentServiceSlotReservationTest(BookingAPITestMixin, TransactionTestC
 
     reset_sequences = True
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # TransactionTestCase flushes the whole database, including the opening
+        # chart installed by migrations. Keep the original test chart available
+        # for a subsequent --keepdb run without creating any missing accounts.
+        from apps.finance.models import FinanceAccount
+        chart = list(FinanceAccount.objects.values(
+            "code", "name", "account_type", "normal_balance", "is_active",
+        ))
+        cls.addClassCleanup(cls._restore_opening_chart, chart)
+
+    @staticmethod
+    def _restore_opening_chart(chart):
+        from apps.finance.models import FinanceAccount
+        if chart and not FinanceAccount.objects.exists():
+            FinanceAccount.objects.bulk_create([FinanceAccount(**row) for row in chart])
+
     def setUp(self):
         self.first_customer = self._create_user("+919876543711")
         self.second_customer = self._create_user("+919876543712")
