@@ -1,4 +1,6 @@
 import 'dart:math';
+import 'package:airway/core/widgets/customer_ui.dart';
+import 'package:airway/features/payment/data/customer_money.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/core/localization/airway_text.dart';
@@ -135,8 +137,34 @@ class HelpSupportScreen extends StatelessWidget {
   }
 }
 
+Future<void> showBookingEnquiry(BuildContext context, int orderId) {
+  final t = AirwayText.tr;
+  return showModalBottomSheet<void>(
+    context: context, isScrollControlled: true, useSafeArea: true,
+    backgroundColor: Colors.white, showDragHandle: true,
+    builder: (sheet) => SafeArea(top: false, child: Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
+      child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(child: Text(t('Help with order #$orderId', 'ऑर्डर #$orderId में मदद'),
+                style: CustomerUi.page)),
+            IconButton(tooltip: t('Close', 'बंद करें'), onPressed: () => Navigator.pop(sheet),
+                icon: const Icon(Icons.close_rounded)),
+          ]),
+          Text(t('Your order number is attached. Ask about the visit, payment or refund. Keep OTPs and payment details private.',
+              'ऑर्डर नंबर जुड़ा है। विज़िट, भुगतान या रिफ़ंड के बारे में पूछें। OTP और बैंक की जानकारी न भेजें।'),
+              style: CustomerUi.detail),
+          const SizedBox(height: 16),
+          _SupportRequests(orderId: orderId),
+        ])),
+    )),
+  );
+}
+
 class _SupportRequests extends StatefulWidget {
-  const _SupportRequests();
+  const _SupportRequests({this.orderId});
+  final int? orderId;
 
   @override
   State<_SupportRequests> createState() => _SupportRequestsState();
@@ -144,6 +172,8 @@ class _SupportRequests extends StatefulWidget {
 
 class _SupportRequestsState extends State<_SupportRequests> {
   final message = TextEditingController();
+  String get prefix => widget.orderId == null ? '' : '[Order #${widget.orderId}] ';
+  bool sent = false;
   late Future<dynamic> tickets;
   bool sending = false;
   String? error;
@@ -163,50 +193,86 @@ class _SupportRequestsState extends State<_SupportRequests> {
   }
 
   Future<void> submit() async {
-    final body = message.text.trim();
-    if (sending || body.isEmpty) return;
+    if (sending || message.text.trim().isEmpty) return;
+    final body = '$prefix${message.text.trim()}';
     if (body != lastMessage) {
       final random = Random.secure();
       requestId = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
       lastMessage = body;
     }
-    setState(() { sending = true; error = null; });
+    setState(() { sending = true; error = null; sent = false; });
     try {
       await BookingApi.request('/api/v1/auth/support/', method: 'POST',
           data: {'message': body, 'request_id': requestId});
       if (!mounted) return;
+      FocusScope.of(context).unfocus();
       message.clear();
+      sent = true;
       lastMessage = null;
       setState(() => tickets = BookingApi.request('/api/v1/auth/support/'));
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) {
+        setState(() => error = AirwayText.tr(
+            'Could not send your request. Please try again.', 'अनुरोध नहीं भेजा जा सका। फिर कोशिश करें।'));
+      }
     } finally {
       if (mounted) setState(() => sending = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      TextField(controller: message, enabled: !sending, maxLength: 2000, maxLines: 3,
-          decoration: const InputDecoration(labelText: 'Describe your support request')),
-      if (error != null) Text(error!),
-      FilledButton(onPressed: sending ? null : submit, child: Text(sending ? 'Sending…' : 'Send request')),
-      ListTile(title: const Text('Your support requests'), trailing: IconButton(
-          tooltip: 'Refresh requests', icon: const Icon(Icons.refresh),
-          onPressed: () => setState(() => tickets = BookingApi.request('/api/v1/auth/support/')))),
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      TextField(controller: message, enabled: !sending, maxLength: 2000 - prefix.length,
+        minLines: 2, maxLines: 4, textCapitalization: TextCapitalization.sentences,
+        decoration: InputDecoration(
+          hintText: t('How can we help?', 'हम कैसे मदद कर सकते हैं?'),
+          filled: true, fillColor: CustomerUi.soft,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+          errorText: error, errorMaxLines: 3,
+        )),
+      ValueListenableBuilder<TextEditingValue>(valueListenable: message, builder: (_, value, _) =>
+        FilledButton.icon(style: CustomerUi.primary,
+          onPressed: sending || value.text.trim().isEmpty ? null : submit,
+          icon: const Icon(Icons.send_outlined, size: 17),
+          label: Text(sending ? t('Sending…', 'भेज रहे हैं…') : t('Send enquiry', 'सवाल भेजें')))),
+      if (sent) Semantics(liveRegion: true, child: Padding(padding: const EdgeInsets.only(top: 10),
+        child: Text(t('Sent. You can check the reply here.', 'भेज दिया। जवाब यहीं देख सकते हैं।'),
+            style: CustomerUi.action))),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: Text(t('Your enquiries', 'आपके सवाल'), style: CustomerUi.title)),
+        IconButton(tooltip: t('Refresh', 'रीफ़्रेश करें'), icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => setState(() => tickets = BookingApi.request('/api/v1/auth/support/'))),
+      ]),
       FutureBuilder<dynamic>(future: tickets, builder: (context, snapshot) {
-        if (snapshot.hasError) return const Text('Could not load requests. Tap refresh to retry.');
+        if (snapshot.hasError) {
+          return Text(t('Could not load enquiries. Tap refresh.',
+              'सवाल लोड नहीं हुए। रीफ़्रेश करें।'), style: CustomerUi.detail);
+        }
         if (!snapshot.hasData) return const LinearProgressIndicator();
-        final rows = snapshot.data as List;
-        if (rows.isEmpty) return const Text('No support requests yet.');
-        return Column(children: [
+        final rows = moneyRows(snapshot.data).where((row) => row['message'].toString().startsWith(prefix));
+        if (rows.isEmpty) return Text(t('No enquiries yet.', 'अभी कोई सवाल नहीं है।'), style: CustomerUi.detail);
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           for (final row in rows)
-            ListTile(title: Text('Request #${row['id']} · ${row['status'].toString().replaceAll('_', ' ')}'),
-                subtitle: Text([row['message'], if (row['response'] != '') row['response']].join('\n'))),
+            Padding(padding: const EdgeInsets.only(bottom: 10), child: CustomerPanel(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('#${row['id']} · ${switch (row['status']) {
+                  'resolved' => t('Resolved', 'हल हुआ'),
+                  'in_review' => t('In review', 'समीक्षा जारी है'),
+                  _ => t('Open', 'खुला है'),
+                }}', style: CustomerUi.action),
+                if (row['created_at'] != null) Text(moneyDate(row['created_at']), style: CustomerUi.detail),
+                const SizedBox(height: 5),
+                Text(row['message'].toString().substring(prefix.length), style: CustomerUi.title),
+                if (row['response']?.toString().trim().isNotEmpty == true) ...[
+                  const Divider(height: 18),
+                  Text(row['response'].toString(), style: CustomerUi.detail.copyWith(color: CustomerUi.ink)),
+                ],
+              ]))),
         ]);
       }),
-    ],
-  );
+    ]);
+  }
 }

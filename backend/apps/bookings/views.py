@@ -2112,6 +2112,26 @@ class CustomerOrderDetailView(APIView):
             customer=request.user,
         )
         payment_data, group_money = order_money(order, detail=True)
+        # Only advertise cash for the exact amount the professional can record.
+        # Reuse the collection rules, including verification and online-attempt locks.
+        from apps.payments.cash_receipts import worker_cash_state
+
+        def cash_available(group_id):
+            summary = group_money.get(group_id, {})
+            if not summary.get("ready_for_balance"):
+                return False
+            for line in order.items.all():
+                booking = line.booking
+                if booking.appointment_group_id != group_id or booking.status != Booking.Status.COMPLETED:
+                    continue
+                worker_id = getattr(getattr(booking, "assignment", None), "worker_id", None)
+                if worker_id is None or booking.customer_id == getattr(booking.assignment.worker, "user_id", None):
+                    return False
+                state = worker_cash_state(booking, worker_id)
+                return state.get("status") == "available" and state.get("amount") == summary.get("balance_due")
+            return False
+
+        payment_data["cash_available"] = cash_available(None)
         allocation = (order.metadata or {}).get("payment_allocation_v1", {})
         advance_rows = {row["order_item_id"]: row for row in allocation.get("advance", [])}
         balance_rows = {row["order_item_id"]: row for row in allocation.get("balance", [])}
@@ -2287,6 +2307,10 @@ class CustomerOrderDetailView(APIView):
                 "quantity": row.quantity,
                 "line_subtotal": str(row.line_subtotal),
                 "tax_amount": str(row.tax_amount),
+                # Use the rate recorded at checkout. Estimates may replace the original price.
+                "tax_rate": None if quote_data and quote_data["status"] == "accepted" else (
+                    row.pricing_snapshot or {}
+                ).get("tax_rate"),
                 "discount_amount": (row.pricing_snapshot or {}).get("campaign_discount_amount", "0.00"),
                 "campaigns": (row.pricing_snapshot or {}).get("campaigns", []),
                 "line_total": str(row.line_total),
@@ -2330,6 +2354,7 @@ class CustomerOrderDetailView(APIView):
                 "status": group_status,
                 "booking_ids": [booking.id for booking in group.bookings.all()],
                 **group_money[group.pk],
+                "cash_available": cash_available(group.pk),
             })
 
         return Response({

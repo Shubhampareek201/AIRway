@@ -27,7 +27,7 @@ class BookingTabs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
-    final labels = [t('Overview', 'सारांश'), t('Services', 'सेवाएँ'), t('Payments', 'भुगतान')];
+    final labels = [t('Overview', 'सारांश'), t('Visit details', 'विज़िट'), t('Bill', 'बिल')];
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(color: CustomerUi.wash, borderRadius: BorderRadius.circular(16)),
@@ -66,7 +66,8 @@ class BookingTabs extends StatelessWidget {
 
 class BookingHeadline extends StatelessWidget {
   const BookingHeadline({super.key, required this.icon, required this.eyebrow,
-      required this.title, required this.detail, this.progress, this.inactive = false, this.child});
+      required this.title, required this.detail, this.progress, this.inactive = false, this.child, this.tone});
+  final Color? tone;
   final IconData icon;
   final String eyebrow, title, detail;
   final double? progress;
@@ -78,20 +79,22 @@ class BookingHeadline extends StatelessWidget {
     duration: CustomerUi.motion(context, 250),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(20),
-      boxShadow: inactive ? const [] : const [
-        BoxShadow(color: Color(0x3134634D), blurRadius: 18, offset: Offset(0, 6)),
+      boxShadow: inactive ? const [] : [
+        BoxShadow(color: (tone ?? CustomerUi.accent).withValues(alpha: .15),
+            blurRadius: 16, offset: const Offset(0, 5)),
       ],
       gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
         colors: inactive ? const [Color(0xFF354441), Color(0xFF52615D)]
-            : const [Color(0xFF193D31), Color(0xFF33634D)]),
+            : tone == null ? const [Color(0xFF193D31), Color(0xFF33634D)]
+            : [Color.lerp(tone, Colors.black, .31)!, tone!]),
     ),
     padding: const EdgeInsets.all(17),
     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
-        Icon(icon, color: const Color(0xFFD9EED6), size: 19),
+        Icon(icon, color: Colors.white, size: 19),
         const SizedBox(width: 8),
         Expanded(child: Text(eyebrow, style: CustomerUi.detail.copyWith(
-            color: const Color(0xFFE2F0E5), fontWeight: FontWeight.w600))),
+            color: Colors.white, fontWeight: FontWeight.w600))),
       ]),
       const SizedBox(height: 12),
       AnimatedSwitcher(
@@ -102,7 +105,7 @@ class BookingHeadline extends StatelessWidget {
       ),
       if (detail.isNotEmpty) ...[
         const SizedBox(height: 6),
-        Text(detail, style: CustomerUi.detail.copyWith(color: const Color(0xFFE5F1E9))),
+        Text(detail, style: CustomerUi.detail.copyWith(color: Colors.white)),
       ],
       if (progress != null) ...[
         const SizedBox(height: 15),
