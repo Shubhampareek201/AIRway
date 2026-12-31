@@ -65,3 +65,54 @@ class LocalRecoveryTest(TestCase):
         with self.assertRaises(UnsafeFile):
             repair(self.path, apply=True)
         self.assertEqual(self.path.read_bytes(), b"new file")
+
+    def test_same_literal_at_line_72_is_safe_with_notes_and_blank_lines(self, compose):
+        raw = NOTES + SETTINGS + 50 * b"\r\n" + b"POSTGRES_PASSWORD='fake-password' # repeated\r\n"
+        self.path.write_bytes(raw)
+        self.assertIn("72", repair(self.path))
+        self.assertEqual(self.path.read_bytes(), raw)
+        result = repair(self.path, apply=True)
+        self.assertIn("72", result)
+        self.assertNotIn("fake-password", result)
+        self.assertEqual(self.path.read_bytes().rstrip(), SETTINGS.rstrip())
+        self.assertEqual([p.read_bytes() for p in self.path.parent.glob("*.backup")], [raw])
+        self.assertIn("No changes", repair(self.path, apply=True))
+
+    def test_conflicts_report_all_original_lines_without_values(self, compose):
+        raw = NOTES + SETTINGS + 50 * b"\r\n" + b"POSTGRES_PASSWORD=other-secret\r\nPOSTGRES_USER=new-user"
+        self.path.write_bytes(raw)
+        with self.assertRaises(UnsafeFile) as caught:
+            repair(self.path, apply=True)
+        message = str(caught.exception)
+        self.assertIn("POSTGRES_PASSWORD (lines 19, 72)", message)
+        self.assertIn("POSTGRES_USER (lines 18, 73)", message)
+        for value in ("fake-password", "other-secret", "new-user"):
+            self.assertNotIn(value, message)
+        self.assertEqual(self.path.read_bytes(), raw)
+        compose.assert_not_called()
+        result = repair(self.path, apply=True, keep={"POSTGRES_PASSWORD": 19, "POSTGRES_USER": 73})
+        self.assertNotIn("other-secret", result)
+        self.assertIn(b"POSTGRES_USER=new-user", self.path.read_bytes())
+        self.assertIn(b"POSTGRES_PASSWORD=fake-password", self.path.read_bytes())
+        self.assertNotIn(b"other-secret", self.path.read_bytes())
+        self.assertNotIn(b"POSTGRES_USER=example", self.path.read_bytes())
+
+    def test_no_guessing_or_silent_fallback_on_invalid_keep(self, compose):
+        for tail, keep in [
+            (b"OTHER=changed", {"OTHER": 6}),  # continuation of quoted value
+            (b"OTHER=changed", {"UNKNOWN": 7, "OTHER": 7}),
+            (b"OTHER=changed", {"POSTGRES_USER": 3, "OTHER": 7}),
+            (b"REF=$OTHER\r\nREF=$OTHER\r\n", {}),
+            (b"AIRWAY_ENV=production\r\nAIRWAY_ENV=dev", {"AIRWAY_ENV": 8}),
+        ]:
+            self.path.write_bytes(SETTINGS + tail)
+            with self.assertRaises(UnsafeFile):
+                repair(self.path, apply=True, keep=keep)
+            self.assertEqual(self.path.read_bytes(), SETTINGS + tail)
+        compose.assert_not_called()
+
+    def test_multiline_original_assignment_is_removed_as_a_unit(self, compose):
+        self.path.write_bytes(SETTINGS + b"# Keep this comment\r\nOTHER=revised\r\n")
+        repair(self.path, apply=True, keep={"OTHER": 8})
+        self.assertEqual(self.path.read_bytes(), SETTINGS.split(b"OTHER=")[0] +
+                         b"# Keep this comment\r\nOTHER=revised\r\n")
