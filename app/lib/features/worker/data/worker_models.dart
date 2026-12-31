@@ -368,6 +368,7 @@ class WorkerAssignmentDetail {
   final DateTime? dropScheduledAt;
   final double amount;
   final double? workerPayout;
+  final int eligibleRewardJobs;
   final String? paymentLabel;
   final Map<String, dynamic> cashCollection;
   final Map<String, dynamic> earningBreakdown;
@@ -410,6 +411,7 @@ class WorkerAssignmentDetail {
     this.dropScheduledAt,
     required this.amount,
     this.workerPayout,
+    this.eligibleRewardJobs = 0,
     this.paymentLabel,
     this.cashCollection = const {},
     this.earningBreakdown = const {},
@@ -454,6 +456,7 @@ class WorkerAssignmentDetail {
       scheduledAt: DateTime.parse(map['scheduled_at']),
       dropScheduledAt: map['drop_scheduled_at'] != null ? DateTime.parse(map['drop_scheduled_at']) : null,
       amount: double.tryParse(map['amount'].toString()) ?? 0.0,
+      eligibleRewardJobs: int.tryParse('${map['eligible_reward_jobs']}') ?? 0,
       workerPayout: double.tryParse(map['worker_payout']?.toString() ?? ''),
       paymentLabel: map['payment_label']?.toString(),
       earningBreakdown: Map<String, dynamic>.from(map['earning_breakdown'] as Map? ?? const {}),

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:airway/features/notification/data/job_alerts.dart';
 import 'dart:io';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
@@ -143,22 +145,40 @@ class WorkerApi {
     );
   }
 
-  static Future<List<WorkerOffer>> getJobOffers() async {
+  static Future<List<WorkerOffer>> getJobOffers({int? focusOfferId}) async {
     final result = await _request('/api/v1/workers/offers/');
     final list = (result as Map)['results'] as List;
 
-    return list
+    final offers = list
         .whereType<Map>()
         .map((e) => WorkerOffer.fromMap(Map<String, dynamic>.from(e)))
         .toList();
+    // A previously delivered alert can have moved beyond the first page.
+    if (focusOfferId != null && offers.every((offer) => offer.id != focusOfferId)) {
+      try {
+        final row = await _request('/api/v1/workers/offers/$focusOfferId/');
+        if (row is Map && row['id'] == focusOfferId) {
+          offers.add(WorkerOffer.fromMap(Map<String, dynamic>.from(row)));
+        }
+      } catch (_) {
+        // The invite may have expired or been withdrawn. Keep the live list usable.
+      }
+    }
+    return offers;
   }
 
-  static Future<WorkerOffer> acceptOffer(int offerId) async {
+  static Future<int> acceptOffer(int offerId) async {
     final result = await _request(
       '/api/v1/workers/offers/$offerId/accept/',
       method: 'POST',
     );
-    return WorkerOffer.fromMap(Map<String, dynamic>.from(result as Map));
+    // Accept returns an assignment receipt, not a serialized WorkerOffer.
+    final id = result is Map ? int.tryParse('${result['assignment_id']}') : null;
+    if (id == null || id <= 0) {
+      throw const FormatException('Check Jobs for your assignment.');
+    }
+    unawaited(JobAlerts.clear(offerId));
+    return id;
   }
 
   static Future<void> declineOffer(int offerId) async {
@@ -166,6 +186,7 @@ class WorkerApi {
       '/api/v1/workers/offers/$offerId/decline/',
       method: 'POST',
     );
+    unawaited(JobAlerts.clear(offerId));
   }
 
   static Future<void> withdrawOffer(int offerId) async {

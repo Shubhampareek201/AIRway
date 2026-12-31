@@ -919,7 +919,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
 
     def get_eligible_reward_jobs(self, obj):
         # Preview progress only. The completion flow still owns the actual award.
-        from apps.workers.missions import MINIMUM_SERVICE_COST
+        from apps.workers.missions import reward_preview
         if obj.status != obj.Status.PENDING:
             return 0
         if obj.appointment_group_id:
@@ -928,19 +928,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             rows = (item.booking for item in obj.order.items.all())
         else:
             rows = [obj.booking]
-        count = 0
-        for row in rows:
-            if row.status == Booking.Status.CANCELLED:
-                continue
-            item = getattr(row, "order_item", None)
-            amount = item.line_subtotal if item else (row.pricing_snapshot or {}).get("subtotal")
-            try:
-                amount = Decimal(str(amount))
-            except ArithmeticError:
-                continue
-            if amount.is_finite() and amount > MINIMUM_SERVICE_COST:
-                count += 1
-        return count
+        return sum(reward_preview(row) for row in rows)
 
     def get_service_address(self, obj):
         return obj.booking.address.full_address if self._accepted_worker_access(obj) else None

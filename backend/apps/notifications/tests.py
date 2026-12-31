@@ -120,6 +120,55 @@ class NotificationServiceTest(TestCase):
         self.assertEqual(message.android.notification.visibility, "private")
         self.assertEqual(message.apns.headers["apns-collapse-id"], "42")
 
+    def test_job_cards_are_opt_in_and_do_not_duplicate_the_system_notification(self):
+        from unittest.mock import Mock, patch
+        from apps.accounts.models import DeviceToken
+        from apps.notifications.service import send_push_notification
+
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        url = "/api/v1/auth/devices/token/"
+        native = {"token": "worker-new", "platform": "android", "native_job_alerts": True}
+        self.assertEqual(client.post(url, native, format="json").status_code, 200)
+        DeviceToken.objects.create(user=self.user, token="worker-old", platform="android")
+        DeviceToken.objects.create(user=self.user, token="worker-ios", platform="ios")
+        slot = timezone.now() + datetime.timedelta(hours=2)
+        data = {"offer_id": 71, "notification_kind": "worker_offer", "worker_payout": "720.00",
+                "scheduled_at": slot.isoformat(), "slot_ms": int(slot.timestamp() * 1000)}
+        def delivered(message):
+            return Mock(success_count=len(message.tokens), responses=[Mock(success=True) for _ in message.tokens])
+
+        with patch("apps.accounts.firebase_service.get_firebase_app"), patch(
+            "firebase_admin.messaging.send_each_for_multicast", side_effect=delivered,
+        ) as send:
+            self.assertEqual(send_push_notification(self.user, "₹720 • Job", "Service",
+                             data=data, channel_id="airway_job_alerts"), 3)
+            standard, custom = [call.args[0] for call in send.call_args_list]
+            self.assertCountEqual(standard.tokens, ["worker-old", "worker-ios"])
+            self.assertEqual(standard.notification.title, "₹720 • Job")
+            self.assertEqual(standard.android.notification.channel_id, "airway_job_alerts")
+            self.assertEqual(custom.tokens, ["worker-new"])
+            self.assertIsNone(custom.notification)
+            self.assertIsNone(custom.android.notification)
+            self.assertEqual(custom.android.priority, "high")
+            self.assertEqual(custom.data["airway_job_card"], "1")
+            self.assertEqual(custom.data["worker_payout"], "720.00")
+            self.assertEqual(custom.data["offer_id"], "71")
+            self.assertTrue(all(isinstance(v, str) for v in custom.data.values()))
+            send.reset_mock()
+            data["scheduled_at"] = (timezone.now() - datetime.timedelta(minutes=1)).isoformat()
+            self.assertEqual(send_push_notification(self.user, "Expired", data=data,
+                                                    channel_id="airway_job_alerts"), 0)
+            send.assert_not_called()
+            send_push_notification(self.user, "Ordinary update")
+            send.assert_called_once()
+            self.assertEqual(len(send.call_args.args[0].tokens), 3)
+            self.assertIsNotNone(send.call_args.args[0].notification)
+
+        # A downgrade or re-registration must restore the normal FCM fallback.
+        client.post(url, {"platform": "android", "token": "worker-new"}, format="json")
+        self.assertFalse(DeviceToken.objects.get(token="worker-new").native_job_alerts)
+
     def test_send_push_initializes_firebase_and_sends_to_registered_devices(self):
         from unittest.mock import Mock, patch
         from apps.accounts.models import DeviceToken

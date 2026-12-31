@@ -37,6 +37,7 @@ def _refund_worker_rejected_booking(booking_id):
     run_refund(booking_id)
 
 
+from .missions import reward_preview
 from .models import (
     WorkerProfile,
     WorkerPayoutBank,
@@ -752,7 +753,7 @@ class WorkerJobListView(APIView):
         query = (
             BookingAssignment.objects
             .filter(worker=profile)
-            .select_related("booking__service", "booking__customer", "booking__address", "booking__rework_source")
+            .select_related("booking__service", "booking__customer", "booking__address", "booking__rework_source", "booking__order_item")
             .prefetch_related(Prefetch(
                 "booking__worker_earnings", queryset=_job_earnings(profile).filter(extra_work__isnull=True),
                 to_attr="base_pay",
@@ -788,6 +789,7 @@ class WorkerJobListView(APIView):
                 "drop_scheduled_at": booking.drop_scheduled_at.isoformat() if booking.drop_scheduled_at else None,
                 "amount": float(worker_payout or 0),
                 "worker_payout": str(worker_payout) if worker_payout is not None else None,
+                "eligible_reward_jobs": reward_preview(booking) if worker_payout is not None else 0,
                 "payment_label": payment_label,
                 "recurring_visit": (
                     {
@@ -1220,6 +1222,7 @@ class WorkerJobDetailView(APIView):
             "amount": float(worker_payout or 0),
             "worker_payout": str(worker_payout) if worker_payout is not None else None,
             "payment_label": payment_label,
+            "eligible_reward_jobs": reward_preview(booking) if worker_payout is not None else 0,
             "earning_breakdown": parts,
             "extra_earnings": [_earning_parts(row) for row in job_pay if row.extra_work_id],
             "cash_collection": worker_cash_state(booking, profile.pk) if not rework_proposal else {},

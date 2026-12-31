@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'job_alerts.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -38,6 +39,7 @@ class PushNotificationService {
 
   static Future<void> unregisterCurrentDevice() async {
     await forgetRegistration();
+    await JobAlerts.clear();
     try {
       final token = await _messaging.getToken().timeout(const Duration(seconds: 5));
       if (token != null && token.isNotEmpty) {

@@ -75,53 +75,20 @@ class OfferHighlights extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  t('Your total service pay', 'आपकी कुल कमाई'),
-                  style: WorkerLook.small,
-                ),
-                Text(
-                  payout == null
-                      ? t('Payout pending', 'कमाई तय नहीं')
-                      : workerMoney(workerPaise(payout.toStringAsFixed(2))),
-                  style: WorkerLook.heading.copyWith(
-                    fontSize: 23,
-                    color: WorkerLook.forest,
-                  ),
+                JobPay(
+                  payout?.toStringAsFixed(2),
+                  label: t('Your total service pay', 'आपकी कुल कमाई'),
+                  rewards: offer.currentStatus == WorkerOffer.pending
+                      ? jobs
+                      : 0,
+                  animate: animate,
+                  key: ValueKey(offer.alertKey),
                 ),
                 OfferDistance(offer),
               ],
             ),
           ),
         ),
-        if (jobs > 0 &&
-            payout != null &&
-            offer.currentStatus == WorkerOffer.pending)
-          Container(
-            margin: const EdgeInsets.only(top: 7),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFF5DA),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                _RewardStar(key: ValueKey(offer.alertKey), animate: animate),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    t(
-                      '+$jobs toward monthly rewards after verified completion',
-                      'काम पूरा होने की पुष्टि पर मासिक इनाम के लिए +$jobs',
-                    ),
-                    style: WorkerLook.small.copyWith(
-                      color: WorkerLook.amber,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
         if (name?.isNotEmpty == true || rating.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 7),
@@ -135,8 +102,79 @@ class OfferHighlights extends StatelessWidget {
   }
 }
 
+class JobPay extends StatelessWidget {
+  const JobPay(
+    this.amount, {
+    super.key,
+    this.label,
+    this.rewards = 0,
+    this.animate = true,
+  });
+
+  final Object? amount;
+  final String? label;
+  final int rewards;
+  final bool animate;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final paise = workerPaise(amount);
+    if (paise == null) {
+      return Text(t('Payout pending', 'कमाई तय नहीं'), style: WorkerLook.small);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 9,
+          children: [
+            Text(
+              workerMoney(paise),
+              style: WorkerLook.heading.copyWith(
+                color: Colors.black,
+                fontSize: 25,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            Text(label ?? t('Your pay', 'आपकी कमाई'), style: WorkerLook.small),
+          ],
+        ),
+        if (rewards > 0)
+          Container(
+            margin: const EdgeInsets.only(top: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF5DA),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                _RewardStar(animate: animate),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    t(
+                      '+$rewards toward monthly rewards after verified completion',
+                      'काम पूरा होने की पुष्टि पर मासिक इनाम के लिए +$rewards',
+                    ),
+                    style: WorkerLook.small.copyWith(
+                      color: WorkerLook.amber,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _RewardStar extends StatelessWidget {
-  const _RewardStar({super.key, required this.animate});
+  const _RewardStar({required this.animate});
   final bool animate;
 
   @override

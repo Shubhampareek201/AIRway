@@ -1,5 +1,7 @@
 import 'work_location_screen.dart';
 import 'offer_highlights.dart';
+import 'job_schedule.dart';
+import 'package:airway/features/notification/data/job_alerts.dart';
 import 'package:airway/core/widgets/airway_motion.dart';
 import 'dart:async';
 import 'worker_goals.dart';
@@ -72,6 +74,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   String? _missionWithdrawalAmount;
   int _selectedTab = 0;
   DateTime? _focusDay;
+  final _jobClock = JobMinuteClock();
   Timer? _offerPollTimer;
   Timer? _expiryTimer;
 
@@ -181,15 +184,26 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _jobClock.resume();
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
     _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
     _pushForegroundSubscription = FirebaseMessaging.onMessage.listen((message) => _handlePushOpen(message, foreground: true));
-    FirebaseMessaging.instance.getInitialMessage().then((message) {
-      if (message != null) _handlePushOpen(message);
-    });
-    _loadDashboard().then((_) {
+    _loadDashboard().then((_) async {
       if (!mounted) return;
       _startOfferPolling();
+      JobAlerts.listen(_openNativeAlert);
+      final id = await JobAlerts.takeOffer();
+      if (!mounted) return;
+      if (id != null) {
+        await _handleOfferAlert(id, foreground: false);
+        return;
+      }
+      final initial = await FirebaseMessaging.instance.getInitialMessage().catchError((_) => null);
+      if (!mounted) return;
+      if (initial != null) {
+        await _handlePushOpen(initial);
+        return;
+      }
       if (_seenOfferAlerts.length > 1000) {
         _seenOfferAlerts.retainAll(_offers.map((offer) => offer.alertKey));
       }
@@ -208,6 +222,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   @override
   void dispose() {
+    JobAlerts.listen(null);
+    _jobClock.dispose();
     _jobSearch.dispose();
     _earningSearch.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -220,12 +236,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      if (_selectedTab == 2) {
-        _refresh();
-      } else {
-        _pollNewOffers();
-      }
+    if (state != AppLifecycleState.resumed) {
+      _jobClock.pause();
+      return;
+    }
+    _jobClock.resume();
+    PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
+    if (_openingJobAlert) return;
+    if (_selectedTab == 2) {
+      _refresh();
+    } else {
+      _pollNewOffers();
     }
   }
 
@@ -249,9 +270,21 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     }
     if (message.data['notification_kind'] != 'worker_offer') return;
     final offerId = int.tryParse(message.data['offer_id']?.toString() ?? '');
+    if (offerId != null) await _handleOfferAlert(offerId, foreground: foreground);
+  }
+
+  bool _openingJobAlert = false;
+
+  Future<void> _openNativeAlert() async {
+    final id = await JobAlerts.takeOffer();
+    if (id != null && mounted) await _handleOfferAlert(id, foreground: false);
+  }
+
+  Future<void> _handleOfferAlert(int offerId, {required bool foreground}) async {
+    if (!foreground) _openingJobAlert = true;
     final version = ++_offerVersion;
     try {
-      final latest = await WorkerApi.getJobOffers();
+      final latest = await WorkerApi.getJobOffers(focusOfferId: offerId);
       if (!mounted || version != _offerVersion) return;
       setState(() {
         _offersError = null;
@@ -271,6 +304,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       }
     } catch (_) {
       if (mounted && !foreground) _openOffers(focusOfferId: offerId);
+    } finally {
+      if (!foreground) _openingJobAlert = false;
     }
   }
 
@@ -280,7 +315,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   }
 
   Future<void> _pollNewOffers() async {
-    if (!mounted || _loading || _offerActionsInProgress.isNotEmpty ||
+    if (!mounted || _loading || _openingJobAlert || _offerActionsInProgress.isNotEmpty ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final version = ++_offerVersion;
     try {
@@ -386,8 +421,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 responseError = null;
               });
               try {
+                int? assignmentId;
                 if (accept) {
-                  await WorkerApi.acceptOffer(offer.id);
+                  assignmentId = await WorkerApi.acceptOffer(offer.id);
                 } else {
                   await WorkerApi.declineOffer(offer.id);
                 }
@@ -398,8 +434,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                         ? AirwayText.tr('Request accepted. Assignment confirmed.', 'रिक्वेस्ट स्वीकार हो गई। असाइनमेंट कन्फ़र्म है।')
                         : AirwayText.tr('Request declined.', 'रिक्वेस्ट अस्वीकार कर दी गई।')),
                   ));
-                  await _refresh();
-                  if (accept && mounted) _openAccepted(offer);
+                  await _afterOffer(assignmentId);
                 }
               } catch (error) {
                 if (mounted) await _refresh();
@@ -761,7 +796,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   Future<void> _openNotificationPreferences() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const NotificationPreferencesScreen()),
+      MaterialPageRoute(builder: (_) => const NotificationPreferencesScreen(workerMode: true)),
     );
   }
 
@@ -827,28 +862,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => const WelcomeScreen()), (_) => false);
   }
   Future<void> _openOffers({int? focusOfferId}) async {
-    final offer = await Navigator.of(context).push<WorkerOffer>(
+    final assignmentId = await Navigator.of(context).push<int>(
       MaterialPageRoute(builder: (_) => JobOffersScreen(focusOfferId: focusOfferId)),
     );
-    if (!mounted) return;
-    await _refresh();
-    if (mounted && offer != null) _openAccepted(offer);
+    if (mounted) await _afterOffer(assignmentId);
   }
 
-  void _openAccepted(WorkerOffer offer) {
-    if (_jobsError != null) {
-      _showJobs();
-      return;
+  Future<void> _afterOffer(int? assignmentId) async {
+    await _refresh();
+    if (mounted && assignmentId != null) {
+      _openAssignedJobs(assignmentId: assignmentId);
     }
-    for (final job in _assignedJobs) {
-      if (job['booking_id']?.toString() != offer.bookingId.toString()) continue;
-      final id = int.tryParse(job['id']?.toString() ?? '');
-      if (id != null) {
-        _openAssignedJobs(assignmentId: id);
-        return;
-      }
-    }
-    _showJobs();
   }
 
   void _showJobs({bool today = false}) {
@@ -912,7 +936,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               ])
             : Text(tabs[_selectedTab]),
         actions: [
-          const NotificationBellButton(workerMode: true),
+          NotificationBellButton(workerMode: true, onVisit: _afterOffer),
           IconButton(
             tooltip: AirwayText.tr('Refresh', 'रीफ़्रेश करें'),
             onPressed: _refresh,
@@ -975,53 +999,18 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     return offers..sort((a, b) => deadline(a).compareTo(deadline(b)));
   }
 
-  bool _isClosed(Map<String, dynamic> job) =>
-      const {'completed', 'cancelled', 'expired', 'rejected'}.contains(job['status']?.toString());
-
-  bool _needsStart(Map<String, dynamic> job) => job['arrived_at'] != null &&
-      (job['status'] == 'assigned' || job['status'] == 'confirmed');
-
-  DateTime? _scheduled(Map<String, dynamic> job) =>
-      DateTime.tryParse(job['scheduled_at']?.toString() ?? '')?.toLocal();
-
-  List<Map<String, dynamic>> get _activeWork {
-    final jobs = _assignedJobs.where((j) => !_isClosed(j)).toList();
-    int time(Map<String, dynamic> j) => _scheduled(j)?.millisecondsSinceEpoch ?? 8640000000000000;
-    int rank(Map<String, dynamic> job) => job['status'] == 'in_progress' || _needsStart(job) ? 0
-        : (_scheduled(job)?.isBefore(DateUtils.dateOnly(DateTime.now())) ?? false) ? 2 : 1;
-    return jobs..sort((a, b) {
-      final group = rank(a).compareTo(rank(b));
-      return group == 0 ? time(a).compareTo(time(b)) : group;
-    });
-  }
-
   Widget _buildHomeTab(WorkerProfile profile) {
     final t = AirwayText.tr;
     final pending = _waiting;
     final now = DateTime.now();
-    final jobs = _activeWork;
+    final jobs = activeJobs(_assignedJobs, now);
     final week = List.generate(7, (i) => DateUtils.addDaysToDate(DateUtils.dateOnly(now), i));
     final selectedDay = week.where((day) => DateUtils.isSameDay(day, _focusDay)).firstOrNull ?? week.first;
-    final focused = DateUtils.isSameDay(selectedDay, now);
-    final working = <Map<String, dynamic>>[];
-    final today = <Map<String, dynamic>>[];
-    final later = <Map<String, dynamic>>[];
-    final earlier = <Map<String, dynamic>>[];
-    var todayCount = 0;
-    for (final job in jobs) {
-      final start = _scheduled(job);
-      final isToday = DateUtils.isSameDay(start, now);
-      if (isToday) todayCount++;
-      if (job['status'] == 'in_progress' || _needsStart(job)) {
-        working.add(job);
-      } else if (DateUtils.isSameDay(start, selectedDay)) {
-        today.add(job);
-      } else if (start != null && start.isAfter(now)) {
-        later.add(job);
-      } else {
-        earlier.add(job);
-      }
-    }
+    final todayCount = jobs.where((job) => DateUtils.isSameDay(jobStart(job), now)).length;
+    final working = jobs.where(isWorking).toList();
+    final upcoming = jobs.where(awaitingVisit).toList();
+    final other = jobs.where((job) => !isWorking(job) && !awaitingVisit(job));
+    final selected = jobs.where((job) => DateUtils.isSameDay(jobStart(job), selectedDay));
     return _page([
       _overview(profile, pending.length, todayCount),
       if (_jobsError != null)
@@ -1029,6 +1018,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       else if (working.isNotEmpty) ...[
         _sectionHeading(t('Current work', 'अभी का काम')),
         ...working.map(_buildJobPreview),
+      ],
+      if (_jobsError == null && upcoming.isNotEmpty) ...[
+        _sectionHeading(t('Accepted jobs · ${upcoming.length}', 'स्वीकृत काम · ${upcoming.length}'),
+            action: t('All jobs', 'सभी काम'), onAction: _showJobs),
+        ...upcoming.map(_buildJobPreview),
       ],
       if (_offersError != null)
         _SectionErrorCard(message: _offersError!, onRetry: _refresh)
@@ -1048,23 +1042,25 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         }),
         WorkerAgenda(
           week: week, selected: selectedDay,
-          starts: jobs.map(_scheduled).whereType<DateTime>().toList(),
+          starts: jobs.map(jobStart).whereType<DateTime>().toList(),
           schedules: profile.schedules,
           onDay: (day) => setState(() => _focusDay = day),
         ),
-        if (today.isNotEmpty)
-          ...today.map(_buildJobPreview)
-        else if (!focused || working.isEmpty)
+        if (selected.isEmpty)
           Padding(padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            child: Text(focused ? t('No more visits today. New requests appear here.', 'आज और काम तय नहीं हैं। नए अनुरोध यहाँ दिखेंगे।')
-                : t('No visits scheduled for this day.', 'इस दिन कोई काम तय नहीं है।'), style: WorkerLook.small)),
-        if (earlier.isNotEmpty) ...[
+            child: Text(t('No visits scheduled for this day.', 'इस दिन कोई काम तय नहीं है।'), style: WorkerLook.small))
+        else if (_focusDay != null)
+          for (final job in selected)
+            ListTile(
+              dense: true,
+              title: Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस')),
+              subtitle: Text(_dateLabel(job['scheduled_at'])),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: job['id'] is int ? () => _openAssignedJobs(assignmentId: job['id'] as int) : null,
+            ),
+        if (other.isNotEmpty) ...[
           _sectionHeading(t('Still open', 'अधूरे काम'), action: t('View all', 'सभी देखें'), onAction: _showJobs),
-          ...earlier.take(2).map(_buildJobPreview),
-        ],
-        if (focused && later.isNotEmpty) ...[
-          _sectionHeading(t('Coming up', 'आने वाले काम'), action: t('All jobs', 'सभी काम'), onAction: _showJobs),
-          ...later.take(2).map(_buildJobPreview),
+          ...other.map(_buildJobPreview),
         ],
       ],
       if (_earningsError == null && _payout.canRequest)
@@ -1081,16 +1077,16 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     final now = DateTime.now();
     final query = _jobSearch.text.trim().toLowerCase();
     final pending = _waiting;
-    final active = _activeWork;
-    final history = _assignedJobs.where(_isClosed).toList()
-      ..sort((a, b) => (_scheduled(b)?.millisecondsSinceEpoch ?? 0)
-          .compareTo(_scheduled(a)?.millisecondsSinceEpoch ?? 0));
+    final active = activeJobs(_assignedJobs, now);
+    final history = _assignedJobs.where(isClosedJob).toList()
+      ..sort((a, b) => (jobStart(b)?.millisecondsSinceEpoch ?? 0)
+          .compareTo(jobStart(a)?.millisecondsSinceEpoch ?? 0));
     bool matches(Map<String, dynamic> job) => query.isEmpty ||
         [job['service_title'], '#${job['booking_id'] ?? job['id']}']
             .join(' ').toLowerCase().contains(query);
     final groups = [
       active.where(matches).toList(),
-      active.where((job) => DateUtils.isSameDay(_scheduled(job), now) && matches(job)).toList(),
+      active.where((job) => DateUtils.isSameDay(jobStart(job), now) && matches(job)).toList(),
       history.where(matches).toList(),
     ];
     final results = groups[_jobFilter];
@@ -1895,8 +1891,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         (accept ? !offer.canAccept || offer.workerPayout == null : !offer.canDecline)) return;
     setState(() => _offerActionsInProgress.add(offer.id));
     try {
+      int? assignmentId;
       if (accept) {
-        await WorkerApi.acceptOffer(offer.id);
+        assignmentId = await WorkerApi.acceptOffer(offer.id);
       } else {
         await WorkerApi.declineOffer(offer.id);
       }
@@ -1906,8 +1903,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             ? AirwayText.tr('Service accepted. Your job is confirmed.', 'सेवा स्वीकार हो गई। आपका काम कन्फ़र्म है।')
             : AirwayText.tr('Request rejected.', 'रिक्वेस्ट अस्वीकार कर दी गई।')),
       ));
-      await _refresh();
-      if (accept && mounted) _openAccepted(offer);
+      await _afterOffer(assignmentId);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -1938,9 +1934,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           WorkerServiceHeading(
             title: serviceName, variant: offer.variantTitle, image: offer.serviceImageUrl,
             reference: '${t('Booking', 'बुकिंग')} #${offer.bookingId}',
-            badge: WorkerTag(payout == null ? t('Payout pending', 'कमाई तय नहीं') : '₹${payout.toStringAsFixed(2)}',
-                color: payout == null ? WorkerLook.amber : WorkerLook.green),
           ),
+          const SizedBox(height: 10),
+          JobPay(payout?.toStringAsFixed(2), rewards: offer.eligibleRewardJobs),
           const SizedBox(height: 10),
           WorkerInfo(Icons.schedule_rounded, '$when · ${offer.expectedDurationMinutes} ${t('min', 'मिनट')}'),
           if (offer.expiresAt != null || offer.scheduledAt != null)
@@ -2009,6 +2005,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   Widget _buildJobPreview(Map<String, dynamic> job) {
     final assignmentId = int.tryParse(job['id']?.toString() ?? '');
     final status = job['status']?.toString();
+    final start = jobStart(job);
     final showStartOtp = job['arrived_at'] != null &&
         (status == 'assigned' || status == 'confirmed') && assignmentId != null;
     final adminReviewPending =
@@ -2037,23 +2034,25 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Wrap(spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   WorkerTag(label, color: showStartOtp ? WorkerLook.amber
-                      : _isClosed(job) ? WorkerLook.muted : WorkerLook.green),
-                  if (job['worker_payout'] != null && (!_isClosed(job) || status == 'completed'))
-                    Text('${t('Your pay', 'आपकी कमाई')} · ${workerMoney(workerPaise(job['worker_payout']))}',
-                        style: WorkerLook.title.copyWith(color: WorkerLook.forest)),
+                      : isClosedJob(job) ? WorkerLook.muted : WorkerLook.green),
                   Text('#${job['booking_id'] ?? job['id']}', style: WorkerLook.small),
                 ]),
                 const SizedBox(height: 9),
                 Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस'), style: WorkerLook.heading),
                 const SizedBox(height: 5),
+                if (job['worker_payout'] != null && (!isClosedJob(job) || status == 'completed'))
+                  JobPay(job['worker_payout'], rewards: isClosedJob(job) ? 0
+                      : int.tryParse('${job['eligible_reward_jobs']}') ?? 0),
                 WorkerInfo(Icons.calendar_month_outlined, _dateLabel(job['scheduled_at'])),
+                if (start != null && awaitingVisit(job))
+                  Padding(padding: const EdgeInsets.only(top: 6), child: VisitCountdown(start, _jobClock)),
                 if (status == 'cancelled' && job['cancelled_at'] != null)
                   WorkerInfo(Icons.account_balance_wallet_outlined, job['travel_review'] == true
                     ? t('₹70 travel pay under review', '₹70 यात्रा भुगतान की जाँच जारी है')
                     : (workerPaise(job['worker_payout']) ?? 0) > 0
                       ? t('₹70 travel pay added', '₹70 यात्रा भुगतान जोड़ा गया')
                       : t('Customer cancelled · ₹0 for this service', 'ग्राहक ने रद्द किया · इस सेवा के लिए ₹0')),
-                if (job['address']?.toString().trim().isNotEmpty == true && !_isClosed(job))
+                if (job['address']?.toString().trim().isNotEmpty == true && !isClosedJob(job))
                   WorkerInfo(Icons.location_on_outlined, job['address'].toString(), lines: 2),
               ])),
               const SizedBox(width: 6),

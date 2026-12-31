@@ -24,8 +24,15 @@ def availability_notice_at(first_offer, slot):
 
 def save_alert(offer, title, body, data):
     """Refresh one inbox card. Do not send a queued alert after an acceptance or move."""
+    from .serializers import WorkerOfferSerializer
+
+    # Keep first alerts and reminders in sync with the live offer card.
+    preview = WorkerOfferSerializer()
+    payout = preview.get_worker_payout(offer)
+    rewards = preview.get_eligible_reward_jobs(offer) if payout is not None else 0
     user = offer.worker.user
-    data = {**data, "notification_kind": "worker_offer", "offer_id": offer.pk,
+    data = {**data, "worker_payout": payout, "eligible_reward_jobs": rewards,
+            "notification_kind": "worker_offer", "offer_id": offer.pk,
             "alert_count": offer.alert_count, "offered_at": offer.offered_at.isoformat()}
     previous = Notification.objects.filter(
         user=user, type=Notification.Type.WORKER_OFFER, data__offer_id=offer.pk,
@@ -50,7 +57,15 @@ def save_alert(offer, title, body, data):
             pk=offer.pk, status=WorkerOffer.Status.PENDING, offered_at=offer.offered_at,
             alert_count=offer.alert_count, booking__scheduled_at__gt=timezone.now(),
         ).exists():
-            send_push_notification(user, title, body, data=data, channel_id="airway_job_alerts")
+            # Keep the push small and omit customer instructions and contact details.
+            push_data = {key: data[key] for key in (
+                "notification_kind", "offer_id", "alert_count", "scheduled_at",
+                "worker_payout", "eligible_reward_jobs",
+            )}
+            push_data["slot_ms"] = int(offer.booking.scheduled_at.timestamp() * 1000)
+            push_title = f"₹{payout} • {title}" if payout is not None else title
+            push_body = f"{body} • +{rewards} after verified completion" if rewards else body
+            send_push_notification(user, push_title, push_body, data=push_data, channel_id="airway_job_alerts")
 
     transaction.on_commit(send_if_current, robust=True)
 

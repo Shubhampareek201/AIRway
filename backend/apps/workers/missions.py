@@ -20,6 +20,20 @@ WORKER_REFERRAL_MILESTONE = 5
 WORKER_REFERRAL_REWARD = Decimal("150.00")
 
 
+def reward_preview(booking):
+    """Number of potential monthly mission jobs for a single active service."""
+    if booking.status not in (Booking.Status.PENDING, Booking.Status.ASSIGNED,
+                              Booking.Status.CONFIRMED, Booking.Status.IN_PROGRESS):
+        return 0
+    item = getattr(booking, "order_item", None)
+    subtotal = item.line_subtotal if item else (booking.pricing_snapshot or {}).get("subtotal")
+    try:
+        amount = Decimal(str(subtotal))
+    except ArithmeticError:
+        return 0
+    return int(amount.is_finite() and amount > MINIMUM_SERVICE_COST)
+
+
 def _service_line_cost(booking):
     """Original service-line charge before discounts and tax, excluding other order lines."""
     line_subtotal = OrderItem.objects.filter(booking_id=booking.pk).values_list("line_subtotal", flat=True).first()

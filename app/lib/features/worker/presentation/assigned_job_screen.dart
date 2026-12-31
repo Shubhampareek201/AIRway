@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'offer_highlights.dart';
+import 'job_schedule.dart';
 
 import 'package:airway/features/worker/presentation/widgets/extra_service_sheet.dart';
 
@@ -33,6 +35,7 @@ class AssignedJobScreen extends StatefulWidget {
 
 class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindingObserver {
   WorkerAssignmentDetail? _jobDetail;
+  final _jobClock = JobMinuteClock();
   List<Map<String, dynamic>> _jobDisputes = [];
   Future<Map<String, String>>? _photoHeaders;
   bool _loading = true;
@@ -55,6 +58,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _jobClock.resume();
     _cashUpdates = FirebaseMessaging.onMessage.listen((message) {
       final job = _jobDetail;
       if (mounted && job != null && message.data['notification_kind'] == 'worker_visit_cancelled' &&
@@ -72,6 +76,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   @override
   void dispose() {
+    _jobClock.dispose();
     _locationTimer?.cancel();
     final id = _jobDetail?.assignmentId;
     if (_locationSharingEnabled && id != null) {
@@ -88,7 +93,12 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _jobDetail != null) {
+    if (state != AppLifecycleState.resumed) {
+      _jobClock.pause();
+      return;
+    }
+    _jobClock.resume();
+    if (_jobDetail != null) {
       _locationPermissionBlocked = false;
       _configureLocationSharing(_jobDetail!);
       _refreshContactAccess();
@@ -1412,10 +1422,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ]),
                 )),
             ]),
+          if (stage == 0)
+            Padding(padding: const EdgeInsets.only(top: 12),
+              child: VisitCountdown(job.scheduledAt, _jobClock)),
           if (stage != 3 && job.workerPayout != null) ...[
             const Divider(height: 22),
-            WorkerAmounts(t('Estimated pay', 'अनुमानित कमाई'),
-              workerMoney(workerPaise(job.workerPayout!.toStringAsFixed(2)))),
+            JobPay(job.workerPayout!.toStringAsFixed(2),
+              label: t('Estimated pay', 'अनुमानित कमाई'), rewards: job.eligibleRewardJobs),
           ],
         ],
       ]),
@@ -1660,7 +1673,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               Wrap(alignment: WrapAlignment.spaceBetween, spacing: 10, runSpacing: 4, children: [
                 Text(estimate ? t('Estimated pay', 'अनुमानित कमाई') : t('Your service pay', 'आपकी कमाई'),
                     style: WorkerLook.title),
-                Text(workerMoney(amount), style: WorkerLook.heading.copyWith(color: WorkerLook.green)),
+                Text(workerMoney(amount), style: WorkerLook.heading.copyWith(
+                    color: Colors.black, fontSize: 25, fontWeight: FontWeight.w900)),
               ]),
               if (estimate)
                 Text(t('Added once payment is confirmed.', 'भुगतान की पुष्टि के बाद जुड़ेगी।'),

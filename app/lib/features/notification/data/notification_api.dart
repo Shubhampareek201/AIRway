@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'job_alerts.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/notification/data/notification_models.dart';
@@ -85,6 +86,7 @@ class NotificationApi {
       method: 'POST',
       data: {
         'token': token,
+        if (Platform.isAndroid) 'native_job_alerts': await JobAlerts.supported(),
         'platform': Platform.isAndroid ? 'android' : Platform.isIOS ? 'ios' : 'web',
       },
     );

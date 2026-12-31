@@ -1,10 +1,14 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:airway/features/notification/data/job_alerts.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/notification/data/push_notification_service.dart';
 
 class NotificationPreferencesScreen extends StatefulWidget {
-  const NotificationPreferencesScreen({super.key});
+  const NotificationPreferencesScreen({super.key, this.workerMode = false});
+
+  final bool workerMode;
 
   @override
   State<NotificationPreferencesScreen> createState() =>
@@ -97,6 +101,21 @@ class _NotificationPreferencesScreenState
                     ),
                   ),
                 ),
+                if (widget.workerMode && Platform.isAndroid)
+                  ListTile(
+                    leading: const Icon(Icons.notifications_active_outlined),
+                    title: Text(AirwayText.tr('Job pop-ups and sound', 'काम के पॉप-अप और आवाज़')),
+                    subtitle: Text(AirwayText.tr(
+                      'Allow pop-ups for AIRway Job Requests in Android settings.',
+                      'Android सेटिंग्स में AIRway Job Requests के पॉप-अप चालू करें।')),
+                    trailing: const Icon(Icons.open_in_new_rounded),
+                    onTap: () async {
+                      if (!await JobAlerts.openSettings() && mounted) {
+                        _message(AirwayText.tr('Open AIRway notifications in phone settings.',
+                            'फ़ोन सेटिंग्स में AIRway नोटिफ़िकेशन खोलें।'));
+                      }
+                    },
+                  ),
                 const SizedBox(height: 12),
                 ListTile(
                   leading: const Icon(Icons.inbox_outlined),

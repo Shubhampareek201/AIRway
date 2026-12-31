@@ -445,8 +445,6 @@ class DispatcherService:
 
     @classmethod
     def _create_offers(cls, *, booking, order, workers, batch_number, expiry_minutes, service_titles, payment_order=None, recurring_visit=None, appointment_group=None):
-        from datetime import timedelta
-        from decimal import Decimal
         from apps.bookings.models import WorkerOffer
         # A pending request remains available until the scheduled service start.
         # Grouped appointments use their shared scheduled time; individual service
@@ -503,10 +501,6 @@ class DispatcherService:
             if reactivated:
                 continue
             notification_title = "New Appointment" if appointment_group else ("New Service Order" if order else "Job Offer")
-            notification_body = (
-                f"New appointment ({len(service_titles)} services): {summary}"
-                if appointment_group else (f"New order ({len(service_titles)} services): {summary}" if order else
-                f"New job request for {summary} at {booking.scheduled_at.strftime('%d %b, %H:%M')}"))
             location_preview = (
                 booking.address.zone.name
                 if booking.address_id and booking.address.zone_id
@@ -541,60 +535,6 @@ class DispatcherService:
                 if service_unit_label
                 else (f"Qty {service_quantity}" if service_quantity > 1 else "")
             )
-            worker_payout = None
-            if appointment_group:
-                from decimal import Decimal
-                payout_bookings = list(appointment_group.bookings.exclude(status="cancelled").all())
-            elif order:
-                from decimal import Decimal
-                payout_bookings = [
-                    item.booking
-                    for item in order.items.exclude(booking__status="cancelled").select_related("booking")
-                ]
-            else:
-                payout_bookings = [booking]
-            payout_values = [
-                (row.worker_payout_snapshot or {}).get("total")
-                if (row.worker_payout_snapshot or {}).get("pricing_model") == "fixed_service_payout_v1"
-                else None
-                for row in payout_bookings
-            ]
-            if payout_values and all(value not in (None, "") for value in payout_values):
-                worker_payout = str(sum((Decimal(str(value)) for value in payout_values), Decimal("0.00")))
-            fixed_pricing_missing = (
-                any(
-                    (row.worker_payout_snapshot or {}).get("pricing_model") == "fixed_service_payout_v1"
-                    for row in payout_bookings
-                )
-                and worker_payout is None
-            )
-            if worker_payout is None and not fixed_pricing_missing and worker.commission_rate is not None:
-                from decimal import Decimal, ROUND_HALF_UP
-                if appointment_group:
-                    payout_gross = sum(
-                        (Decimal(str(item.order_item.line_subtotal or "0.00"))
-                         for item in appointment_group.bookings.exclude(status="cancelled").select_related("order_item")
-                         if hasattr(item, "order_item")),
-                        Decimal("0.00"),
-                    )
-                elif order:
-                    payout_gross = sum(
-                        (Decimal(str(item.line_subtotal or "0.00")) for item in order.items.all()),
-                        Decimal("0.00"),
-                    )
-                else:
-                    order_item = getattr(booking, "order_item", None)
-                    snapshot = booking.pricing_snapshot or {}
-                    payout_gross = Decimal(str(
-                        order_item.line_subtotal if order_item
-                        else snapshot.get("subtotal", snapshot.get("total", "0.00"))
-                    ))
-                commission = (payout_gross * worker.commission_rate / Decimal("100")).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                )
-                net_payout = payout_gross - commission
-                worker_payout = str(net_payout) if net_payout > 0 else None
-
             from apps.workers.eligibility import mask_personal_contact_details
             notification_data = {
                 "offer_id": offer.pk,
@@ -628,17 +568,12 @@ class DispatcherService:
                     (appointment_group.customer_message if appointment_group else booking.notes) or ""
                 ),
                 "expected_duration_minutes": duration_minutes,
-                "worker_payout": worker_payout,
                 "notification_kind": "worker_offer",
             }
-            # Keep the lock-screen alert focused on the job and the worker's
-            # own earning; customer payment totals are intentionally not shown.
             notification_body = (
-                f"New AIRway service request: {summary} • "
-                f"{timezone.localtime(booking.scheduled_at).strftime('%d %b, %I:%M %p')} • {location_preview} "
-                f"{('• ' + quantity_preview + ' ') if quantity_preview else ''}"
-                + (f"• Your earning: ₹{worker_payout}" if worker_payout is not None
-                   else "• Your earning is not configured yet; open AIRway for details.")
+                f"{summary} • {timezone.localtime(booking.scheduled_at):%d %b, %I:%M %p}"
+                f" • {location_preview}"
+                + (f" • {quantity_preview}" if quantity_preview else "")
             )
             if not worker.is_online:
                 notification_body += " • Go online to accept."

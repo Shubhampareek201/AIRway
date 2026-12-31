@@ -2,6 +2,7 @@ import 'package:airway/core/widgets/customer_ui.dart';
 import 'package:airway/features/booking/presentation/customer_order_screen.dart';
 import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/features/worker/presentation/job_offers_screen.dart';
+import 'package:airway/features/worker/presentation/offer_highlights.dart';
 import 'package:flutter/material.dart' hide Notification;
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:intl/intl.dart';
@@ -206,7 +207,7 @@ class _NotificationListScreenState extends State<NotificationListScreen> {
       final read = _markRead(item);
       final order = int.tryParse('${item.data?['order_id']}');
       final booking = item.bookingId;
-      if (widget.canOpenHome && booking != null && item.data?['retired'] != true &&
+      if (!widget.workerMode && widget.canOpenHome && booking != null && item.data?['retired'] != true &&
           const {'worker_arrival', 'service_start_otp', 'service_completion_otp'}.contains(item.data?['purpose'])) {
         await read;
         if (mounted && ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context, booking);
@@ -227,7 +228,15 @@ class _NotificationListScreenState extends State<NotificationListScreen> {
       }
       final page = screen;
       if (page != null) {
-        await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+        if (page is JobOffersScreen) {
+          final id = await Navigator.of(context).push<int>(MaterialPageRoute(builder: (_) => page));
+          if (mounted && id != null && widget.canOpenHome) {
+            Navigator.pop(context, id);
+            return;
+          }
+        } else {
+          await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+        }
       } else {
         await showModalBottomSheet<void>(context: context, showDragHandle: true, useSafeArea: true,
           isScrollControlled: true, backgroundColor: Colors.white, constraints: const BoxConstraints(maxWidth: 540),
@@ -412,6 +421,9 @@ class _NotificationListScreenState extends State<NotificationListScreen> {
                   ]),
                   const SizedBox(height: 5),
                   Text(item.title, style: CustomerUi.title.copyWith(fontWeight: unread ? FontWeight.w800 : FontWeight.w600)),
+                  if (item.type == NotificationType.workerOffer && item.data?['worker_payout'] != null)
+                    JobPay(item.data!['worker_payout'], animate: unread,
+                        rewards: int.tryParse('${item.data?['eligible_reward_jobs']}') ?? 0),
                   if (item.body.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(otp && item.data?['retired'] != true ? t('View the current code on Home during your visit.',

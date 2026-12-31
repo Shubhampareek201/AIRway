@@ -345,6 +345,42 @@ class JobOfferAPITest(TestCase):
             self.assertNotIn(private_field, notification.data)
 
 
+    def test_alert_and_accepted_job_show_the_same_pay_and_prospective_reward(self):
+        from unittest.mock import patch
+        from apps.bookings.dispatcher import DispatcherService
+        from apps.notifications.models import Notification
+        from apps.workers.missions import reward_preview
+
+        self.booking.pricing_snapshot = {"subtotal": "500.00"}
+        self.assertEqual(reward_preview(self.booking), 0)
+        self.booking.pricing_snapshot = {"subtotal": "600.00", "total": "708.00"}
+        self.booking.save()
+        with patch("apps.notifications.service.send_push_notification") as push:
+            with self.captureOnCommitCallbacks(execute=True):
+                offer, = DispatcherService.dispatch_offers(self.booking)
+        push.assert_called_once()
+        self.assertTrue(push.call_args.args[1].startswith("₹540.00"))
+        self.assertEqual(push.call_args.kwargs["channel_id"], "airway_job_alerts")
+        data = push.call_args.kwargs["data"]
+        self.assertEqual(data["eligible_reward_jobs"], 1)
+        self.assertEqual(data["slot_ms"], int(self.booking.scheduled_at.timestamp() * 1000))
+        self.assertNotIn("customer_instructions", data)
+        notice = Notification.objects.get(user=self.worker_user, type=Notification.Type.WORKER_OFFER)
+        self.assertEqual(notice.data["worker_payout"], data["worker_payout"])
+        self.assertEqual(notice.data["eligible_reward_jobs"], 1)
+        self.client.force_authenticate(user=self.worker_user)
+        receipt = self.client.post(f"/api/v1/workers/offers/{offer.pk}/accept/", format="json")
+        self.assertEqual(receipt.status_code, 200, receipt.data)
+        assignment = receipt.data["assignment_id"]
+        jobs = self.client.get("/api/v1/workers/jobs/?include_cancelled=1").json()
+        job = self.client.get(f"/api/v1/workers/jobs/{assignment}/").json()
+        for record in [jobs[0], job]:
+            self.assertEqual(record["id"], assignment)
+            self.assertEqual(record["eligible_reward_jobs"], 1)
+            self.assertEqual(record["worker_payout"], data["worker_payout"])
+        self.booking.status = Booking.Status.CANCELLED
+        self.assertEqual(reward_preview(self.booking), 0)
+
     def test_legacy_fully_paid_booking_can_be_dispatched_and_accepted(self):
         from apps.bookings.dispatcher import DispatcherService
         from apps.payments.models import Payment

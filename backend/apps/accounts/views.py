@@ -317,7 +317,10 @@ class DeviceTokenView(APIView):
             return Response({"platform": ["Choose android, ios or web."]}, status=status.HTTP_400_BAD_REQUEST)
         DeviceToken.objects.update_or_create(
             token=token.strip(),
-            defaults={"user": request.user, "platform": platform},
+            defaults={
+                "user": request.user, "platform": platform,
+                "native_job_alerts": platform == "android" and request.data.get("native_job_alerts") is True,
+            },
         )
         return Response({"registered": True}, status=status.HTTP_200_OK)
 

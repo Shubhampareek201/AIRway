@@ -92,7 +92,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       });
     }
     try {
-      final offers = await WorkerApi.getJobOffers();
+      final offers = await WorkerApi.getJobOffers(focusOfferId: _focused ? widget.focusOfferId : null);
       if (mounted && version == _requestVersion) {
         setState(() {
           _offers = offers;
@@ -135,19 +135,41 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     }
   }
 
+  Future<void> _viewJob(WorkerOffer offer) async {
+    if (_actionInProgress != -1) return;
+    _startResponse(offer.id);
+    try {
+      final jobs = await WorkerApi.getAssignedJobs();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final job = jobs.where((row) => row['booking_id'] == offer.bookingId).firstOrNull;
+      final id = job?['id'];
+      if (id is int) {
+        Navigator.of(context).pop(id);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          AirwayText.tr('This job is no longer assigned to you.', 'यह काम अब आपको नहीं सौंपा गया है।'))));
+      }
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          AirwayText.tr('Could not open this job. Please retry.', 'काम नहीं खुल सका। फिर कोशिश करें।'))));
+    } finally {
+      if (mounted) setState(() => _actionInProgress = -1);
+    }
+  }
+
   Future<void> _acceptOffer(WorkerOffer offer) async {
     if (_actionInProgress != -1 || offer.currentStatus != WorkerOffer.pending ||
         !offer.canAccept || offer.workerPayout == null) return;
     final offerId = offer.id;
     _startResponse(offerId);
     try {
-      await WorkerApi.acceptOffer(offerId);
+      final assignmentId = await WorkerApi.acceptOffer(offerId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AirwayText.tr('Offer accepted!', 'ऑफ़र स्वीकार कर लिया गया!'))),
         );
         if (ModalRoute.of(context)?.isCurrent == true) {
-          Navigator.of(context).pop(offer);
+          Navigator.of(context).pop(assignmentId);
         } else {
           await _loadOffers();
         }
@@ -305,17 +327,16 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                 : offer.currentStatus == WorkerOffer.accepted ? WorkerLook.green : WorkerLook.muted),
           ),
           if (pending)
-            Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: OfferHighlights(offer))
+            Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: OfferHighlights(offer, animate: true))
           else if (!offer.cancelled)
           Container(
             margin: const EdgeInsets.symmetric(vertical: 12),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: WorkerLook.soft, borderRadius: BorderRadius.circular(12)),
-            child: WorkerAmounts(offer.orderServices.length > 1
-                ? t('Pay for all services', 'सभी सेवाओं की कमाई')
-                : pending ? t('Your estimated pay', 'आपकी अनुमानित कमाई')
-                : t('Service pay', 'काम की कमाई'),
-              offer.workerPayout == null ? t('Not set', 'तय नहीं है') : '₹${offer.workerPayout!.toStringAsFixed(2)}'),
+            child: JobPay(offer.workerPayout?.toStringAsFixed(2),
+              label: offer.orderServices.length > 1
+                  ? t('Pay for all services', 'सभी सेवाओं की कमाई')
+                  : t('Service pay', 'काम की कमाई')),
           ),
           if (pending && offer.workerPayout == null)
             Text(t('You can accept once AIRway sets the payout.', 'कमाई तय होने के बाद आप अनुरोध स्वीकार कर सकते हैं।'), style: WorkerLook.small),
@@ -437,7 +458,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
             ),
           if (offer.currentStatus == WorkerOffer.accepted)
             Padding(padding: const EdgeInsets.only(top: 12), child: TextButton.icon(
-              onPressed: () => Navigator.of(context).pop(offer),
+              onPressed: _actionInProgress == -1 ? () => _viewJob(offer) : null,
               icon: const Icon(Icons.work_outline_rounded),
               label: Text(t('View job', 'काम देखें')),
             )),
