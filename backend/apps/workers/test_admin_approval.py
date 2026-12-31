@@ -92,7 +92,7 @@ class WorkerApprovalServiceTests(TestCase):
         self.assertEqual(
             result["missing"],
             [
-                "Valid registered map pin for the 20 km service radius",
+                "Valid registered map pin for the 40 km service radius",
                 "Verified ID (Aadhaar or other ID)",
                 "Verified profile photograph",
                 "At least one active service in an active category",

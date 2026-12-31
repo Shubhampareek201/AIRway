@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'offer_highlights.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
@@ -278,6 +279,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
       WorkerOffer.accepted => AirwayText.tr('Accepted', 'स्वीकृत'),
       WorkerOffer.declined => AirwayText.tr('Declined', 'अस्वीकृत'),
       WorkerOffer.expired => AirwayText.tr('Expired', 'समय समाप्त'),
+      WorkerOffer.withdrawn when offer.cancelled => AirwayText.tr('Cancelled', 'रद्द'),
       WorkerOffer.withdrawn => AirwayText.tr('No longer available', 'अब उपलब्ध नहीं'),
       _ => offer.alertCount > 1 ? AirwayText.tr('Reminder', 'रिमाइंडर')
           : AirwayText.tr('New request', 'नई रिक्वेस्ट'),
@@ -302,6 +304,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
             badge: WorkerTag(statusLabel, color: pending ? WorkerLook.amber
                 : offer.currentStatus == WorkerOffer.accepted ? WorkerLook.green : WorkerLook.muted),
           ),
+          if (pending)
+            Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: OfferHighlights(offer))
+          else if (!offer.cancelled)
           Container(
             margin: const EdgeInsets.symmetric(vertical: 12),
             padding: const EdgeInsets.all(12),
@@ -318,9 +323,6 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
               ? t('Schedule to be confirmed', 'समय की पुष्टि बाकी है')
               : _formatDateTime(offer.scheduledAt!)),
           if (pending && deadline != null) WorkerOfferClock(deadline: deadline),
-          if (offer.baseDistanceKm != null)
-            WorkerInfo(Icons.radar_rounded, t('Within ${offer.baseDistanceKm} km of your registered pin',
-                'आपके पिन से ${offer.baseDistanceKm} किमी के अंदर')),
           if (address.isNotEmpty) ...[
             const SizedBox(height: 8),
             WorkerInfo(Icons.location_on_outlined, address),
@@ -375,7 +377,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
               ]),
             )),
           ],
-          if (offer.customerName?.trim().isNotEmpty == true || ratingCount > 0 ||
+          if ((!pending && offer.customerName?.trim().isNotEmpty == true) || ratingCount > 0 ||
               offer.serviceDescription?.trim().isNotEmpty == true || offer.customerIssuePhotoUrl?.isNotEmpty == true ||
               offer.bookingNotes?.trim().isNotEmpty == true || offer.customerAnswers.isNotEmpty ||
               offer.formResponses.isNotEmpty || offer.addons.isNotEmpty)
@@ -389,7 +391,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                   for (final comment in (offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2))
                     WorkerInfo(Icons.comment_outlined, comment.toString()),
                 ],
-                if (offer.customerName?.trim().isNotEmpty == true)
+                if (!pending && offer.customerName?.trim().isNotEmpty == true)
                   _infoLine(Icons.person_outline_rounded, offer.customerName!),
                 if (offer.serviceDescription?.trim().isNotEmpty == true) ...[
                   const SizedBox(height: 12),

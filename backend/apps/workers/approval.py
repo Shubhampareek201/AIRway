@@ -7,7 +7,7 @@ from .models import WorkerDocument, WorkerProfile
 
 
 APPROVAL_REQUIREMENTS = {
-    "has_base": "Valid registered map pin for the 20 km service radius",
+    "has_base": "Valid registered map pin for the 40 km service radius",
     "has_verified_id": "Verified ID (Aadhaar or other ID)",
     "has_verified_photo": "Verified profile photograph",
     "has_service": "At least one active service in an active category",

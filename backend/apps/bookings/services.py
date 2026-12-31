@@ -131,7 +131,7 @@ def check_slot_availability(
         exclude_booking_id=exclude_booking_id, exclude_customer_id=address.user_id,
         required_tasks=recurring_variant.included_tasks if recurring_variant else [],
     ):
-        raise SlotConflictError("No professional within 20 km can cover this visit. Choose another time.")
+        raise SlotConflictError("No professional within 40 km can cover this visit. Choose another time.")
     return True
 
 

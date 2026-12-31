@@ -126,7 +126,7 @@ class WorkerProfile(TimeStampedModel):
         if not valid_pin(self.latitude, self.longitude):
             return "Missing map pin"
         area = self.registered_area
-        return f"{area.name if area else 'Registered pin'} · {self.latitude}, {self.longitude} · 20 km"
+        return f"{area.name if area else 'Registered pin'} · {self.latitude}, {self.longitude} · 40 km"
 
     def __str__(self):
         return f"{self.user.phone} - {self.status}"
@@ -472,6 +472,7 @@ class WorkerEarning(TimeStampedModel):
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending settlement"
+        CANCELLED = "cancelled", "Cancelled without payout"
         ON_HOLD = "on_hold", "On hold"
         AVAILABLE = "available", "Available for payout"
         RESERVED = "reserved", "Reserved for withdrawal"
@@ -500,6 +501,13 @@ class WorkerEarning(TimeStampedModel):
         help_text="When the earning became eligible for settlement after final payment.",
     )
     payment = models.ForeignKey("payments.Payment", on_delete=models.PROTECT, null=True, blank=True, related_name="worker_earnings")
+    # Retain a closed history row after the operational assignment is removed.
+    cancelled_assignment_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True, editable=False)
+    cancelled_arrival_at = models.DateTimeField(null=True, blank=True, editable=False)
+    arrival_distance_m = models.PositiveIntegerField(null=True, blank=True, editable=False)
+    arrival_accuracy_m = models.PositiveIntegerField(null=True, blank=True, editable=False)
+    compensated_group = models.OneToOneField("bookings.AppointmentGroup", null=True, blank=True,
+                                             on_delete=models.PROTECT, editable=False)
     gross_amount = models.DecimalField(max_digits=12, decimal_places=2)
     commission_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     commission_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
@@ -821,3 +829,33 @@ class WorkerMonthlyMissionProgress(TimeStampedModel):
 
     def __str__(self):
         return f"Worker #{self.worker_id} · {self.month_start:%Y-%m} · {self.eligible_jobs_count} jobs"
+
+
+class WorkLocationRequest(TimeStampedModel):
+    """An approved worker's proposed replacement for their registered service pin."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    worker = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="location_requests")
+    previous_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True)
+    previous_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6)
+    address = models.CharField(max_length=500)
+    landmark = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    admin_note = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["worker"], condition=Q(status="pending"), name="one_pending_work_location"),
+        ]
+
+    def __str__(self):
+        return f"Work location #{self.pk} • {self.worker}"

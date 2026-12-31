@@ -3,7 +3,7 @@ from math import asin, cos, isfinite, radians, sin, sqrt
 
 from apps.core.models import Zone
 
-WORKER_RADIUS_METERS = 20_000
+WORKER_RADIUS_METERS = 40_000
 
 
 def valid_pin(latitude, longitude):

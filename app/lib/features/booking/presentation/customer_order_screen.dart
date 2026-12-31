@@ -928,7 +928,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       await loadOrder(showLoader: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Service cancelled. Any eligible refund will be updated here.', 'सेवा रद्द हो गई। लागू रिफंड की जानकारी यहाँ अपडेट होगी।'))),
+        SnackBar(content: Text(cancellationPolicy['same_service_day'] == true && paise(cancellationPolicy['estimate']?['fee']) > 0
+          ? AirwayText.tr('Service cancelled. Your advance is non-refundable.', 'सेवा रद्द हुई। अग्रिम वापस नहीं मिलेगा।')
+          : AirwayText.tr('Service cancelled. Any eligible refund will be updated here.', 'सेवा रद्द हो गई। लागू रिफंड की जानकारी यहाँ अपडेट होगी।'))),
       );
     } catch (e) {
       if (!mounted) return;
@@ -1788,6 +1790,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         advanceReady || (balanceReady && !hasAppointmentGroups) || legacyReady;
     final money = moneySummary(order!);
     final cancelled = money['cancelled'] == true || order?['status'] == 'cancelled';
+    final retained = rows.where((row) => row['booking_status'] == 'cancelled' &&
+        row['cancellation_policy']?['same_service_day'] == true)
+        .fold<int>(0, (sum, row) => sum + paise(row['cancellation_policy']?['retained_advance']));
     final expiredVisit = rows.isNotEmpty && rows.every((row) => row['service_expired'] == true);
     final noticeKeys = <String>{};
     final paid = money['fully_paid'] == true || (money.isEmpty && order?['legacy_paid'] == true);
@@ -1869,6 +1874,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                       ? t('Wait for confirmation before retrying.', 'दोबारा भुगतान से पहले पुष्टि का इंतज़ार करें।')
                       : expiredVisit ? t('No professional confirmed in time. No cancellation fee. See Bill for refund updates.',
                           'तय समय तक पुष्टि नहीं हुई। रद्द करने का शुल्क नहीं लगेगा। रिफ़ंड की जानकारी बिल में देखें।')
+                      : cancelled && retained > 0
+                        ? t('AIRway kept ₹${decimalAmount(retained)} from your advance for same-day cancellations. That amount is non-refundable. No further payment is due.',
+                            'सेवा की तारीख पर रद्द करने के कारण ₹${decimalAmount(retained)} अग्रिम AIRway के पास रहा। यह राशि वापस नहीं मिलेगी। कोई और भुगतान नहीं करना है।')
                       : cancelled ? t('See your bill for any refunds.', 'रिफ़ंड की जानकारी बिल में देखें।')
                       : t('Your slot is no longer held. Choose another time to book.', 'पुराना स्लॉट उपलब्ध नहीं है। नया समय चुनें।'),
                 )
@@ -2044,6 +2052,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final scheduled = row['scheduled_at'] == null ? '' : DateFormatForOrder.format(row['scheduled_at'].toString());
     final t = AirwayText.tr;
     final refunds = _bookingLevelRefunds(row);
+    final retained = row['cancellation_policy']?['retained_advance'];
     final entries = moneyRows(row['form_responses']);
     final photos = moneyRows(row['work_evidence']);
     final complete = status == 'completed';
@@ -2069,6 +2078,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           Text(_serviceName(row), style: CustomerUi.heading),
           Text(rupees(row['line_total']), style: CustomerUi.title),
         ]),
+        if (status == 'cancelled' && paise(retained) > 0 && row['cancellation_policy']?['same_service_day'] == true)
+          Padding(padding: const EdgeInsets.only(top: 8), child: Text(
+            t('Cancelled on the service date. AIRway kept the ${rupees(retained)} advance. No advance refund or further payment.',
+              'सेवा की तारीख पर रद्द किया। ${rupees(retained)} अग्रिम AIRway के पास रहा। अग्रिम वापस नहीं मिलेगा और बाकी भुगतान नहीं देना है।'),
+            style: CustomerUi.detail.copyWith(color: CustomerUi.amber, fontWeight: FontWeight.w700))),
         if (variant.isNotEmpty) Text(variant, style: CustomerUi.detail),
         const Divider(height: 22, color: line),
         if (scheduled.isNotEmpty) Text(scheduled, style: CustomerUi.title),

@@ -53,6 +53,7 @@ LABELS = {
 }
 QUEUES = (
     ("workers.workerprofile", "Worker applications", "person_add", "status", "pending"),
+    ("workers.worklocationrequest", "Work location changes", "pin_drop", "status", "pending"),
     ("accounts.supportticket", "Open enquiries", "chat_bubble", "status", "open"),
     ("bookings.bookingdispute", "Open disputes", "flag", "status", "open"),
     ("bookings.bookingfollowup", "Follow-ups to review", "event_repeat", "state", "review"),

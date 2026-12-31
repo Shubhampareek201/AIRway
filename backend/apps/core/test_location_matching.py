@@ -16,9 +16,9 @@ from apps.workers.models import WorkerProfile, WorkerSchedule, WorkerService, Wo
 
 
 class DistanceTests(SimpleTestCase):
-    def test_twenty_km_is_inclusive_no_rounding_before_decision(self):
+    def test_forty_km_is_inclusive_no_rounding_before_decision(self):
         point = SimpleNamespace(latitude=24.93, longitude=75.59)
-        for distance, allowed in [(19_999.9, True), (20_000, True), (20_000.1, False)]:
+        for distance, allowed in [(39_999.9, True), (40_000, True), (40_000.1, False)]:
             with self.subTest(metres=distance), patch("apps.core.coverage.distance_meters", return_value=distance):
                 self.assertEqual(worker_in_range(point, point), allowed)
 
@@ -45,8 +45,8 @@ class RegisteredCoverageTests(TestCase):
             duration_minutes=60, is_active=True,
         )
         self.start = timezone.make_aware(datetime.combine(timezone.localdate() + timedelta(days=2), time(12)))
-        self.near = self.worker("+919000001111", 25.10, online=False)
-        self.far = self.worker("+919000001112", 25.12, online=True)
+        self.near = self.worker("+919000001111", 25.24, online=False)
+        self.far = self.worker("+919000001112", 25.30, online=True)
         WorkerZone.objects.create(worker=self.far, zone=self.area)
 
     def worker(self, phone, lat, *, online):
@@ -82,7 +82,7 @@ class RegisteredCoverageTests(TestCase):
         self.assertFalse(self.candidates())
         WorkerProfile.objects.filter(pk=self.near.pk).update(status=WorkerProfile.Status.APPROVED, latitude=None)
         self.assertFalse(self.candidates())
-        WorkerProfile.objects.filter(pk=self.near.pk).update(latitude=25.10)
+        WorkerProfile.objects.filter(pk=self.near.pk).update(latitude=25.24)
         self.near.worker_services.all().delete()
         self.assertFalse(self.candidates())
 

@@ -343,7 +343,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         if not availability_still_open([booking], request.data.get("availability_slot")):
             return Response({"detail": "Your visit changed. Review it before cancelling."}, status=409)
         cancelled_at = timezone.now()
-        if booking.scheduled_at <= cancelled_at or not cancellation_review_matches(
+        if not booking.can_cancel_at(cancelled_at) or not cancellation_review_matches(
             order, [booking], request.data.get("reviewed_refunds"), at=cancelled_at,
         ):
             return Response({"detail": "Cancellation terms changed. Refresh and review the refund again."},
@@ -373,17 +373,8 @@ class BookingViewSet(viewsets.ModelViewSet):
                 data={"booking_id": booking.pk, "dispute_id": rework_proposal.dispute_id},
             )
 
-        assignment = getattr(booking, "assignment", None)
-        if assignment:
-            Notification.objects.create(
-                user=assignment.worker.user,
-                type=Notification.Type.WORKER_OFFER_WITHDRAWN,
-                title="Service Cancelled",
-                body=f"The customer cancelled booking #{booking.id}. This service is no longer assigned to you.",
-                channel=Notification.Channel.IN_APP,
-                data={"booking_id": booking.id},
-            )
-            assignment.delete()
+        from apps.workers.cancelled_visits import close_customer_assignments
+        close_customer_assignments([booking], at=cancelled_at)
 
         BookingStatusHistory.objects.create(
             booking=booking,
@@ -411,13 +402,22 @@ class BookingViewSet(viewsets.ModelViewSet):
                     order=order,
                     reason="Entire order cancelled before advance payment.",
                 )
+            # Dispatch uses a single offer per appointment, anchored to the
+            # first service. Removing its anchor must not close a sibling job.
+            scope = Q(booking=booking, order__isnull=True, appointment_group__isnull=True)
+            if booking.appointment_group_id:
+                remaining_visit = Booking.objects.filter(
+                    appointment_group_id=booking.appointment_group_id,
+                ).exclude(status=Booking.Status.CANCELLED)
+                if not remaining_visit.exists():
+                    scope |= Q(appointment_group_id=booking.appointment_group_id)
+                else:
+                    scope |= Q(appointment_group_id=booking.appointment_group_id, status=WorkerOffer.Status.PENDING)
+            if not active_remaining:
+                scope |= Q(order=order)
             WorkerOffer.objects.filter(
-                booking=booking, order__isnull=True,
-                status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED),
-            ).update(
-                status=WorkerOffer.Status.WITHDRAWN,
-                responded_at=timezone.now(),
-            )
+                scope, status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED),
+            ).update(status=WorkerOffer.Status.WITHDRAWN, responded_at=cancelled_at)
             # Also close any pre-transition whole-order offer still pending.
             WorkerOffer.objects.filter(
                 order=order, status=WorkerOffer.Status.PENDING
@@ -613,7 +613,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                 visits.setdefault(visit, []).append(target)
             for lines in visits.values():
                 if not DispatcherService.appointment_worker_ids(lines, new_time, drop_times=proposed_drops):
-                    raise SlotConflictError("No professional within 20 km can cover this visit. Choose another time.")
+                    raise SlotConflictError("No professional within 40 km can cover this visit. Choose another time.")
         except (SlotConflictError, ServiceUnavailableError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
@@ -2215,7 +2215,9 @@ class CustomerOrderDetailView(APIView):
                 }
             now = timezone.now()
             terms = booking_terms(booking, fallback=default_terms)
-            fee_percent = applicable_percent(terms, booking.scheduled_at, at=now) if booking.can_cancel else 0
+            fee_percent = applicable_percent(terms, booking.scheduled_at, at=now) if booking.can_cancel_at(now) else 0
+            retained = sum((Decimal(str((p.raw_response or {}).get("cancellation_fees_v1", {}).get(str(booking.pk), 0)))
+                            for p in order.payments.all() if p.stage == p.Stage.ADVANCE), Decimal("0.00"))
             items.append({
                 "order_item_id": row.id,
                 "booking_id": booking.id,
@@ -2238,6 +2240,7 @@ class CustomerOrderDetailView(APIView):
                 "can_cancel": booking.can_cancel,
                 "cancellation_policy": {
                     **terms,
+                    "retained_advance": str(retained),
                     "late_fee_applies": fee_percent > 0,
                     "estimate": cancellation_estimate(
                         booking, order.payments.all(),
@@ -2509,7 +2512,7 @@ class CustomerAppointmentGroupCancelView(APIView):
                 {"detail": "An appointment that has started or finished cannot be cancelled online. Contact AIRway support."},
                 status=status.HTTP_409_CONFLICT,
             )
-        if any(booking.scheduled_at <= timezone.now() for booking in bookings):
+        if any(not booking.can_cancel for booking in bookings):
             return Response(
                 {"detail": "The scheduled start time has passed. Report a worker no-show or contact AIRway support instead of cancelling online."},
                 status=status.HTTP_409_CONFLICT,
@@ -2531,30 +2534,17 @@ class CustomerAppointmentGroupCancelView(APIView):
         from apps.payments.refunds import cancellation_review_matches
         if not availability_still_open(bookings, request.data.get("availability_slot")):
             return Response({"detail": "Your visit changed. Review it before cancelling."}, status=409)
-        if any(b.scheduled_at <= now for b in bookings) or not cancellation_review_matches(
+        if any(not b.can_cancel_at(now) for b in bookings) or not cancellation_review_matches(
             order, bookings, request.data.get("reviewed_refunds"), at=now,
         ):
             return Response({"detail": "Cancellation terms changed. Refresh and review the refund again."},
                             status=status.HTTP_409_CONFLICT)
+        from apps.workers.cancelled_visits import close_customer_assignments
+        waivers = {b.pk: limited_availability(b) for b in bookings}
+        close_customer_assignments(bookings, at=now)
         for booking in bookings:
-            waived = limited_availability(booking)
+            waived = waivers[booking.pk]
             old_status = booking.status
-            assignment = getattr(booking, "assignment", None)
-            if assignment:
-                Notification.objects.create(
-                    user=assignment.worker.user,
-                    type=Notification.Type.WORKER_OFFER_WITHDRAWN,
-                    title="Appointment cancelled",
-                    body=f"Appointment #{group.group_number} for order #{order.pk} was cancelled by the customer.",
-                    channel=Notification.Channel.IN_APP,
-                    data={
-                        "order_id": order.pk,
-                        "appointment_group_id": group.pk,
-                        "booking_id": booking.pk,
-                    },
-                )
-                assignment.delete()
-
             booking.status = Booking.Status.CANCELLED
             booking.cancelled_at = now
             booking.cancelled_by = request.user
@@ -2581,7 +2571,7 @@ class CustomerAppointmentGroupCancelView(APIView):
 
         WorkerOffer.objects.filter(
             appointment_group=group,
-            status=WorkerOffer.Status.PENDING,
+            status__in=(WorkerOffer.Status.PENDING, WorkerOffer.Status.ACCEPTED),
         ).update(status=WorkerOffer.Status.WITHDRAWN, responded_at=now)
 
         active_remaining = order.items.exclude(

@@ -201,6 +201,8 @@ def calculate_worker_earning_net(earning):
 
 
 def _calculated_service_pay(earning):
+    if getattr(earning, "cancelled_assignment_id", None):
+        return earning.gross_amount
     extra_work = getattr(earning, "extra_work", None)
     if getattr(earning, "extra_work_id", None):
         if extra_work is not None and extra_work.worker_payout_amount is not None:

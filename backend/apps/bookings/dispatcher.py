@@ -20,7 +20,7 @@ class DispatcherService:
     - Worker profile is APPROVED
     - Worker may be offline for alerts and must be online to accept
     - Worker offers the required service
-    - Registered base is within 20 km of the covered service address
+    - Registered base is within 40 km of the covered service address
     - Worker schedule covers the booking time
     - Worker has no blocking leave for the time
     - Worker doesn't have overlapping bookings

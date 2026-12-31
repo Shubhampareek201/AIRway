@@ -201,7 +201,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
             _field(t('Tools / equipment', 'औज़ार / उपकरण'), _equipment, lines: 2),
             const SizedBox(height: 8),
             WorkerIntro(Icons.home_outlined, t('Residential address', 'निवास का पता'),
-                t('Editing this text keeps your 20 km radius unchanged. Contact support to move your registered pin.', 'पता लिखने से 20 किमी का क्षेत्र नहीं बदलेगा। पिन बदलने के लिए सपोर्ट से संपर्क करें।')),
+                t('Editing this text keeps your 40 km radius unchanged. Use Manage work location to move your pin.', 'पता लिखने से 40 किमी का क्षेत्र नहीं बदलेगा। पिन के लिए प्रोफ़ाइल में काम की लोकेशन बदलें।')),
             _field(t('Address', 'पता'), _address, lines: 2),
             _field(t('Landmark', 'पहचान स्थल'), _landmark),
             const SizedBox(height: 8),

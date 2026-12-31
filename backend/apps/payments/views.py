@@ -439,7 +439,7 @@ def create_or_get_order_payment(
                         DispatcherService.appointment_worker_ids(lines, start)
                     ):
                         raise ValueError(
-                            "No professional can cover this entire appointment within 20 km. "
+                            "No professional can cover this entire appointment within 40 km. "
                             "Try another time or book separate visits."
                         )
             if stage == Payment.Stage.BALANCE:

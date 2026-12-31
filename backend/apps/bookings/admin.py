@@ -542,7 +542,9 @@ class DispatchConfigurationAdmin(ModelAdmin):
     fieldsets = (
         ("Dispatch control", {"fields": ("is_enabled",)}),
         ("Simultaneous worker offers", {"fields": ("offer_expiry_minutes", "priority_order")}),
-        ("Customer cancellation and no-show policy", {"fields": ("late_cancellation_window_hours", "late_cancellation_fee_percent", "no_show_grace_minutes")}),
+        ("Customer cancellation and no-show policy", {
+            "description": "New bookings retain the service advance on the scheduled date (IST). The hour and fee settings below are only for old bookings without stored terms.",
+            "fields": ("late_cancellation_window_hours", "late_cancellation_fee_percent", "no_show_grace_minutes")}),
         ("Audit", {"fields": ("created_at", "updated_at")}),
     )
     readonly_fields = ("created_at", "updated_at")

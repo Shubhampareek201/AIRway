@@ -374,6 +374,8 @@ def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCEL
                 if is_late_customer_cancellation and locked.stage == Payment.Stage.ADVANCE
                 else ""
             )
+            if refund_audit_note and terms.get("same_service_day"):
+                refund_audit_note = "Scheduled-day cancellation. Retained the paid advance for this service only."
             fee = wallet_captured + gateway_captured - refunded_wallet - refunded_gateway - amount
             if fee > 0:
                 fee_by_booking[str(booking.pk)] = str(fee)
@@ -382,6 +384,9 @@ def request_booking_refunds(booking, reason=PaymentRefund.Reason.CUSTOMER_CANCEL
                     "cancellation_fees_v1": fee_by_booking,
                 }
                 locked.save(update_fields=["raw_response"])
+                if terms.get("same_service_day"):
+                    from apps.finance.services import record_retained_advance
+                    record_retained_advance(locked, booking, fee)
             if amount <= 0:
                 continue
             refund, was_created = PaymentRefund.objects.get_or_create(

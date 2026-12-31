@@ -276,7 +276,7 @@ class BookingCreateSerializer(serializers.ModelSerializer):
             exclude_customer_id=user.id,
         ):
             if not required_gender:
-                raise serializers.ValidationError({"scheduled_at": "No professional within 20 km is available for this time. Please choose another slot."})
+                raise serializers.ValidationError({"scheduled_at": "No professional within 40 km is available for this time. Please choose another slot."})
             preference_can_change = (
                 category_answers.get("professional_preference") == "female"
                 and not service.requires_female_worker
@@ -492,6 +492,9 @@ class BookingCreateSerializer(serializers.ModelSerializer):
 
         validated_data["customer"] = user
         validated_data["address"] = address
+        if not self.context.get("defer_worker_dispatch"):
+            from .cancellation import current_terms
+            pricing["cancellation_policy_v1"] = current_terms()
         validated_data["pricing_snapshot"] = pricing
         validated_data["worker_payout_snapshot"] = worker_payout_snapshot
         validated_data["customer_answers"] = category_answers
@@ -825,6 +828,8 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
     scheduled_at = serializers.DateTimeField(source="booking.scheduled_at", read_only=True)
     service_address = serializers.SerializerMethodField()
     base_distance_km = serializers.SerializerMethodField()
+    distance_meters = serializers.SerializerMethodField()
+    eligible_reward_jobs = serializers.SerializerMethodField()
     booking_notes = serializers.SerializerMethodField()
     expected_duration_minutes = serializers.SerializerMethodField()
     customer_answers = serializers.SerializerMethodField()
@@ -856,7 +861,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             "worker_phone", "customer_name", "customer_reputation", "service_title", "service_description", "service_material_requirements", "service_image_url",
             "customer_issue_photo_url", "address_latitude", "address_longitude",
             "service_unit_label", "variant_title", "scheduled_at",
-            "service_address", "base_distance_km", "booking_notes", "expected_duration_minutes",
+            "service_address", "base_distance_km", "distance_meters", "eligible_reward_jobs", "booking_notes", "expected_duration_minutes",
             "customer_answers", "professional_preference",
             "form_responses", "addons", "quantity", "requires_online", "can_accept", "can_decline",
             "can_withdraw",
@@ -891,9 +896,8 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             and obj.booking.status in (Booking.Status.ASSIGNED, Booking.Status.IN_PROGRESS)
         )
 
-    def get_base_distance_km(self, obj):
-        # Before acceptance show a rounded distance, never the customer's pin.
-        from math import ceil, isfinite
+    def _distance(self, obj):
+        from math import isfinite
         from apps.core.coverage import distance_meters
         if obj.status != obj.Status.PENDING or not obj.booking.address_id:
             return None
@@ -901,7 +905,42 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         distance = distance_meters(
             obj.worker.latitude, obj.worker.longitude, address.latitude, address.longitude,
         )
-        return max(1, ceil(distance / 1000)) if isfinite(distance) else None
+        return distance if isfinite(distance) else None
+
+    def get_base_distance_km(self, obj):
+        # Keep the integer upper bound for installed older clients.
+        from math import ceil
+        metres = self._distance(obj)
+        return max(1, ceil(metres / 1000)) if metres is not None else None
+
+    def get_distance_meters(self, obj):
+        metres = self._distance(obj)
+        return round(metres) if metres is not None else None
+
+    def get_eligible_reward_jobs(self, obj):
+        # Preview progress only. The completion flow still owns the actual award.
+        from apps.workers.missions import MINIMUM_SERVICE_COST
+        if obj.status != obj.Status.PENDING:
+            return 0
+        if obj.appointment_group_id:
+            rows = obj.appointment_group.bookings.all()
+        elif obj.order_id:
+            rows = (item.booking for item in obj.order.items.all())
+        else:
+            rows = [obj.booking]
+        count = 0
+        for row in rows:
+            if row.status == Booking.Status.CANCELLED:
+                continue
+            item = getattr(row, "order_item", None)
+            amount = item.line_subtotal if item else (row.pricing_snapshot or {}).get("subtotal")
+            try:
+                amount = Decimal(str(amount))
+            except ArithmeticError:
+                continue
+            if amount.is_finite() and amount > MINIMUM_SERVICE_COST:
+                count += 1
+        return count
 
     def get_service_address(self, obj):
         return obj.booking.address.full_address if self._accepted_worker_access(obj) else None
@@ -1096,7 +1135,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
             "variant_title": item.booking.variant.title if item.booking.variant_id else None,
             "scheduled_at": item.booking.scheduled_at,
             "quantity": item.quantity,
-        } for item in obj.order.items.select_related("booking__service", "booking__variant").all()]
+        } for item in obj.order.items.exclude(booking__status=Booking.Status.CANCELLED).select_related("booking__service", "booking__variant")]
 
     def get_expected_duration_minutes(self, obj):
         booking = obj.booking

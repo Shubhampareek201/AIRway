@@ -195,8 +195,8 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
               : t('Pin your main address', 'अपना मुख्य पता चुनें'), style: CustomerUi.heading)),
         ]),
         const SizedBox(height: 8),
-        Text(t('Requests come from within 20 km of this pin, even when you travel or switch offline. Go online to accept.',
-            'इस पिन से 20 किमी के अंदर की रिक्वेस्ट बाहर या ऑफ़लाइन होने पर भी मिलेंगी। स्वीकार करने के लिए ऑनलाइन हों।'),
+        Text(t('Requests come from within 40 km of this pin, even when you travel or switch offline. Go online to accept.',
+            'इस पिन से 40 किमी के अंदर की रिक्वेस्ट बाहर या ऑफ़लाइन होने पर भी मिलेंगी। स्वीकार करने के लिए ऑनलाइन हों।'),
             style: CustomerUi.detail),
         const SizedBox(height: 12),
         SizedBox(width: double.infinity, child: OutlinedButton.icon(
@@ -409,7 +409,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
       _reviewItem(WorkerApplicationStep.base, Icons.map_outlined, t('Main address', 'मुख्य पता'), [
         _value('address'), _value('landmark'),
         if (_baseArea != null) _baseArea!,
-        if (_latitude != null) t('20 km from registered pin', 'रजिस्टर्ड पिन से 20 किमी'),
+        if (_latitude != null) t('40 km from registered pin', 'रजिस्टर्ड पिन से 40 किमी'),
       ]),
       _reviewItem(WorkerApplicationStep.schedule, Icons.calendar_month_outlined, t('Weekly hours', 'साप्ताहिक समय'), [
         for (final day in days)

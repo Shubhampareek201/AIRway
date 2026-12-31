@@ -4240,7 +4240,7 @@ class MultiServiceCheckoutAPITest(BookingAPITestMixin, TestCase):
         )
 
         self.assertEqual(payment.status_code, 400, payment.data)
-        self.assertIn("No professional can cover this entire appointment within 20 km", payment.data["detail"])
+        self.assertIn("No professional can cover this entire appointment within 40 km", payment.data["detail"])
         self.assertFalse(Payment.objects.filter(
             order_id=checkout.data["order_id"],
             stage=Payment.Stage.ADVANCE,

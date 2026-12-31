@@ -861,6 +861,11 @@ def record_worker_earning_payable(earning, *, funding_source="customer"):
             {"account_code": "5030", "debit": amount, "credit": 0, "memo": "Legacy worker payable brought into the finance ledger"},
             {"account_code": "2000", "debit": 0, "credit": amount, "memo": "Legacy worker earning payable"},
         ]
+    elif funding_source == "arrival":
+        lines = [
+            {"account_code": "5030", "debit": amount, "credit": 0, "memo": "Travel after customer cancellation"},
+            {"account_code": "2000", "debit": 0, "credit": amount, "memo": "Worker travel pay due"},
+        ]
     elif funding_source == "rework":
         lines = [
             {"account_code": "5020", "debit": amount, "credit": 0, "memo": "AIRway-funded rework worker compensation"},
@@ -1175,3 +1180,22 @@ def get_worker_recovery_due(*, worker_id):
     if due < 0:
         raise InvalidJournal("Worker recovery ledger is over-settled.")
     return due
+
+
+def record_retained_advance(payment, booking, fee):
+    """Recognize only funds already captured in the ledger, once per service."""
+    if not FinanceJournal.objects.filter(
+        idempotency_key=f"payment:{payment.pk}:capture", status=FinanceJournal.Status.POSTED,
+    ).exists():
+        return
+    return post_journal(
+        idempotency_key=f"payment:{payment.pk}:retention:{booking.pk}",
+        source_type="customer_cancellation_fee", source_id=booking.pk,
+        description=f"Service advance retained after customer cancellation #{booking.pk}",
+        effective_at=booking.cancelled_at or timezone.now(),
+        metadata={"booking_id": booking.pk, "payment_id": payment.pk},
+        lines=[
+            {"account_code": "2030", "debit": fee, "credit": 0, "memo": "Release cancelled service advance"},
+            {"account_code": "4010", "debit": 0, "credit": fee, "memo": "AIRway cancellation fee"},
+        ],
+    )

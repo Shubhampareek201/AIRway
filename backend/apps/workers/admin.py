@@ -12,6 +12,7 @@ from .approval import approve_worker, get_approval_requirements
 
 from .models import (
     WorkerProfile,
+    WorkLocationRequest,
     WorkerDocument,
     WorkerService,
     WorkerSchedule,
@@ -97,7 +98,7 @@ class WorkerProfileAdmin(ModelAdmin):
     fieldsets = (
         ("Worker account", {"fields": ("user", "status", "gender")}),
         ("Registered service base", {
-            "description": "Review the registered map pin. Job matching uses a 20 km straight-line radius from this pin, independent of live GPS.",
+            "description": "Review the registered map pin. Job matching uses a 40 km straight-line radius from this pin, independent of live GPS.",
             "fields": (("latitude", "longitude"),),
         }),
         ("Application details", {"fields": (
@@ -489,8 +490,37 @@ class WorkerLeaveAdmin(ModelAdmin):
 
 
 
+class EarningReviewForm(forms.ModelForm):
+    class Meta:
+        model = WorkerEarning
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.cancelled_assignment_id and "status" in self.fields:
+            self.fields["status"].choices = [
+                ("", "Verify this visit before deciding"),
+                (WorkerEarning.Status.AVAILABLE, "Confirm arrival and credit ₹70"),
+                (WorkerEarning.Status.CANCELLED, "Decline travel pay"),
+            ]
+
+    def clean(self):
+        values = super().clean()
+        if not self.instance.cancelled_assignment_id or "status" not in self.fields:
+            return values
+        # Match the worker -> earning lock order used by withdrawals and offsets.
+        WorkerProfile.objects.select_for_update().get(pk=self.instance.worker_id)
+        earning = WorkerEarning.objects.select_for_update().get(pk=self.instance.pk)
+        if earning.status != WorkerEarning.Status.ON_HOLD or earning.withdrawal_request_id or earning.settlement_batch_id:
+            raise ValidationError("Travel review is closed. Reload this record.")
+        if not values.get("adjustment_note", "").strip():
+            self.add_error("adjustment_note", "Explain the decision to the worker.")
+        return values
+
+
 @admin.register(WorkerEarning)
 class WorkerEarningAdmin(ModelAdmin):
+    form = EarningReviewForm
     list_display = (
         "id", "worker", "booking", "earning_source", "extra_work", "settlement_batch", "withdrawal_request", "available_at", "gross_amount", "commission_rate",
         "commission_amount", "adjustment_amount", "net_amount", "status", "payout_reference", "paid_at", "paid_by",
@@ -500,11 +530,14 @@ class WorkerEarningAdmin(ModelAdmin):
     readonly_fields = (
         "worker", "booking", "extra_work", "settlement_batch", "withdrawal_request", "available_at", "payment", "gross_amount", "commission_rate",
         "commission_amount", "net_amount", "hold_reason", "paid_at", "paid_by",
+        "cancelled_assignment_id", "cancelled_arrival_at", "arrival_distance_m", "arrival_accuracy_m", "compensated_group",
         "adjusted_by", "adjusted_at", "created_at", "updated_at",
     )
 
     @admin.display(description="Earning source")
     def earning_source(self, obj):
+        if obj.cancelled_assignment_id:
+            return "Cancellation travel pay" if obj.gross_amount else "Cancelled before settlement"
         return "AIRway-funded recovery" if getattr(obj.booking, "rework_source", None) is not None else "Customer payment"
 
     @admin.action(description="Create / update weekly payout batches for selected available earnings")
@@ -563,6 +596,8 @@ class WorkerEarningAdmin(ModelAdmin):
             fields.extend(["status", "payout_reference", "adjustment_amount", "adjustment_note"])
         elif obj.status == WorkerEarning.Status.ON_HOLD:
             fields.append("payout_reference")
+            if obj.cancelled_assignment_id:
+                fields.append("adjustment_amount")
         else:
             fields.extend(["status", "payout_reference", "adjustment_amount", "adjustment_note"])
         return tuple(dict.fromkeys(fields))
@@ -570,7 +605,27 @@ class WorkerEarningAdmin(ModelAdmin):
     def save_model(self, request, obj, form, change):
         if not change:
             raise ValidationError("Worker earning records are created by verified settlement only.")
-        previous = WorkerEarning.objects.get(pk=obj.pk)
+        previous = WorkerEarning.objects.select_for_update().get(pk=obj.pk)
+        if previous.cancelled_assignment_id and previous.status == WorkerEarning.Status.ON_HOLD:
+            if obj.status not in (WorkerEarning.Status.AVAILABLE, WorkerEarning.Status.CANCELLED) or not obj.adjustment_note.strip():
+                raise ValidationError("Confirm or decline travel pay with a review note.")
+            obj.adjusted_by, obj.adjusted_at = request.user, timezone.now()
+            if obj.status == WorkerEarning.Status.AVAILABLE:
+                obj.available_at = obj.adjusted_at
+            else:
+                obj.gross_amount = obj.net_amount = 0
+            super().save_model(request, obj, form, change)
+            if obj.status == WorkerEarning.Status.AVAILABLE:
+                from .cancelled_visits import post_travel_credit
+                post_travel_credit(obj)
+            from apps.notifications.models import Notification
+            Notification.objects.create(
+                user_id=obj.worker.user_id, type=Notification.Type.BOOKING_CANCELLED,
+                title="₹70 travel pay approved" if obj.status == WorkerEarning.Status.AVAILABLE else "Travel pay declined",
+                body=obj.adjustment_note, data={"booking_id": obj.booking_id, "earning_id": obj.pk},
+                channel=Notification.Channel.IN_APP,
+            )
+            return
         if previous.withdrawal_request_id:
             raise ValidationError("This earning is controlled by its pending or completed withdrawal request.")
         if previous.settlement_batch_id and obj.status != previous.status:
@@ -919,3 +974,83 @@ class WorkerMonthlyMissionProgressAdmin(ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+
+class WorkLocationReviewForm(forms.ModelForm):
+    class Meta:
+        model = WorkLocationRequest
+        fields = ("status", "admin_note")
+
+    def clean(self):
+        from apps.core.coverage import valid_pin
+        values = super().clean()
+        decision = values.get("status")
+        if not decision:
+            return values
+        # The admin change form runs inside one atomic transaction.
+        worker = WorkerProfile.objects.select_for_update().get(pk=self.instance.worker_id)
+        current = WorkLocationRequest.objects.select_for_update().get(pk=self.instance.pk)
+        if current.status != WorkLocationRequest.Status.PENDING:
+            raise ValidationError("Already reviewed. Refresh the request.")
+        if decision == WorkLocationRequest.Status.PENDING:
+            raise ValidationError("Choose approve or reject.")
+        if decision == WorkLocationRequest.Status.REJECTED and not values.get("admin_note"):
+            self.add_error("admin_note", "Tell the worker why this request was declined.")
+        if decision == WorkLocationRequest.Status.APPROVED:
+            if worker.status != WorkerProfile.Status.APPROVED or not valid_pin(current.latitude, current.longitude):
+                raise ValidationError("Confirm the worker's approval and location before saving.")
+            if (worker.latitude, worker.longitude) != (current.previous_latitude, current.previous_longitude):
+                raise ValidationError("Registered location changed. Reject this stale request and ask for a new one.")
+        return values
+
+
+@admin.register(WorkLocationRequest)
+class WorkLocationAdmin(ModelAdmin):
+    form = WorkLocationReviewForm
+    list_display = ("worker", "address", "coverage", "status", "created_at", "reviewed_at")
+    list_filter = ("status",)
+    search_fields = ("worker__user__name", "worker__user__phone", "address")
+    readonly_fields = ("worker", "previous_latitude", "previous_longitude", "latitude", "longitude",
+                       "address", "landmark", "coverage", "created_at", "reviewed_by", "reviewed_at")
+    fields = (*readonly_fields, "status", "admin_note")
+
+    @admin.display(description="New service area")
+    def coverage(self, obj):
+        from apps.core.coverage import resolve_active_zone
+        area = resolve_active_zone(latitude=obj.latitude, longitude=obj.longitude)
+        return f"{area.city.name} · {area.name}" if area else "Outside a single active zone. Verify nearby coverage before approving."
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return (super().has_change_permission(request, obj)
+                and request.user.has_perm("workers.change_workerprofile")
+                and (obj is None or obj.status == WorkLocationRequest.Status.PENDING))
+
+    def save_model(self, request, obj, form, change):
+        from apps.notifications.models import Notification
+        obj.reviewed_by = request.user
+        obj.reviewed_at = timezone.now()
+        super().save_model(request, obj, form, change)
+        approved = obj.status == WorkLocationRequest.Status.APPROVED
+        if approved:
+            WorkerProfile.objects.filter(pk=obj.worker_id).update(
+                latitude=obj.latitude, longitude=obj.longitude, residential_address=obj.address,
+                landmark=obj.landmark, updated_at=obj.reviewed_at,
+            )
+            # Offer acceptance locks offer -> worker. Wait for the profile lock
+            # to be released before retiring invitations from the previous area.
+            from .work_locations import withdraw_distant_offers
+            transaction.on_commit(lambda: withdraw_distant_offers(obj.worker_id), robust=True)
+        Notification.objects.create(
+            user_id=obj.worker.user_id,
+            type=Notification.Type.WORKER_ZONE_APPROVED if approved else Notification.Type.WORKER_ZONE_REJECTED,
+            title="Work location updated" if approved else "Work location request declined",
+            body=("Future offers use your new 40 km radius. Accepted jobs are unchanged." if approved else obj.admin_note),
+            data={"work_location_request_id": obj.pk, "status": obj.status},
+        )

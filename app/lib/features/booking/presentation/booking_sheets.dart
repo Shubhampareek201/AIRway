@@ -96,7 +96,12 @@ Future<String?> reviewCancellation(BuildContext context, List<Map<String, dynami
               Text(t('Fee ${rupees(row['cancellation_policy']['estimate']['fee'])} · Estimated refund ${rupees(row['cancellation_policy']['estimate']['amount'])}',
                   'शुल्क ${rupees(row['cancellation_policy']['estimate']['fee'])} · अनुमानित रिफ़ंड ${rupees(row['cancellation_policy']['estimate']['amount'])}'),
                   style: CustomerUi.detail),
-            if (row['cancellation_policy']?['late_fee_applies'] == true)
+            if (row['cancellation_policy']?['same_service_day'] == true &&
+                paise(row['cancellation_policy']?['estimate']?['fee']) > 0)
+              Text(t('Cancelling today means no refund of this service’s advance. AIRway keeps the advance. You will not owe the balance.',
+                  'आज रद्द करने पर इस सेवा का अग्रिम वापस नहीं मिलेगा। यह राशि AIRway के पास रहेगी। बाकी भुगतान नहीं देना होगा।'),
+                  style: CustomerUi.detail.copyWith(color: CustomerUi.amber, fontWeight: FontWeight.w700))
+            else if (row['cancellation_policy']?['late_fee_applies'] == true && row['cancellation_policy']?['same_service_day'] != true)
               Text(t('Late fee · ${row['cancellation_policy']['late_fee_percent']}% of the eligible advance',
                   'देरी शुल्क · लागू अग्रिम राशि का ${row['cancellation_policy']['late_fee_percent']}%'),
                   style: CustomerUi.detail.copyWith(color: CustomerUi.amber)),

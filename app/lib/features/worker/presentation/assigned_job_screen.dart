@@ -57,6 +57,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     WidgetsBinding.instance.addObserver(this);
     _cashUpdates = FirebaseMessaging.onMessage.listen((message) {
       final job = _jobDetail;
+      if (mounted && job != null && message.data['notification_kind'] == 'worker_visit_cancelled' &&
+          message.data['assignment_id']?.toString() == job.assignmentId.toString()) {
+        _clearClosedJob();
+        return;
+      }
       if (mounted && job != null && message.data['notification_kind'] == 'cash_review' &&
           message.data['assignment_id']?.toString() == job.assignmentId.toString()) {
         unawaited(_refreshContactAccess());
@@ -364,6 +369,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         _configureLocationSharing(parsedDetail);
         _loadJobDisputes(parsedDetail.bookingId);
       }
+    } on AssignmentClosed {
+      if (mounted && version == _detailVersion) _clearClosedJob();
     } catch (e) {
       if (mounted && version == _detailVersion) {
         setState(() {
@@ -374,14 +381,33 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
   }
 
+  void _clearClosedJob() {
+    _detailVersion++;
+    _locationTimer?.cancel();
+    _contactRefreshTimer?.cancel();
+    _sharingAssignmentId = null;
+    _locationSharingEnabled = false;
+    unawaited(_stopLocationStream());
+    setState(() {
+      _loading = false;
+      _photoHeaders = null;
+      _jobDetail = null;
+      _error = AirwayText.tr('This visit is no longer assigned to you. Check Jobs → History.',
+          'यह काम अब आपको असाइन नहीं है। काम → इतिहास देखें।');
+    });
+  }
+
   void _scheduleContactUnlock(WorkerAssignmentDetail job) {
     _contactRefreshTimer?.cancel();
     if (job.status == BookingStatus.completed && job.cashCollection['status'] != 'settled') {
       _contactRefreshTimer = Timer(const Duration(seconds: 25), _refreshContactAccess);
       return;
     }
-    if (job.status != BookingStatus.assigned &&
-        job.status != BookingStatus.inProgress) return;
+    if (job.status == BookingStatus.assigned || job.status == BookingStatus.confirmed) {
+      _contactRefreshTimer = Timer(const Duration(seconds: 25), _refreshContactAccess);
+      return;
+    }
+    if (job.status != BookingStatus.inProgress) return;
 
     // Keep checking after unlock too: a reschedule or terminal status must
     // revoke a phone number that was previously visible in this screen.
@@ -423,6 +449,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       });
       _configureLocationSharing(updated);
       _scheduleContactUnlock(updated);
+    } on AssignmentClosed {
+      if (mounted && version == _detailVersion && _jobDetail == current) _clearClosedJob();
     } catch (_) {
       if (!mounted || version != _detailVersion || _jobDetail != current) return;
       if (current.status == BookingStatus.completed) setState(() => _cashStatusStale = true);

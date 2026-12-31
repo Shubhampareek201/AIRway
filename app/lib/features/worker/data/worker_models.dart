@@ -169,6 +169,7 @@ class WorkerOffer {
 
   final int id;
   final int bookingId;
+  final bool cancelled;
   final String status;
   final String statusDisplay;
   final DateTime offeredAt;
@@ -201,6 +202,8 @@ class WorkerOffer {
   final int quantity;
   final double? workerPayout;
   final int? baseDistanceKm;
+  final int? distanceMeters;
+  final int eligibleRewardJobs;
   final bool requiresOnline;
   final bool canAccept;
   final bool canDecline;
@@ -209,6 +212,7 @@ class WorkerOffer {
   WorkerOffer({
     required this.id,
     required this.bookingId,
+    this.cancelled = false,
     required this.status,
     required this.statusDisplay,
     required this.offeredAt,
@@ -239,6 +243,8 @@ class WorkerOffer {
     this.quantity = 1,
     this.workerPayout,
     this.baseDistanceKm,
+    this.distanceMeters,
+    this.eligibleRewardJobs = 0,
     this.requiresOnline = false,
     required this.canAccept,
     required this.canDecline,
@@ -257,6 +263,7 @@ class WorkerOffer {
     return WorkerOffer(
       id: map['id'] as int,
       bookingId: map['booking'] as int,
+      cancelled: map['booking_status'] == 'cancelled' && map['status'] == withdrawn,
       status: map['status'] as String? ?? '',
       statusDisplay: map['status_display'] as String? ?? '',
       offeredAt: DateTime.parse(map['offered_at'] as String),
@@ -279,7 +286,8 @@ class WorkerOffer {
       serviceUnitLabel: map['service_unit_label']?.toString(),
       scheduledAt: map['scheduled_at'] != null ? DateTime.parse(map['scheduled_at'] as String) : null,
       serviceAddress: map['service_address'] as String?,
-      bookingNotes: (map['appointment_group_message'] as String?) ?? (map['booking_notes'] as String?),
+      bookingNotes: map['appointment_group_message']?.toString().trim().isNotEmpty == true
+          ? map['appointment_group_message'].toString() : map['booking_notes'] as String?,
       expectedDurationMinutes: int.tryParse(map['expected_duration_minutes']?.toString() ?? '') ?? 60,
       orderServices: (map['order_services'] as List? ?? [])
           .whereType<Map>()
@@ -291,6 +299,8 @@ class WorkerOffer {
       quantity: int.tryParse(map['quantity']?.toString() ?? '1') ?? 1,
       workerPayout: double.tryParse(map['worker_payout']?.toString() ?? ''),
       baseDistanceKm: map['base_distance_km'] as int?,
+      distanceMeters: int.tryParse('${map['distance_meters']}'),
+      eligibleRewardJobs: int.tryParse('${map['eligible_reward_jobs']}') ?? 0,
       requiresOnline: map['requires_online'] == true,
       canAccept: map['can_accept'] as bool? ?? false,
       canDecline: map['can_decline'] as bool? ?? false,

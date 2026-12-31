@@ -1,3 +1,5 @@
+import 'work_location_screen.dart';
+import 'offer_highlights.dart';
 import 'package:airway/core/widgets/airway_motion.dart';
 import 'dart:async';
 import 'worker_goals.dart';
@@ -229,6 +231,10 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
 
   Future<void> _handlePushOpen(RemoteMessage message, {bool foreground = false}) async {
     if (!mounted) return;
+    if (message.data['notification_kind'] == 'worker_visit_cancelled') {
+      await _refresh();
+      return;
+    }
     if (message.data['notification_kind'] == 'cash_review') {
       final id = int.tryParse(message.data['assignment_id']?.toString() ?? '');
       if (id == null) return;
@@ -280,6 +286,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     try {
       final latest = await WorkerApi.getJobOffers();
       if (!mounted || version != _offerVersion) return;
+      final closed = _offers.any((o) => o.status == WorkerOffer.accepted &&
+          !latest.any((fresh) => fresh.id == o.id && fresh.status == WorkerOffer.accepted &&
+              fresh.orderServices.length == o.orderServices.length));
+      if (closed) {
+        await _refresh();
+        return;
+      }
       final incoming = latest.where((offer) =>
           offer.currentStatus == WorkerOffer.pending && !_seenOfferAlerts.contains(offer.alertKey)).toList();
       _seenOfferAlerts.addAll(
@@ -436,14 +449,10 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                           reference: '${t('Booking', 'बुकिंग')} #${offer.bookingId}', variant: offer.variantTitle,
                         ),
                         const SizedBox(height: 10),
-                        Wrap(spacing: 8, runSpacing: 6, children: [
-                          WorkerTag(offer.workerPayout == null ? t('Payout pending', 'कमाई तय नहीं')
-                              : '${offer.orderServices.length > 1 ? t('Total pay', 'कुल कमाई') : t('Your pay', 'आपकी कमाई')} · ${workerMoney(workerPaise(offer.workerPayout!.toStringAsFixed(2)))}', icon: Icons.account_balance_wallet_outlined),
-                          WorkerTag(countdownLabel(), icon: Icons.timer_outlined, color: WorkerLook.amber),
-                        ]),
-                        const SizedBox(height: 8),
+                        OfferHighlights(offer, animate: true),
                         if (offer.scheduledAt != null)
-                          WorkerInfo(Icons.schedule_rounded, _dateLabel(offer.scheduledAt)),
+                          WorkerInfo(Icons.calendar_month_outlined, _dateLabel(offer.scheduledAt)),
+                        WorkerTag(countdownLabel(), icon: Icons.timer_outlined, color: WorkerLook.amber),
                         if (offer.orderServices.length > 1) ...[
                           const SizedBox(height: 10),
                           Text(AirwayText.tr('Services in this order', 'इस ऑर्डर की सेवाएँ'), style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -458,9 +467,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                               ),
                             ),
                         ],
-                        if (offer.baseDistanceKm != null)
-                          WorkerInfo(Icons.radar_rounded, t('Within ${offer.baseDistanceKm} km of your registered pin',
-                              'आपके पिन से ${offer.baseDistanceKm} किमी के अंदर')),
                         if (offer.serviceAddress?.isNotEmpty == true) ...[
                           WorkerInfo(Icons.location_on_outlined, offer.serviceAddress!),
                           TextButton.icon(
@@ -473,23 +479,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                           WorkerInfo(Icons.format_list_numbered_rounded, '${t('Quantity', 'मात्रा')} · ${offer.quantity}'),
                         if (offer.serviceMaterialRequirements.isNotEmpty)
                           WorkerInfo(Icons.home_repair_service_outlined, offer.serviceMaterialRequirements.join(', ')),
-                        if (offer.customerName?.isNotEmpty == true || offer.customerAnswers.isNotEmpty ||
+                        if (offer.customerAnswers.isNotEmpty ||
                             offer.formResponses.isNotEmpty || offer.customerIssuePhotoUrl?.isNotEmpty == true ||
                             offer.serviceDescription?.isNotEmpty == true || offer.bookingNotes?.isNotEmpty == true ||
-                            offer.addons.isNotEmpty || offer.customerReputation.isNotEmpty)
+                            offer.addons.isNotEmpty || (offer.customerReputation['customer_rating_comments'] as List? ?? []).isNotEmpty)
                           ExpansionTile(
                             key: const PageStorageKey('offer-summary'),
                             title: Text(t('Customer & job details', 'ग्राहक और काम की जानकारी'), style: WorkerLook.title),
                             tilePadding: EdgeInsets.zero,
                             expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (offer.customerName?.trim().isNotEmpty == true)
-                                WorkerInfo(Icons.person_outline_rounded, offer.customerName!),
-                              if ((offer.customerReputation['customer_rating_count'] as num? ?? 0) > 0) ...[
-                                WorkerInfo(Icons.star_outline_rounded,
-                                  "${offer.customerReputation['customer_rating_average']}/5 (${offer.customerReputation['customer_rating_count']})"),
                                 ...((offer.customerReputation['customer_rating_comments'] as List? ?? []).take(2).map((comment) => Text('“${comment.toString()}”', style: const TextStyle(fontSize: 12, fontStyle: FontStyle.italic)))),
-                              ],
                               if (offer.serviceDescription?.trim().isNotEmpty == true)
                                 Padding(padding: const EdgeInsets.only(top: 8), child: Text(offer.serviceDescription!, style: const TextStyle(fontSize: 12, height: 1.4))),
                               if (offer.customerIssuePhotoUrl?.isNotEmpty == true) ...[
@@ -620,7 +620,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       (message) => offersError = message,
     );
     final jobsFuture = _loadSection(
-      WorkerApi.getAssignedJobs,
+      () => WorkerApi.getAssignedJobs(history: true),
       (message) => jobsError = message,
     );
     final earningsFuture = _loadSection(
@@ -1642,6 +1642,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       _sectionHeading(t('Work settings', 'काम की सेटिंग')),
       Card(
         child: Column(children: [
+          option(Icons.place_outlined, t('Manage work location', 'काम की लोकेशन बदलें'),
+              () => settings(const WorkLocationScreen())),
+          const Divider(height: 1, indent: 56),
           option(Icons.schedule_outlined, t('Working hours', 'कार्य समय'),
               () => settings(const WorkerAvailabilitySettingsScreen())),
           const Divider(height: 1, indent: 56),
@@ -1703,9 +1706,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ),
           _detailTile(Icons.map_outlined, t('Service radius', 'सेवा की दूरी'),
               !profile.hasBasePin
-                  ? t('Contact support to register your map pin', 'मैप पिन जोड़ने के लिए सपोर्ट से संपर्क करें')
+                  ? t('Add a pin in Manage work location', 'काम की लोकेशन में पिन जोड़ें')
                   : [if (profile.zones.isNotEmpty) profile.zones.first,
-               t('20 km from registered pin', 'रजिस्टर्ड पिन से 20 किमी')].join(' · ')),
+               t('40 km from registered pin', 'रजिस्टर्ड पिन से 40 किमी')].join(' · ')),
           if (profile.schedules.isNotEmpty) _detailTile(
             Icons.schedule_outlined,
             t('Working hours', 'कार्य समय'),
@@ -1845,7 +1848,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                   style: WorkerLook.heading.copyWith(color: online ? Colors.white : WorkerLook.forest)),
               const SizedBox(height: 2),
               Text(!profile.hasBasePin
-                  ? t('Contact support to register a pin for job alerts', 'रिक्वेस्ट के लिए सपोर्ट से अपना पिन जुड़वाएँ')
+                  ? t('Set a work pin in Profile to receive requests', 'रिक्वेस्ट के लिए प्रोफ़ाइल में पिन जोड़ें')
                   : online ? t('Ready for new requests', 'नई रिक्वेस्ट के लिए उपलब्ध')
                   : t('Alerts on · Go online to accept', 'अलर्ट चालू · स्वीकारने के लिए ऑनलाइन हों'),
                   style: WorkerLook.small.copyWith(color: online ? Colors.white : WorkerLook.muted)),
@@ -1942,9 +1945,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           WorkerInfo(Icons.schedule_rounded, '$when · ${offer.expectedDurationMinutes} ${t('min', 'मिनट')}'),
           if (offer.expiresAt != null || offer.scheduledAt != null)
             WorkerOfferClock(deadline: offer.expiresAt ?? offer.scheduledAt!),
-          if (offer.baseDistanceKm != null)
-            WorkerInfo(Icons.radar_rounded, t('Within ${offer.baseDistanceKm} km of your registered pin',
-                'आपके पिन से ${offer.baseDistanceKm} किमी के अंदर')),
+          OfferDistance(offer),
           if (address.isNotEmpty) WorkerInfo(Icons.location_on_outlined, address, lines: 2),
           if (offer.bookingNotes?.trim().isNotEmpty == true)
             WorkerInfo(Icons.message_outlined, offer.bookingNotes!, lines: 2),
@@ -2031,7 +2032,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
       child: Column(
         children: [
           InkWell(
-            onTap: assignmentId == null ? null : () => _openAssignedJobs(assignmentId: assignmentId),
+            onTap: assignmentId == null || status == 'cancelled' ? null : () => _openAssignedJobs(assignmentId: assignmentId),
             child: Padding(padding: const EdgeInsets.all(14), child: Row(children: [
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Wrap(spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
@@ -2046,11 +2047,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस'), style: WorkerLook.heading),
                 const SizedBox(height: 5),
                 WorkerInfo(Icons.calendar_month_outlined, _dateLabel(job['scheduled_at'])),
+                if (status == 'cancelled' && job['cancelled_at'] != null)
+                  WorkerInfo(Icons.account_balance_wallet_outlined, job['travel_review'] == true
+                    ? t('₹70 travel pay under review', '₹70 यात्रा भुगतान की जाँच जारी है')
+                    : (workerPaise(job['worker_payout']) ?? 0) > 0
+                      ? t('₹70 travel pay added', '₹70 यात्रा भुगतान जोड़ा गया')
+                      : t('Customer cancelled · ₹0 for this service', 'ग्राहक ने रद्द किया · इस सेवा के लिए ₹0')),
                 if (job['address']?.toString().trim().isNotEmpty == true && !_isClosed(job))
                   WorkerInfo(Icons.location_on_outlined, job['address'].toString(), lines: 2),
               ])),
               const SizedBox(width: 6),
-              const Icon(Icons.chevron_right_rounded, size: 20, color: WorkerLook.muted),
+              if (status != 'cancelled') const Icon(Icons.chevron_right_rounded, size: 20, color: WorkerLook.muted),
             ])),
           ),
           if (showStartOtp)

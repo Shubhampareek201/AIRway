@@ -141,6 +141,9 @@ class Booking(TimeStampedModel):
 
     @property
     def can_cancel(self):
+        return self.can_cancel_at(timezone.now())
+
+    def can_cancel_at(self, at):
         recurring_plan = getattr(self, "recurring_wash_plan", None)
         if recurring_plan and recurring_plan.status in (
             RecurringWashPlan.Status.PAID_PENDING_SETUP,
@@ -148,10 +151,17 @@ class Booking(TimeStampedModel):
             RecurringWashPlan.Status.PAUSED,
         ):
             return False
-        return (
-            self.status in [self.Status.PENDING, self.Status.CONFIRMED, self.Status.ASSIGNED]
-            and self.scheduled_at > timezone.now()
-        )
+        if self.status not in (self.Status.PENDING, self.Status.CONFIRMED, self.Status.ASSIGNED):
+            return False
+        assignment = getattr(self, "assignment", None)
+        if assignment and (assignment.started_at or assignment.start_otp_verified_at):
+            return False
+        if self.scheduled_at > at:
+            return True
+        # A customer may decline the visit at the door before the start OTP.
+        # Never turn a missing worker or a historical no-show into a paid cancellation.
+        return bool(assignment and assignment.accepted_at and assignment.arrived_at
+                    and assignment.arrived_at <= at and timezone.localdate(at) == timezone.localdate(self.scheduled_at))
 
 
 class BookingWorkEvidence(TimeStampedModel):

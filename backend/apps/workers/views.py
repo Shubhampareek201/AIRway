@@ -807,6 +807,19 @@ class WorkerJobListView(APIView):
                 "contact_available_at": contact_access["contact_available_at"].isoformat() if contact_access["contact_available_at"] else None,
                 "customer_contact_available": contact_access["phone_available"],
             })
+        # Only the history list asks for closed assignments. Keep contact/OTP data private.
+        if request.query_params.get("include_cancelled") == "1" and status_param in (None, "cancelled"):
+            closed = WorkerEarning.objects.filter(
+                worker=profile, cancelled_assignment_id__isnull=False, booking__status=Booking.Status.CANCELLED,
+            ).select_related("booking__service").order_by("-booking__cancelled_at")
+            for row in closed:
+                results.append({
+                    "id": row.cancelled_assignment_id, "booking_id": row.booking_id,
+                    "service_title": row.booking.service.title, "status": Booking.Status.CANCELLED,
+                    "cancelled_at": row.booking.cancelled_at, "scheduled_at": row.booking.scheduled_at,
+                    "arrived_at": row.cancelled_arrival_at, "worker_payout": str(row.gross_amount),
+                    "travel_review": row.status == WorkerEarning.Status.ON_HOLD,
+                })
         return Response(results)
 
 
@@ -2041,7 +2054,7 @@ class WorkerEarningsView(APIView):
 
         from .earnings import MINIMUM_WORKER_WITHDRAWAL, _worker_has_open_refund_finance_review
 
-        ledger = WorkerEarning.objects.filter(worker=profile).filter(
+        ledger = WorkerEarning.objects.filter(worker=profile).exclude(status=WorkerEarning.Status.CANCELLED).filter(
             ~Q(status=WorkerEarning.Status.PENDING)
             | (Q(booking__assignment__worker=profile) & ~Q(booking__status=Booking.Status.CANCELLED))
         )
@@ -2119,6 +2132,7 @@ class WorkerEarningsView(APIView):
                     if earning.payment_id and earning.payment.razorpay_payment_id else ""
                 ),
                 "service_title": (
+                    f"Travel pay · {earning.booking.service.title}" if earning.cancelled_assignment_id else
                     f"Additional work · {earning.extra_work.reason}"
                     if earning.extra_work_id
                     else (
@@ -2128,6 +2142,7 @@ class WorkerEarningsView(APIView):
                     )
                 ),
                 "earning_source": (
+                    "arrival_compensation" if earning.cancelled_assignment_id else
                     "airway_funded_recovery"
                     if getattr(earning.booking, "rework_source", None) is not None
                     else "customer_payment"
@@ -2638,6 +2653,7 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
             "order__items__booking__variant",
             "appointment_group__bookings__service",
             "appointment_group__bookings__variant",
+            "appointment_group__bookings__order_item",
         ).order_by(
             Case(When(status=WorkerOffer.Status.PENDING, then=0), default=1),
             Coalesce("last_alert_at", "offered_at").desc(), "-pk",

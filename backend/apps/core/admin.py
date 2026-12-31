@@ -53,7 +53,7 @@ class ZoneAdmin(ModelAdmin):
         ("Service area", {"fields": ("city", "name", "is_active", "boundary"),
             "description": "Enable bookings in Cities before launch. A pin in two open areas is blocked."}),
         ("Customer boundary", {"fields": ("latitude", "longitude", "coverage_radius_meters", "coverage_polygon"),
-            "description": "Choose a drawn boundary or a radius. Worker matching uses a separate 20 km radius around each customer."}),
+            "description": "Choose a drawn boundary or a radius. Worker matching uses a separate 40 km radius around each customer."}),
         ("Services", {"fields": ("limit_services", "allowed_services"),
             "description": "A service paused in City services stays off here. Only services with eligible registered workers are offered."}),
     )

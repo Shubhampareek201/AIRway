@@ -4,6 +4,10 @@ import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/worker/data/worker_models.dart';
 
+class AssignmentClosed implements Exception {
+  const AssignmentClosed();
+}
+
 class BankRequestError implements Exception {
   const BankRequestError(this.status);
   final int status;
@@ -69,6 +73,9 @@ class WorkerApi {
       );
       result = await call(access);
     }
+    if (result.status == 404 && method == 'GET' && path.startsWith('/api/v1/workers/jobs/')) {
+      throw const AssignmentClosed();
+    }
     if (result.status < 200 || result.status >= 300) {
       if (path.contains('/payout-bank/') || data?.containsKey('bank_verification') == true) {
         throw BankRequestError(result.status);
@@ -84,6 +91,12 @@ class WorkerApi {
     final session = await SecureSessionStorage.readSession();
     if (session == null) throw Exception('Please sign in again.');
     return {HttpHeaders.authorizationHeader: 'Bearer ${session.accessToken}'};
+  }
+
+  static Future<Map<String, dynamic>> workLocation(Map<String, dynamic>? proposed) async {
+    final result = await _request('/api/v1/workers/work-location/',
+        method: proposed == null ? 'GET' : 'POST', data: proposed);
+    return Map<String, dynamic>.from(result as Map);
   }
 
   static Future<WorkerProfile> getMyProfile() async {
@@ -257,8 +270,8 @@ class WorkerApi {
     return Map<String, dynamic>.from(result as Map);
   }
 
-  static Future<List<Map<String, dynamic>>> getAssignedJobs() async {
-    final result = await _request('/api/v1/workers/jobs/');
+  static Future<List<Map<String, dynamic>>> getAssignedJobs({bool history = false}) async {
+    final result = await _request(history ? '/api/v1/workers/jobs/?include_cancelled=1' : '/api/v1/workers/jobs/');
     final list = result as List;
     return list.map((e) => Map<String, dynamic>.from(e)).toList();
   }

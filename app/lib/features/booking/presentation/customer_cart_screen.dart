@@ -858,7 +858,12 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       const SizedBox(height: 10),
       Text(t('Offers are checked at checkout. Each appointment has its own balance.',
           'चेकआउट पर ऑफ़र जाँचे जाएँगे। हर अपॉइंटमेंट की शेष राशि अलग है।'), style: CustomerUi.detail),
-      if (hours > 0 && fee > 0) ...[
+      if (terms is Map && terms['same_service_day'] == true) ...[
+        const SizedBox(height: 8),
+        Text(t('If you cancel on the service date (IST), AIRway keeps the full advance for that service. No balance is due. If AIRway cannot find a professional, the advance is refundable.',
+            'सेवा की तारीख पर (भारतीय समय) रद्द करने पर उस सेवा का पूरा अग्रिम AIRway के पास रहेगा। बाकी भुगतान नहीं देना होगा। प्रोफ़ेशनल न मिलने पर अग्रिम वापस मिलेगा।'),
+            style: CustomerUi.detail.copyWith(color: CustomerUi.amber)),
+      ] else if (hours > 0 && fee > 0) ...[
         const SizedBox(height: 8),
         Text(t('Cancel within $hours h of the start and $fee% of that service’s paid advance is kept.',
             'सेवा शुरू होने से पहले अंतिम $hours घंटे में रद्द करने पर उस सेवा के अग्रिम से $fee% कटेगा।'),
