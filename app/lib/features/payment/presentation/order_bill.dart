@@ -35,7 +35,7 @@ String billRefund(Map<String, dynamic> money, {bool firstOnly = false}) {
     'refund_pending': t('Refund pending', 'रिफ़ंड बाकी'),
     'reversal_review': t('Reversal under review', 'वापसी की समीक्षा'),
     'reversal_pending': t('Reversal pending', 'वापसी बाकी'),
-    'refunded': t('Refunded', 'रिफ़ंड हुआ'),
+    'refunded': t('Refund processed', 'रिफ़ंड प्रोसेस हुआ'),
     'reversed': t('Reversed', 'वापसी हुई'),
   };
   final entries = [

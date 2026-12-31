@@ -17,6 +17,48 @@ Widget page(Widget content, {double scale = 1}) => MaterialApp(
 );
 
 void main() {
+  const refund = <String, dynamic>{
+    'id': 8, 'booking_id': 42, 'gateway_amount': '300.01', 'wallet_amount': '0',
+    'gateway_refund_id': 'rfnd_example', 'status': 'processed',
+    'gateway_status': 'processed', 'online_step': 'bank_processing',
+    'expected_credit_from': '2099-12-15', 'expected_credit_by': '2099-12-17',
+    'can_confirm_receipt': true,
+  };
+
+  testWidgets('bank processing is not proof of receipt, even on a narrow bill', (tester) async {
+    int? selected;
+    await tester.pumpWidget(page(
+      RefundRecord(refund, onConfirm: (r) => selected = r['id'] as int), scale: 1.75,
+    ));
+    expect(tester.takeException(), isNull);
+    expect(find.text('₹300.01'), findsOneWidget);
+    expect(find.text('Bank processing'), findsOneWidget);
+    expect(find.textContaining('15 Dec – 17 Dec 2099'), findsOneWidget);
+    expect(find.textContaining('Confirmed by you'), findsNothing);
+    final button = find.text('I’ve received it');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    expect(selected, 8);
+    await tester.pumpWidget(page(RefundRecord({
+      ...refund, 'online_step': 'credited', 'customer_received_at': '2099-12-15T05:00:00Z',
+    }, onConfirm: (_) => fail('already confirmed'))));
+    expect(find.textContaining('Confirmed by you'), findsOneWidget);
+    expect(find.textContaining('Estimated'), findsNothing);
+    expect(button, findsNothing);
+  });
+
+  testWidgets('review keeps the wallet credit separate and hides the bank estimate', (tester) async {
+    await tester.pumpWidget(page(RefundRecord({
+      ...refund, 'online_step': 'review', 'status': 'failed',
+      'wallet_amount': '50.00', 'wallet_status': 'credited',
+    }, onConfirm: (_) => fail('under review'), onSupport: () {})));
+    expect(find.textContaining('₹50.00 · Credited'), findsOneWidget);
+    expect(find.text('Refund under review'), findsOneWidget);
+    expect(find.text('Get refund help'), findsOneWidget);
+    expect(find.textContaining('Estimated'), findsNothing);
+    expect(find.text('I’ve received it'), findsNothing);
+  });
+
   testWidgets('advance shows exact online amount and later timing on narrow screens', (tester) async {
     await tester.pumpWidget(
       page(

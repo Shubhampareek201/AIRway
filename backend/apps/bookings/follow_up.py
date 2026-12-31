@@ -5,6 +5,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -71,8 +72,9 @@ def record_dispatch_gap(booking, order=None, *, first_offer=None):
         return
     if not created:
         case.customer_requested_at = None
+        case.waiting_confirmed_at = None
         case.state, case.reason = Case.State.OPEN, "no_match"
-        case.save(update_fields=["state", "reason", "customer_requested_at", "updated_at"])
+        case.save(update_fields=["state", "reason", "customer_requested_at", "waiting_confirmed_at", "updated_at"])
     if booking.appointment_group_id and Case.objects.filter(
         booking__appointment_group_id=booking.appointment_group_id,
         kind=Case.Kind.DISPATCH, reason="no_match",
@@ -87,7 +89,7 @@ def record_dispatch_gap(booking, order=None, *, first_offer=None):
         f"No professional has confirmed your {timezone.localtime(booking.scheduled_at):%d %b, %I:%M %p} "
         "visit yet. We’ll keep looking. " + (
             "Choose another time in your plan or contact support." if visit else
-            "While unassigned, change the time or cancel without a fee before your slot."
+            "Reschedule for free, cancel for a full refund of this visit’s advance, or keep waiting while unassigned."
         ),
     )
 
@@ -104,6 +106,50 @@ def request_visit_review(booking, reason, note):
         case.save(update_fields=["state", "reason", "note", "updated_at"])
     _notify_staff(case, "Appointment needs review", f"Booking #{booking.pk}. {note}")
     return True
+
+
+class ContinueWaiting(APIView):
+    """Acknowledge one visit. Keep dispatch, the original deadline and fee waiver intact."""
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, booking_id):
+        from .dispatcher import DispatcherService
+
+        try:
+            slot = parse_datetime(str(request.data.get("scheduled_at", "")))
+        except ValueError:
+            slot = None
+        if slot is None or timezone.is_naive(slot):
+            return Response({"detail": "Include the original appointment time."}, status=400)
+        item = OrderItem.objects.filter(booking_id=booking_id, order__customer=request.user).first()
+        if not item:
+            return Response({"detail": "Service not found."}, status=404)
+        order = Order.objects.select_for_update().get(pk=item.order_id, customer=request.user)
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        changed = Response({"detail": "This appointment changed. Refresh your booking."}, status=409)
+        if (order.status == Order.Status.CANCELLED or booking.status not in WAITING
+                or not DispatcherService.has_verified_worker_payment(order=order)):
+            return changed
+        rows = [booking]
+        if booking.appointment_group_id:
+            rows = list(Booking.objects.select_for_update().filter(
+                appointment_group_id=booking.appointment_group_id,
+            ).exclude(status=Booking.Status.CANCELLED).order_by("pk"))
+        if (any(row.customer_id != request.user.pk or row.status not in WAITING
+                or row.scheduled_at != slot for row in rows)
+                or BookingAssignment.objects.filter(booking__in=rows).exists()):
+            return changed
+        cases = list(Case.objects.select_for_update().filter(
+            booking__in=rows, kind=Case.Kind.DISPATCH, reason="no_match",
+        ).exclude(state=Case.State.DONE))
+        now = timezone.now()
+        if len(cases) != len(rows) or slot <= now:
+            return changed
+        Case.objects.filter(pk__in=[case.pk for case in cases], waiting_confirmed_at__isnull=True).update(
+            waiting_confirmed_at=now,
+        )
+        return Response({"waiting_confirmed": True, "scheduled_at": slot})
 
 
 class RequestMatchingHelp(APIView):
@@ -223,6 +269,14 @@ def run_refund(booking_id):
             _notify_staff(case, "Cancellation refund needs review", f"Booking #{booking_id}. {note}")
 
 
+def waiting_confirmed(booking):
+    return booking.status in WAITING and any(
+        case.kind == Case.Kind.DISPATCH and case.reason == "no_match"
+        and case.state != Case.State.DONE and case.waiting_confirmed_at
+        for case in booking.follow_ups.all()
+    )
+
+
 def customer_follow_up(booking, *, advance_paid):
     """Only return customer-safe states. No staff notes or provider responses."""
     active = {case.kind: case for case in booking.follow_ups.all() if case.state != Case.State.DONE}
@@ -235,10 +289,10 @@ def customer_follow_up(booking, *, advance_paid):
         return "visit_review"
     if advance_paid and booking.status in WAITING and not hasattr(booking, "assignment"):
         case = active.get(Case.Kind.DISPATCH)
-        if case and case.customer_requested_at:
-            return "help_requested"
         if booking.scheduled_at <= timezone.now():
             return "slot_passed"
+        if case and case.customer_requested_at:
+            return "help_requested"
         if case:
             return "no_match"
         return "matching"

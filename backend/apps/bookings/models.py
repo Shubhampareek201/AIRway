@@ -1218,6 +1218,7 @@ class BookingFollowUp(models.Model):
     state = models.CharField(max_length=16, choices=State.choices, default=State.OPEN)
     reason = models.CharField(max_length=40)
     customer_requested_at = models.DateTimeField(null=True, blank=True)
+    waiting_confirmed_at = models.DateTimeField(null=True, blank=True, editable=False)
     attempts = models.PositiveIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now)
     note = models.CharField(max_length=240, blank=True)

@@ -141,6 +141,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   bool _visitEvent(RemoteMessage message) => const {
     'customer_completion_otp', 'customer_worker_arrived',
     'customer_visit_started', 'customer_visit_completed',
+    'booking_availability', 'booking_expired',
   }.contains(message.data['notification_kind']);
 
   void _scheduleVisits() {
@@ -172,6 +173,20 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
 
   void _handlePushOpen(RemoteMessage message) {
     if (!mounted || !_visitEvent(message)) return;
+    final orderId = int.tryParse('${message.data['order_id']}');
+    if (orderId != null && const {'booking_availability', 'booking_expired'}
+        .contains(message.data['notification_kind'])) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _switchingRole) return;
+        Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => CustomerOrderScreen(orderId: orderId),
+        )).then((_) {
+          if (mounted) unawaited(_loadHomeOrders());
+        });
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+      return;
+    }
     _preferredVisit = int.tryParse('${message.data['booking_id']}');
     _selectTab(0);
   }

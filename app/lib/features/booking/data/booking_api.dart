@@ -425,8 +425,10 @@ class BookingApi {
     required int bookingId,
     required DateTime scheduledAt,
     DateTime? dropScheduledAt,
+    String? availabilitySlot,
   }) async {
     final data = <String, dynamic>{
+      'availability_slot': ?availabilitySlot,
       'scheduled_at': scheduledAt.toUtc().toIso8601String(),
     };
     if (dropScheduledAt != null) {
@@ -440,9 +442,14 @@ class BookingApi {
     return Map<String, dynamic>.from(result);
   }
 
-  static Future<void> cancelBooking(int id, {String? reason, Map<String, dynamic>? reviewedRefunds}) async {
+  static Future<void> cancelBooking(int id, {
+    String? reason,
+    Map<String, dynamic>? reviewedRefunds,
+    String? availabilitySlot,
+  }) async {
     final data = <String, dynamic>{
-      if (reviewedRefunds != null) 'reviewed_refunds': reviewedRefunds,
+      'availability_slot': ?availabilitySlot,
+      'reviewed_refunds': ?reviewedRefunds,
     };
     if (reason != null && reason.isNotEmpty) {
       data['reason'] = reason;
@@ -455,11 +462,17 @@ class BookingApi {
     );
   }
 
-  static Future<Map<String, dynamic>> cancelAppointmentGroup(int groupId, {Map<String, dynamic>? reviewedRefunds}) async {
+  static Future<Map<String, dynamic>> cancelAppointmentGroup(int groupId, {
+    Map<String, dynamic>? reviewedRefunds,
+    String? availabilitySlot,
+  }) async {
     final result = await request(
       '/api/v1/bookings/appointment-groups/$groupId/cancel/',
       method: 'POST',
-      data: {if (reviewedRefunds != null) 'reviewed_refunds': reviewedRefunds},
+      data: {
+        'availability_slot': ?availabilitySlot,
+        'reviewed_refunds': ?reviewedRefunds,
+      },
     );
     return Map<String, dynamic>.from(result);
   }

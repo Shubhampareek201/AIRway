@@ -15,11 +15,11 @@ RETRYABLE = (WorkerOffer.Status.PENDING, WorkerOffer.Status.DECLINED)
 def availability_notice_at(first_offer, slot):
     """Give short-notice customers time to make an alternative arrangement."""
     day = timedelta(days=1)
-    if slot - first_offer < day + MAX_ALERTS * ALERT_INTERVAL:
+    if slot - first_offer <= day:
         # Normally allow 30 minutes to respond to the fourth alert.
         # For a last-minute request reserve half the remaining time to change it.
         return first_offer + min(ALERT_INTERVAL * MAX_ALERTS, (slot - first_offer) / 2)
-    return min(slot - day, first_offer + ALERT_INTERVAL * (MAX_ALERTS - 1) + day)
+    return slot - day
 
 
 def save_alert(offer, title, body, data):

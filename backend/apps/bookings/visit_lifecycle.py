@@ -147,18 +147,18 @@ def process_visit(booking_id, config):
     if slot <= now:
         _expire_unassigned(rows, order, visit, now, paid)
         return
-    if not config.is_enabled:
-        return
     scope = Q(appointment_group=group) if group else Q(booking=rows[0], appointment_group__isnull=True)
     offers = list(WorkerOffer.objects.select_for_update(of=("self",)).filter(
         scope, order__isnull=True, status__in=RETRYABLE,
     ).select_related("worker__user").order_by("offered_at", "pk"))
-    if not offers:
-        return
-    refresh_matches(rows, offers, order, visit, now)
-    if now >= availability_notice_at(offers[0].offered_at, slot):
+    if offers and config.is_enabled:
+        refresh_matches(rows, offers, order, visit, now)
+    # No eligible worker may have existed when the customer paid. The visit
+    # still needs an availability notice, even without a single invitation.
+    first_offer = offers[0].offered_at if offers else max(row.updated_at for row in rows)
+    if now >= availability_notice_at(first_offer, slot):
         for row in rows:
-            record_dispatch_gap(row, order, first_offer=offers[0].offered_at)
+            record_dispatch_gap(row, order, first_offer=first_offer)
 
 
 def process_booking_requests():
@@ -175,18 +175,23 @@ def process_booking_requests():
     notified = BookingFollowUp.objects.filter(
         kind=BookingFollowUp.Kind.DISPATCH, reason="no_match",
     ).exclude(state=BookingFollowUp.State.DONE).values("booking_id")
+    captured = Payment.objects.filter(
+        status=Payment.Status.PAID, stage__in=(Payment.Stage.ADVANCE, Payment.Stage.LEGACY),
+    )
+    upcoming = (
+        Q(scheduled_at__gt=now, scheduled_at__lte=now + timedelta(days=1))
+        & ~assigned & ~Q(pk__in=notified)
+        & (Q(order_item__order_id__in=captured.values("order_id"))
+           | Q(pk__in=captured.values("booking_id")))
+    )
     due = WorkerOffer.objects.filter(
         status__in=RETRYABLE, order__isnull=True, booking__scheduled_at__gt=now,
     ).filter(
-        (Q(last_match_check_at__lte=now - ALERT_INTERVAL)
-         | Q(last_match_check_at__isnull=True, offered_at__lte=now - ALERT_INTERVAL)
-        ) | (~Q(booking_id__in=notified) & (
-            Q(booking__scheduled_at__lte=now + timedelta(days=1))
-            | Q(offered_at__lte=now - timedelta(days=1))
-        ))
+        Q(last_match_check_at__lte=now - ALERT_INTERVAL)
+        | Q(last_match_check_at__isnull=True, offered_at__lte=now - ALERT_INTERVAL)
     ).values("booking_id")
     keys = Booking.objects.filter(status__in=UNSTARTED).filter(
-        overdue | late | Q(pk__in=due),
+        overdue | late | upcoming | Q(pk__in=due),
     ).order_by("scheduled_at", "pk").values_list("pk", "appointment_group_id")
     groups = set()
     for pk, group_id in keys.iterator(chunk_size=200):

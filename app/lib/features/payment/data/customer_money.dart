@@ -94,6 +94,14 @@ String _status(dynamic value) => switch (value) {
   _ => 'Pending',
 };
 
+String refundWindow(Map<String, dynamic> refund) {
+  final start = DateTime.tryParse(refund['expected_credit_from']?.toString() ?? '');
+  final end = DateTime.tryParse(refund['expected_credit_by']?.toString() ?? '');
+  if (start == null || end == null || start.isAfter(end)) return '';
+  final first = DateFormat(start.year == end.year ? 'd MMM' : 'd MMM y').format(start);
+  return '$first – ${DateFormat('d MMM y').format(end)}';
+}
+
 String refundDetails(Map<String, dynamic> r) {
   String route(String name, String key, String date) {
     final when = moneyDate(r[date]);
@@ -117,6 +125,10 @@ String refundDetails(Map<String, dynamic> r) {
     if (paise(r['wallet_amount']) > 0) route('AIRway wallet', 'wallet', 'wallet_credited_at'),
     if (paise(r['gateway_amount']) > 0) route('Original payment method', 'gateway', 'gateway_processed_at'),
     if (r['gateway_refund_id'] != null) 'Refund reference  ${r['gateway_refund_id']}',
+    if (r['online_step'] == 'credited' && r['customer_received_at'] != null)
+      'Receipt confirmed by you · ${moneyDate(r['customer_received_at'])}'
+    else if (!review && refundWindow(r).isNotEmpty)
+      'Estimated bank credit · ${refundWindow(r)}',
     if (review) 'Contact AIRway support with this refund number.',
   ].join('\n');
 }

@@ -8,6 +8,7 @@ from apps.wallet.models import WalletReservation
 from .cash_receipts import pending_receipt, public_receipt
 from .stage_rules import balance_eligible, checkout_window, completion_verified
 from .models import Payment, PaymentRefund
+from .refund_tracking import online_tracking
 
 ZERO = Decimal("0.00")
 
@@ -38,6 +39,7 @@ def customer_refund(refund):
         "wallet_status": wallet,
         "gateway_status": gateway,
         "wallet_credited_at": refund.wallet_credited_at,
+        **online_tracking(refund),
         "gateway_processed_at": refund.gateway_processed_at,
         "gateway_refund_id": refund.gateway_refund_id or None,
         "status": refund.status,

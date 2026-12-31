@@ -110,8 +110,12 @@ Future<String?> reviewCancellation(BuildContext context, List<Map<String, dynami
           if (sum('gateway_amount') > 0) cost(t('To original method', 'मूल भुगतान माध्यम में'), 'gateway_amount'),
           const Divider(height: 14),
           cost(t('Estimated refund', 'अनुमानित रिफ़ंड'), 'amount'),
-          Text(t('The final amount depends on payment and cancellation time.',
-              'अंतिम राशि भुगतान और रद्द करने के समय पर निर्भर है।'), style: CustomerUi.detail),
+          if (affected.every((row) => row['cancellation_policy']?['fee_waived'] == true))
+            Text(t('No cancellation fee while unassigned. Track the refund in Bill.',
+                'प्रोफ़ेशनल तय होने तक रद्द करना मुफ़्त है। रिफ़ंड की स्थिति बिल में देखें।'), style: CustomerUi.detail)
+          else
+            Text(t('The final amount depends on payment and cancellation time.',
+                'अंतिम राशि भुगतान और रद्द करने के समय पर निर्भर है।'), style: CustomerUi.detail),
         ] else
           Text(t('Refund estimate unavailable. Refresh the order to check before cancelling.',
               'रिफ़ंड का अनुमान उपलब्ध नहीं है। रद्द करने से पहले ऑर्डर रीफ़्रेश करके जाँचें।'), style: CustomerUi.detail),

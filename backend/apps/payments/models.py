@@ -217,7 +217,9 @@ class PaymentRefund(TimeStampedModel):
         db_index=True,
     )
     wallet_credited_at = models.DateTimeField(null=True, blank=True)
+    gateway_submitted_at = models.DateTimeField(null=True, blank=True, editable=False)
     gateway_processed_at = models.DateTimeField(null=True, blank=True)
+    customer_received_at = models.DateTimeField(null=True, blank=True, editable=False)
     gateway_refund_id = models.CharField(max_length=100, blank=True, db_index=True)
     failure_reason = models.CharField(max_length=500, blank=True)
     processed_at = models.DateTimeField(null=True, blank=True)

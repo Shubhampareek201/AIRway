@@ -669,6 +669,7 @@ def process_payment_refund(refund_id):
                     "Razorpay returned no refund reference. AIRway support must reconcile the gateway result before retrying.",
                 )
                 return locked
+            locked.gateway_submitted_at = timezone.now()
             if gateway_status == "processed":
                 locked.gateway_component_status = PaymentRefund.ComponentStatus.PROCESSED
                 locked.gateway_processed_at = timezone.now()
@@ -682,7 +683,7 @@ def process_payment_refund(refund_id):
                 locked.gateway_component_status = PaymentRefund.ComponentStatus.SUBMITTED
                 locked.status = PaymentRefund.Status.PENDING
             locked.save(update_fields=[
-                "gateway_refund_id", "gateway_component_status",
+                "gateway_refund_id", "gateway_component_status", "gateway_submitted_at",
                 "gateway_processed_at", "status", "processed_at",
                 "failure_reason", "updated_at",
             ])
@@ -787,7 +788,7 @@ def reconcile_gateway_refund(refund_id, event_type, gateway_status, gateway_amou
 
 def _notify_finance_review_required(refund):
     """Alert customer and staff when a refund is paused to protect settled worker funds."""
-    payload = {"refund_id": refund.pk, "booking_id": refund.booking_id}
+    payload = {"refund_id": refund.pk, "booking_id": refund.booking_id, "order_id": refund.payment.order_id}
     Notification.objects.get_or_create(
         user=refund.payment.customer,
         type=Notification.Type.SYSTEM_ANNOUNCEMENT,
@@ -828,14 +829,19 @@ def _notify_refund(refund):
         user=refund.payment.customer,
         type=Notification.Type.SYSTEM_ANNOUNCEMENT,
         title="Refund processed",
-        body=f"Your refund of ₹{refund.amount} for booking #{refund.booking_id} has been processed.",
-        channel=Notification.Channel.IN_APP,
-        data={"refund_id": refund.pk, "booking_id": refund.booking_id},
+        data__refund_id=refund.pk,
+        defaults={
+            "body": (f"₹{refund.gateway_amount} processed to your original payment method. "
+                     "Bank credit may take time. Open the refund tracker."
+                     if refund.gateway_amount else f"₹{refund.wallet_amount} credited to your AIRway wallet."),
+            "channel": Notification.Channel.IN_APP,
+            "data": {"refund_id": refund.pk, "booking_id": refund.booking_id, "order_id": refund.payment.order_id},
+        },
     )
 
 
 def _notify_refund_attention(refund, customer_message):
-    payload = {"refund_id": refund.pk, "booking_id": refund.booking_id}
+    payload = {"refund_id": refund.pk, "booking_id": refund.booking_id, "order_id": refund.payment.order_id}
     Notification.objects.get_or_create(
         user=refund.payment.customer,
         type=Notification.Type.SYSTEM_ANNOUNCEMENT,

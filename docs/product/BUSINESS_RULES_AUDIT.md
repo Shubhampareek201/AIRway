@@ -44,13 +44,15 @@ Backend paths in the table are relative to `backend/apps/`. Flutter files live u
 
 ## Booking recovery
 
-Apply the new bookings migration 0041 before using the updated server. Existing accounts and orders stay in place. Follow-ups begin with new cancellations and ongoing dispatch. The migration does not initiate historical refunds.
+Apply migrations through bookings 0043 and payments 0019 before using the updated server. Existing accounts and orders stay in place. Follow-ups begin with new cancellations and ongoing dispatch. The migration does not initiate historical refunds.
 
 | Event | Customer and worker experience | Operator action |
 | --- | --- | --- |
 | Checkout closed, no confirmation | Check payment reads the recorded online attempt. A matching captured amount follows the normal settlement path. Only that stage, appointment or separate extra is paused during verification. | Filter Payments by Gateway check. An inconsistent or already reversed capture needs review. No live lookup is made with the default dummy settings. |
 | Provider unavailable or still processing | The amount is shown separately from payments due. The timeout job preserves the pending attempt and its wallet hold. | Restore gateway connectivity. Pending attempts are checked again on the next eligible pass. A failed attempt can be checked from the order. |
-| Paid order, matching interrupted | The verified advance remains recorded. Future slots can be matched again. An unassigned service can request help if matching is exhausted or the slot has passed. | Open Booking follow ups. Retry eligible future slots or contact the customer. No automatic cancellation, new fee or retroactive worker assignment. |
+| Paid visit, still unassigned | Send one notice per appointment 24 hours before the slot, including when no worker was eligible. For matching started within 24 hours, allow up to two hours or half the remaining time, whichever is shorter. The customer can reschedule for free, cancel for the remaining advance without a fee, or keep waiting. | Keep the original deadline and fee waiver when the customer waits. A new slot starts a new matching cycle. Worker reminders remain private. |
+| Slot passes without assignment | Expire the visit and queue a refund to the original payment method for its captured advance, less any prior refunds. Keep other appointments intact. | Review assigned no-shows, work evidence, disputes and missed prepaid plan visits separately. |
+| Online refund tracking | The bill lists the amount, reference and an estimated bank credit window once available. Only the customer can mark receipt after processing. | A customer acknowledgement is separate from bank confirmation. It never moves money or changes the ledger. Review uncertain or failed refunds before retrying. |
 | Cancellation callback missed | The order shows a pending check until eligibility is established. Submitted refunds continue in the payment history. | A recovery pass picks up unprocessed work and claims abandoned for ten minutes. After three execution errors the case needs review. A provider timeout or a finance hold requires review immediately. |
 | Worker sees a completed appointment | The job refreshes payment status. Online attempts, reported cash and settled balances suppress a new cash report. | Review the payment and cash receipt before resolving discrepancies. Completion alone does not confirm collection. |
 

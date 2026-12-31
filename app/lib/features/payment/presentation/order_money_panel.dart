@@ -1,5 +1,8 @@
 import 'dart:math' as math;
 import 'order_bill.dart';
+import 'refund_record.dart';
+
+export 'refund_record.dart' show RefundRecord;
 
 import 'package:flutter/material.dart';
 import 'package:airway/core/theme/airway_colors.dart';
@@ -27,29 +30,6 @@ class _Line extends StatelessWidget {
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13))),
     ]),
   );
-}
-
-class RefundRecord extends StatelessWidget {
-  final Map<String, dynamic> refund;
-  const RefundRecord(this.refund, {super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final lines = refundDetails(refund).split('\n');
-    return Padding(padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.undo_rounded, color: _green, size: 17),
-          const SizedBox(width: 7),
-          Expanded(child: SelectableText(lines.first, style: CustomerUi.title)),
-        ]),
-        if (lines.length > 1) ...[
-          const SizedBox(height: 6),
-          SelectableText(lines.skip(1).join('\n'), style: _detail.copyWith(color: CustomerUi.ink)),
-        ],
-      ]),
-    );
-  }
 }
 
 class CashReviewCard extends StatelessWidget {
@@ -102,7 +82,11 @@ class OrderMoneyPanel extends StatelessWidget {
   final Map<String, dynamic> order;
   final VoidCallback? onStatement;
   final Widget? visits;
-  const OrderMoneyPanel(this.order, {super.key, this.onStatement, this.visits});
+  final ValueChanged<Map<String, dynamic>>? onConfirm;
+  final VoidCallback? onSupport;
+  const OrderMoneyPanel(this.order, {
+    super.key, this.onStatement, this.visits, this.onConfirm, this.onSupport,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -117,11 +101,15 @@ class OrderMoneyPanel extends StatelessWidget {
     final fee = paise(m['cancellation_fee']) > 0;
     final net = paise(m['refunded']) > 0 && m['net_paid'] != null;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final refund in refunds) ...[
+        CustomerPanel(child: RefundRecord(refund, onConfirm: onConfirm, onSupport: onSupport)),
+        const SizedBox(height: 12),
+      ],
       BookingAmounts(order),
       if (visits != null) visits!,
       const SizedBox(height: 12),
       OrderBill(order),
-      if (split || held || fee || net || refunds.isNotEmpty || activity.isNotEmpty) ...[
+      if (split || held || fee || net || activity.isNotEmpty) ...[
         const SizedBox(height: 12),
         CustomerPanel(padding: const EdgeInsets.fromLTRB(15, 10, 15, 8),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -139,8 +127,6 @@ class OrderMoneyPanel extends StatelessWidget {
             if (fee) BillLine(t('Cancellation fee retained', 'रद्द करने का शुल्क'), rupees(m['cancellation_fee'])),
             if (net)
               BillLine(t('Net paid after refunds', 'रिफ़ंड के बाद भुगतान'), rupees(m['net_paid']), strong: true),
-            if (refunds.isNotEmpty)
-              _History(t('Refund details', 'रिफ़ंड का विवरण'), [for (final r in refunds) RefundRecord(r)]),
             if (activity.isNotEmpty)
               _History(t('Payment history', 'भुगतान इतिहास'), [
                 for (final line in activity) Padding(

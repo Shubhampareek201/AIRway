@@ -32,8 +32,8 @@ from apps.notifications.models import Notification
 from apps.accounts.models import Address
 from apps.catalog.audience import validate_beauty_audience
 from apps.catalog.models import FormField
-from .follow_up import close_dispatch, queue_refund, customer_follow_up
-from .cancellation import limited_availability
+from .follow_up import close_dispatch, queue_refund, customer_follow_up, waiting_confirmed
+from .cancellation import availability_still_open, limited_availability
 from .routing import get_live_directions
 
 
@@ -339,6 +339,8 @@ class BookingViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         from apps.payments.refunds import cancellation_review_matches
+        if not availability_still_open([booking], request.data.get("availability_slot")):
+            return Response({"detail": "Your visit changed. Review it before cancelling."}, status=409)
         cancelled_at = timezone.now()
         if booking.scheduled_at <= cancelled_at or not cancellation_review_matches(
             order, [booking], request.data.get("reviewed_refunds"), at=cancelled_at,
@@ -615,6 +617,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
         now = timezone.now()
+        if not availability_still_open(targets, request.data.get("availability_slot")):
+            return Response({"detail": "Your visit changed. Review it before rescheduling."}, status=409)
         if any(target.scheduled_at <= now or target.scheduled_at == new_time for target in targets):
             return Response({"detail": "The original slot has passed or the time is unchanged. Refresh your booking."},
                             status=status.HTTP_409_CONFLICT)
@@ -2235,6 +2239,7 @@ class CustomerOrderDetailView(APIView):
                         late_fee_percent=fee_percent,
                     ) if booking.can_cancel and not recurring_order else None,
                 },
+                "waiting_confirmed": waiting_confirmed(booking),
                 "follow_up": customer_follow_up(booking, advance_paid=payment_data["advance_paid"] or payment_data.get("legacy_paid")),
                 "can_report_no_show": bool(
                     booking.status == Booking.Status.ASSIGNED
@@ -2519,6 +2524,8 @@ class CustomerAppointmentGroupCancelView(APIView):
 
         now = timezone.now()
         from apps.payments.refunds import cancellation_review_matches
+        if not availability_still_open(bookings, request.data.get("availability_slot")):
+            return Response({"detail": "Your visit changed. Review it before cancelling."}, status=409)
         if any(b.scheduled_at <= now for b in bookings) or not cancellation_review_matches(
             order, bookings, request.data.get("reviewed_refunds"), at=now,
         ):

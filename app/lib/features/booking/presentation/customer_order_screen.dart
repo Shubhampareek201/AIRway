@@ -885,6 +885,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     );
   }
 
+  String? _availabilitySlot(Map<String, dynamic> row) =>
+      row['cancellation_policy']?['fee_waived'] == true ? row['scheduled_at']?.toString() : null;
+
   Future<void> cancelService(Map<String, dynamic> row) async {
     final bookingId = int.tryParse(row['booking_id']?.toString() ?? '');
     if (bookingId == null || row['can_cancel'] != true) return;
@@ -895,6 +898,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     try {
       await BookingApi.cancelBooking(
         bookingId,
+        availabilitySlot: _availabilitySlot(row),
         reviewedRefunds: {bookingId.toString(): cancellationPolicy['estimate']},
         reason: cancellationReason.isEmpty ? 'Cancelled by customer' : cancellationReason,
       );
@@ -963,6 +967,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     try {
       await BookingApi.rescheduleBooking(
         bookingId: bookingId,
+        availabilitySlot: _availabilitySlot(row),
         scheduledAt: result.scheduledAt,
         dropScheduledAt: result.dropScheduledAt,
       );
@@ -1008,7 +1013,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final result = await reviewCancellation(context, groupRows, group: true);
     if (result == null || !mounted) return;
     try {
-      await BookingApi.cancelAppointmentGroup(groupId, reviewedRefunds: {
+      await BookingApi.cancelAppointmentGroup(groupId, availabilitySlot: _availabilitySlot(groupRows.first),
+          reviewedRefunds: {
         for (final row in groupRows)
           if (row['booking_status'] != 'cancelled')
             row['booking_id'].toString(): row['cancellation_policy']?['estimate'],
@@ -1334,6 +1340,50 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _recordChoice(String path, Map<String, dynamic> data, String success) async {
+    var saved = false;
+    try {
+      await BookingApi.request(path, method: 'POST', data: data);
+      saved = true;
+    } catch (_) {
+      // The slot may have changed while the customer was reviewing it.
+    }
+    if (!mounted) return;
+    await loadOrder(showLoader: false);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(saved ? success :
+        AirwayText.tr('Could not confirm. Check the latest status and try again.',
+            'पुष्टि नहीं हुई। मौजूदा स्थिति देखें और फिर कोशिश करें।'))));
+  }
+
+  void _confirmReceipt(Map<String, dynamic> refund) {
+    final t = AirwayText.tr;
+    final id = int.tryParse('${refund['id']}');
+    if (id == null || _busy) return;
+    _edit(() async {
+      final amount = rupees(refund['gateway_amount']);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(t('Received $amount?', 'क्या $amount मिल गए?')),
+          content: Text(t('Check the account you paid from first. This only records your confirmation.',
+              'पहले वह खाता जाँचें जिससे भुगतान किया था। यहाँ सिर्फ़ आपकी पुष्टि दर्ज होगी।')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false),
+              child: Text(t('Not yet', 'अभी नहीं'))),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true),
+              child: Text(t('Yes, received', 'हाँ, मिल गए'))),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      await _recordChoice('/api/v1/payments/refunds/$id/received/', {'received': true},
+          t('Receipt confirmed by you.', 'आपकी पुष्टि दर्ज हो गई है।'));
+    });
+  }
+
+  void _refundHelp() => showBookingEnquiry(context, widget.orderId);
+
   Future<void> _requestHelp(int id) async {
     if (_requestingHelp.contains(id)) return;
     setState(() => _requestingHelp.add(id));
@@ -1440,36 +1490,61 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final reschedule = row['can_reschedule'] == true;
     final canCancel = row['can_cancel'] == true && row['cancellation_policy']?['fee_waived'] == true;
     final groupId = int.tryParse('${row['appointment_group_id']}');
-    final members = moneyRows(order?['items']).where((line) =>
+    final members = groupId == null ? [row] : moneyRows(order?['items']).where((line) =>
         line['appointment_group_id'] == groupId && line['booking_status'] != 'cancelled').toList();
     final wholeVisit = groupId != null && members.length > 1;
-    final freeVisit = !wholeVisit || members.every((line) => line['can_cancel'] == true &&
-        line['cancellation_policy']?['fee_waived'] == true);
+    final freeVisit = canCancel && members.isNotEmpty && members.every((line) =>
+        line['can_cancel'] == true && line['cancellation_policy']?['fee_waived'] == true);
+    final amounts = members.map((line) => parsePaise(line['cancellation_policy']?['estimate']?['amount'])).toList();
+    final total = amounts.every((v) => v != null) ? amounts.fold<int>(0, (sum, v) => sum + v!) : 0;
+    final waiting = row['waiting_confirmed'] == true;
     final label = wholeVisit ? t('${members.length} services', '${members.length} सेवाएँ') : _serviceName(row);
+    final time = moneyDate(row['scheduled_at']);
+    final cancelLabel = total > 0
+        ? t('Cancel & get ₹${decimalAmount(total)} back', 'रद्द करें और ₹${decimalAmount(total)} वापस पाएँ')
+        : t('Cancel without fee', 'बिना शुल्क रद्द करें');
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: CustomerPanel(padding: const EdgeInsets.all(14), child: Column(
+      child: CustomerPanel(child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text('$label · ${moneyDate(row['scheduled_at'])}', style: CustomerUi.title),
+          Row(children: [
+            Icon(waiting ? Icons.schedule_rounded : Icons.event_available_outlined,
+                color: waiting ? accent : CustomerUi.amber, size: 18),
+            const SizedBox(width: 8),
+            Expanded(child: Text(waiting ? t('Still looking for a professional', 'प्रोफ़ेशनल की तलाश जारी है')
+                : t('No professional confirmed yet', 'अभी किसी प्रोफ़ेशनल ने पुष्टि नहीं की'),
+                style: CustomerUi.title)),
+          ]),
           const SizedBox(height: 5),
-          Text(helped ? t('Help requested. We’re still looking for a professional.',
-              'सहायता माँगी गई है। प्रोफ़ेशनल की तलाश जारी है।')
-              : t('No one has confirmed yet. We’ll keep looking until the scheduled time.',
-                  'अभी तक पुष्टि नहीं हुई है। तय समय तक तलाश जारी रहेगी।'), style: CustomerUi.detail),
-          if (overview && reschedule) ...[
-            const SizedBox(height: 12),
-            FilledButton.icon(style: CustomerUi.primary, icon: const Icon(Icons.edit_calendar_outlined, size: 18),
-              onPressed: _busy || _rescheduling ? null : () => _edit(() => rescheduleService(row)),
-              label: Text(t('Choose another time', 'दूसरा समय चुनें'))),
-          ],
-          Wrap(alignment: WrapAlignment.spaceBetween, spacing: 6, children: [
-            if (overview && canCancel && freeVisit)
-              TextButton(onPressed: _busy ? null : () => _edit(() => wholeVisit
+          Text('$label · $time', style: CustomerUi.detail),
+          if (helped) Text(t('Help requested', 'सहायता माँगी गई है'), style: CustomerUi.action),
+          if (overview) ...[
+            const SizedBox(height: 8),
+            Text(freeVisit && total > 0
+                ? t('If no one confirms by your visit time, we’ll automatically cancel this visit and refund ₹${decimalAmount(total)}.',
+                    'तय समय तक पुष्टि न हुई तो यह विज़िट अपने आप रद्द होगी और ₹${decimalAmount(total)} वापस करने की प्रक्रिया शुरू होगी।')
+                : t('We’ll keep looking until your visit time.', 'तय समय तक तलाश जारी रहेगी।'),
+                style: CustomerUi.detail.copyWith(color: CustomerUi.ink)),
+            const SizedBox(height: 10),
+            if (reschedule)
+              FilledButton.icon(style: CustomerUi.primary, icon: const Icon(Icons.edit_calendar_outlined, size: 18),
+                onPressed: _busy || _rescheduling ? null : () => _edit(() => rescheduleService(row)),
+                label: Text(t('Reschedule for free', 'मुफ़्त में समय बदलें'))),
+            if (freeVisit)
+              OutlinedButton(onPressed: _busy ? null : () => _edit(() => wholeVisit
                   ? cancelAppointmentGroup(groupId, members) : cancelService(row)),
-                child: Text(t('Cancel without fee', 'बिना शुल्क रद्द करें'))),
+                child: Text(cancelLabel, textAlign: TextAlign.center)),
+          ],
+          Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6, children: [
+            if (overview && !waiting)
+              TextButton(onPressed: id == null || _busy ? null : () => _edit(() => _recordChoice(
+                  '/api/v1/bookings/$id/continue-waiting/', {'scheduled_at': row['scheduled_at']},
+                  t('We’ll keep looking until $time.', '$time तक तलाश जारी रहेगी।'))),
+                child: Text(t('Continue waiting', 'इंतज़ार जारी रखें'))),
             if (!helped)
               TextButton(onPressed: id == null || _busy || _requestingHelp.contains(id) ? null : () => _requestHelp(id),
-                child: Text(t('Ask for help', 'सहायता माँगें'))),
+                child: Text(t('Ask for help', 'सहायता माँगें'), style: CustomerUi.detail)),
           ]),
         ],
       )),
@@ -1819,6 +1894,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             if (_section == 0) ...[
               const SizedBox(height: 12),
               BookingAmounts(visibleOrder, onBill: () => _go(2)),
+              if (moneyRows(visibleOrder['refunds']).isNotEmpty)
+                OutlinedButton.icon(onPressed: () => _go(2),
+                  icon: const Icon(Icons.undo_rounded, size: 18),
+                  label: Text(t('Track refund', 'रिफ़ंड देखें'))),
               if (visits.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 Text(closed ? t('Service record', 'सेवा रिकॉर्ड') : visits.length == 1
@@ -1840,6 +1919,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
               _visitDetails(visits)
             else
               OrderMoneyPanel(visibleOrder,
+                onConfirm: _busy ? null : _confirmReceipt, onSupport: _busy ? null : _refundHelp,
                 visits: groups.length > 1 && !expired && !cancelled ? _visitBalances(groups, rows) : null,
                 onStatement: () => showOrderStatement(context, visibleOrder)),
             const SizedBox(height: 8),
@@ -2272,7 +2352,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     );
   }
 
-  Widget _refundRow(Map<String, dynamic> refund) => RefundRecord(refund);
+  Widget _refundRow(Map<String, dynamic> refund) => RefundRecord(refund,
+      onConfirm: _busy ? null : _confirmReceipt, onSupport: _busy ? null : _refundHelp);
 
 }
 

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -6,6 +6,7 @@ from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.models import Permission
 from django.test import RequestFactory, TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.accounts.models import Address, User
 from apps.bookings.models import Booking, BookingDispute, BookingExtraWork, DispatchConfiguration, Order, OrderItem
@@ -13,6 +14,7 @@ from apps.catalog.models import Category, Service
 from apps.core.models import City, Zone
 from apps.notifications.models import Notification
 from apps.payments.admin import PaymentRefundAdmin, RefundFinanceReviewAdminForm
+from apps.payments.customer_money import customer_refund
 from apps.payments.models import Payment, PaymentRefund, RefundFinanceReview
 from apps.payments.refunds import (
     _line_stage_amount,
@@ -85,6 +87,59 @@ class RefundRetrySafetyTests(TestCase):
             status=PaymentRefund.Status.PENDING,
         )
 
+
+    def test_refund_window_restarts_at_processing_and_credit_needs_the_customer(self):
+        # Friday evening UTC, already Saturday in India.
+        submitted = datetime(2026, 12, 4, 21, tzinfo=dt_timezone.utc)
+        self.refund.gateway_submitted_at = submitted
+        self.refund.gateway_refund_id = "rfnd_test"
+        self.refund.gateway_component_status = PaymentRefund.ComponentStatus.SUBMITTED
+        self.refund.save()
+        url = f"/api/v1/payments/refunds/{self.refund.pk}/received/"
+        client = APIClient()
+        client.force_authenticate(self.customer)
+        data = customer_refund(self.refund)
+        self.assertEqual(data["online_step"], "initiated")
+        self.assertEqual(data["expected_credit_from"], "2026-12-16")
+        self.assertEqual(data["expected_credit_by"], "2026-12-22")
+        self.assertEqual(client.post(url, {"received": True}, format="json").status_code, 409)
+        self.refund.gateway_processed_at = submitted + timedelta(days=3)
+        self.refund.gateway_component_status = PaymentRefund.ComponentStatus.PROCESSED
+        self.refund.status = PaymentRefund.Status.PROCESSED
+        self.refund.save()
+        data = customer_refund(self.refund)
+        self.assertEqual(data["online_step"], "bank_processing")
+        self.assertEqual(data["expected_credit_from"], "2026-12-15")
+        self.assertEqual(data["expected_credit_by"], "2026-12-17")
+        self.assertIsNone(data["customer_received_at"])
+        client.force_authenticate(self.staff_user)
+        self.assertEqual(client.post(url, {"received": True}, format="json").status_code, 404)
+        client.force_authenticate(self.customer)
+        self.assertEqual(client.post(url, {"received": False}, format="json").status_code, 400)
+        first = client.post(url, {"received": True}, format="json")
+        again = client.post(url, {"received": True}, format="json")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(first.data["customer_received_at"], again.data["customer_received_at"])
+        self.assertEqual(first.data["online_step"], "credited")
+        self.assertIsNone(first.data["expected_credit_by"])
+        self.refund.refresh_from_db()
+        self.assertEqual(self.refund.status, PaymentRefund.Status.PROCESSED)
+        self.assertEqual(self.refund.gateway_amount, Decimal("1000.00"))
+        self.assertEqual(self.refund.gateway_processed_at, submitted + timedelta(days=3))
+        self.assertEqual(PaymentRefund.objects.count(), 1)
+
+    def test_no_bank_credit_action_for_review_or_wallet_only(self):
+        self.refund.gateway_refund_id = "rfnd_review"
+        for state in (PaymentRefund.ComponentStatus.FAILED, PaymentRefund.ComponentStatus.UNCERTAIN):
+            self.refund.gateway_component_status = state
+            data = customer_refund(self.refund)
+            self.assertEqual(data["online_step"], "review")
+            self.assertIsNone(data["expected_credit_by"])
+            self.assertFalse(data["can_confirm_receipt"])
+        self.refund.gateway_amount = Decimal("0.00")
+        self.refund.wallet_amount = self.refund.amount
+        self.assertNotIn("online_step", customer_refund(self.refund))
 
     @patch("apps.payments.refunds.razorpay.Client")
     def test_wallet_component_stays_credited_when_gateway_refund_outcome_is_uncertain_then_fails(self, razorpay_client):

@@ -4,17 +4,19 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.notifications.models import Notification
 from apps.payments.models import Payment, PaymentRefund
 from apps.workers.models import WorkerProfile
-from .cancellation import booking_terms
+from .cancellation import availability_still_open, booking_terms
 from .dispatcher import DispatcherService
 from .models import (
     AppointmentGroup, Booking, BookingAssignment, BookingFollowUp as Case, DispatchConfiguration,
     Order, OrderItem, WorkerOffer,
 )
 from .offer_alerts import availability_notice_at
+from .follow_up import close_dispatch, customer_follow_up, record_dispatch_gap, waiting_confirmed
 from .tasks import expire_pending_offers
 from .tests import BookingAPITestMixin
 from .visit_lifecycle import process_booking_requests
@@ -23,7 +25,7 @@ from .visit_lifecycle import process_booking_requests
 class AvailabilityTimingTests(SimpleTestCase):
     def test_advance_and_short_notice_windows(self):
         start = timezone.now()
-        for hours, minutes in [(96, 1530), (36, 720), (24, 120), (6, 120), (1, 30)]:
+        for hours, minutes in [(96, 4320), (36, 720), (25, 60), (24, 120), (6, 120), (1, 30)]:
             with self.subTest(hours=hours):
                 self.assertEqual(availability_notice_at(start, start + timedelta(hours=hours)),
                                  start + timedelta(minutes=minutes))
@@ -124,6 +126,75 @@ class VisitLifecycleTests(BookingAPITestMixin, TestCase):
         self.assertEqual(booking_terms(second)["late_fee_percent"], 0)
         self.assertEqual(self.booking.status, Booking.Status.PENDING)
         self.assertFalse(Case.objects.filter(kind=Case.Kind.REFUND).exists())
+
+        client = APIClient()
+        client.force_authenticate(self.customer)
+        url = f"/api/v1/bookings/{self.booking.pk}/continue-waiting/"
+        self.assertEqual(client.post(url, {"scheduled_at": slot.isoformat()}, format="json").status_code, 200)
+        self.assertTrue(waiting_confirmed(self.booking))
+        self.assertTrue(waiting_confirmed(second))
+        self.assertEqual(booking_terms(second)["late_fee_percent"], 0)
+        self.assertTrue(availability_still_open([self.booking, second], slot.isoformat()))
+        self.assertFalse(availability_still_open([self.booking], (slot + timedelta(hours=1)).isoformat()))
+        second.status = Booking.Status.ASSIGNED
+        self.assertFalse(availability_still_open([self.booking, second], slot.isoformat()))
+
+    def test_notice_without_any_worker_offer_includes_only_captured_advances(self):
+        self.offer.delete()
+        self.payment.status = Payment.Status.PENDING
+        self.payment.save(update_fields=["status"])
+        with patch("django.utils.timezone.now", return_value=self.now + timedelta(days=3)):
+            process_booking_requests()
+            self.assertFalse(Case.objects.exists())
+        self.payment.status = Payment.Status.PAID
+        self.payment.save(update_fields=["status"])
+        for minute, expected in [(4319, 0), (4320, 1), (4321, 1)]:
+            with patch("django.utils.timezone.now", return_value=self.now + timedelta(minutes=minute)):
+                process_booking_requests()
+            self.assertEqual(Notification.objects.filter(
+                user=self.customer, data__notification_kind="booking_availability",
+            ).count(), expected)
+        self.assertTrue(booking_terms(self.booking)["fee_waived"])
+
+    def test_continue_waiting_is_slot_scoped_and_does_not_extend_or_charge(self):
+        self.tick(4320)
+        url = f"/api/v1/bookings/{self.booking.pk}/continue-waiting/"
+        client = APIClient()
+        slot = self.booking.scheduled_at
+        payload = {"scheduled_at": slot.isoformat()}
+        client.force_authenticate(self.worker.user)
+        self.assertEqual(client.post(url, payload, format="json").status_code, 404)
+        client.force_authenticate(self.customer)
+        stale = {"scheduled_at": (slot + timedelta(hours=1)).isoformat()}
+        self.assertEqual(client.post(url, stale, format="json").status_code, 409)
+        self.assertFalse(waiting_confirmed(self.booking))
+        self.assertEqual(client.post(url, payload, format="json").status_code, 200)
+        before = Case.objects.get(booking=self.booking).waiting_confirmed_at
+        self.assertIsNotNone(before)
+        self.assertEqual(client.post(url, payload, format="json").status_code, 200)
+        self.assertEqual(Case.objects.get(booking=self.booking).waiting_confirmed_at, before)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.scheduled_at, slot)
+        self.assertTrue(booking_terms(self.booking)["fee_waived"])
+        self.assertFalse(PaymentRefund.objects.exists())
+        self.tick(5760)
+        self.assertTrue(self.booking.service_expired)
+        self.assertFalse(waiting_confirmed(self.booking))
+        self.assertEqual(client.post(url, payload, format="json").status_code, 409)
+        self.assertEqual(Case.objects.filter(kind=Case.Kind.REFUND).count(), 1)
+
+    def test_reopened_availability_has_no_previous_waiting_choice(self):
+        self.tick(4320)
+        Case.objects.filter(booking=self.booking).update(
+            waiting_confirmed_at=self.now, customer_requested_at=self.now,
+        )
+        close_dispatch([self.booking.pk])
+        self.booking.scheduled_at += timedelta(days=1)
+        self.booking.save(update_fields=["scheduled_at"])
+        with patch("django.utils.timezone.now", return_value=self.booking.scheduled_at - timedelta(days=1)):
+            record_dispatch_gap(self.booking, self.order, first_offer=self.now)
+        self.assertFalse(waiting_confirmed(self.booking))
+        self.assertEqual(customer_follow_up(self.booking, advance_paid=True), "no_match")
 
     def test_expiry_is_idempotent_and_only_affects_the_missed_visit(self):
         other = self.make_booking(self.now + timedelta(days=6))

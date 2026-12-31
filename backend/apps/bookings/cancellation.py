@@ -1,6 +1,8 @@
 """Pricing terms shown at checkout and reused when a cancellation is processed."""
 from datetime import timedelta
 
+from django.utils.dateparse import parse_datetime
+
 from apps.bookings.models import DispatchConfiguration
 
 
@@ -22,6 +24,17 @@ def limited_availability(booking):
             and not hasattr(booking, "assignment")
             and any(case.kind == Case.Kind.DISPATCH and case.state != Case.State.DONE
                     and case.reason == "no_match" for case in booking.follow_ups.all()))
+
+
+def availability_still_open(bookings, original_slot):
+    """A fee of zero alone cannot tell us whether a worker has since accepted."""
+    if original_slot is None:
+        return True  # Regular cancellation/reschedule, or an earlier client.
+    try:
+        slot = parse_datetime(str(original_slot))
+    except ValueError:
+        return False
+    return bool(slot and all(b.scheduled_at == slot and limited_availability(b) for b in bookings))
 
 
 def booking_terms(booking, *, fallback=None):
