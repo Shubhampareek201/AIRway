@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:airway/features/worker/presentation/widgets/extra_service_sheet.dart';
+
 import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -479,82 +481,55 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
   }
 
-  Future<void> _proposeExtraWork() async {
-    final job = _jobDetail;
-    if (job == null || job.status != BookingStatus.inProgress || _isActionInProgress) return;
-    final reasonController = TextEditingController();
-    final descriptionController = TextEditingController();
-    final priceController = TextEditingController();
-    final quantityController = TextEditingController(text: '1');
-    final durationController = TextEditingController(text: '0');
-    final proposal = await showDialog<Map<String, String>>(
+  Future<void> _withdrawExtraWork(int bookingId, int proposalId) async {
+    if (_isActionInProgress) return;
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Request additional work'),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('Explain why the additional work is needed and enter its price. The customer must approve it before any extra charge is made.'),
-            const SizedBox(height: 12),
-            TextField(controller: reasonController, maxLength: 500, maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Reason', border: OutlineInputBorder())),
-            const SizedBox(height: 8),
-            TextField(controller: descriptionController, maxLength: 250,
-              decoration: const InputDecoration(labelText: 'Additional work item', border: OutlineInputBorder())),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(child: TextField(controller: quantityController, keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: priceController, keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Unit price (₹)', border: OutlineInputBorder()))),
-            ]),
-            const SizedBox(height: 8),
-            TextField(controller: durationController, keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Extra time (minutes)', border: OutlineInputBorder())),
-          ]),
-        ),
+      builder: (dialog) => AlertDialog(
+        title: const Text('Withdraw this proposal?'),
+        content: const Text('The original visit stays booked. You can send a corrected quote.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-          FilledButton(onPressed: () {
-            final reason = reasonController.text.trim();
-            final description = descriptionController.text.trim();
-            final quantity = int.tryParse(quantityController.text.trim());
-            final price = double.tryParse(priceController.text.trim());
-            final duration = int.tryParse(durationController.text.trim());
-            if (reason.isEmpty || description.isEmpty || quantity == null || quantity < 1 ||
-                price == null || !price.isFinite || price <= 0 ||
-                duration == null || duration < 0 || duration > 600) {
-              ScaffoldMessenger.of(dialogContext).showSnackBar(
-                const SnackBar(content: Text('Enter a reason, item, valid quantity, positive price and extra time between 0 and 600 minutes.')),
-              );
-              return;
-            }
-            Navigator.pop(dialogContext, {
-              'reason': reason,
-              'description': description,
-              'quantity': quantity.toString(),
-              'unit_price': price.toStringAsFixed(2),
-              'duration': duration.toString(),
-            });
-          }, child: const Text('Send for approval')),
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Keep')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Withdraw')),
         ],
       ),
     );
-    reasonController.dispose();
-    descriptionController.dispose();
-    priceController.dispose();
-    quantityController.dispose();
-    durationController.dispose();
+    if (confirmed != true || !mounted || _isActionInProgress) return;
+    setState(() => _isActionInProgress = true);
+    try {
+      await WorkerApi.withdrawExtraWork(bookingId, proposalId);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not withdraw. Check the latest customer decision.'),
+        ));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isActionInProgress = false);
+        await _loadAssignedJob();
+      }
+    }
+  }
+
+  Future<void> _proposeExtraWork() async {
+    final job = _jobDetail;
+    if (job == null || job.status != BookingStatus.inProgress || _isActionInProgress) return;
+    final proposal = await showModalBottomSheet<VisitExtras>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (_) => const ExtraServiceSheet(),
+    );
     if (proposal == null || !mounted) return;
     setState(() => _isActionInProgress = true);
     try {
       final extraWork = await WorkerApi.proposeExtraWork(
         job.bookingId,
-        reason: proposal['reason']!,
-        description: proposal['description']!,
-        quantity: int.parse(proposal['quantity']!),
-        unitPrice: proposal['unit_price']!,
-        additionalDurationMinutes: int.parse(proposal['duration']!),
+        reason: proposal.reason,
+        items: proposal.items,
+        additionalDurationMinutes: proposal.minutes,
       );
       await _loadAssignedJob();
       if (!mounted) return;
@@ -896,7 +871,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
   }
 
   Widget _buildExtraWorkCard(WorkerAssignmentDetail job) {
-    final canPropose = job.status == BookingStatus.inProgress;
+    final hold = extraWorkHold(job.extraWorkRequests);
+    final canPropose = job.status == BookingStatus.inProgress && hold == null;
     if (!canPropose && job.extraWorkRequests.isEmpty) return const SizedBox.shrink();
     return Card(
       color: Colors.white,
@@ -961,7 +937,9 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               final paymentLabel = paymentStatus == 'paid'
                   ? 'Paid'
                   : paymentStatus == 'pending'
-                      ? 'Payment pending'
+                      ? request['payment_choice'] == 'add_to_balance'
+                          ? 'Included in final payment after OTP'
+                          : 'Online payment due before completion'
                       : '';
               final items = (request['line_items'] as List? ?? [])
                   .whereType<Map>()
@@ -1024,6 +1002,16 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                             style: const TextStyle(fontSize: 12, color: WorkerLook.muted),
                           ),
                         ),
+                      if (status == 'approved' && workerPaise(request['worker_payout_amount']) != null)
+                        Text('Your share after settlement · ${workerMoney(workerPaise(request['worker_payout_amount']))}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                      if (job.status == BookingStatus.inProgress && status == 'pending_customer' && request['id'] is int)
+                        TextButton.icon(
+                          onPressed: _isActionInProgress ? null
+                              : () => _withdrawExtraWork(job.bookingId, request['id'] as int),
+                          icon: const Icon(Icons.undo_rounded, size: 17),
+                          label: const Text('Withdraw proposal'),
+                        ),
                       if (paymentLabel.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
@@ -1045,7 +1033,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             SizedBox(width: double.infinity, child: FilledButton.icon(
               onPressed: _isActionInProgress ? null : _proposeExtraWork,
               icon: const Icon(Icons.add_task_rounded),
-              label: const Text('Request customer approval'),
+              label: const Text('Add a service'),
             )),
           ],
         ]),
@@ -2024,6 +2012,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     }
 
     if (status == BookingStatus.inProgress) {
+      final hold = extraWorkHold(job.extraWorkRequests);
+      if (hold != null) {
+        return OutlinedButton.icon(
+          onPressed: _isActionInProgress ? null : _loadAssignedJob,
+          icon: const Icon(Icons.refresh, semanticLabel: 'Refresh'),
+          label: Text(hold, textAlign: TextAlign.center),
+        );
+      }
       final ready = job.workEvidence.any((row) => row['stage'] == 'after');
       final t = AirwayText.tr;
       return FilledButton.icon(

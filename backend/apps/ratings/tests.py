@@ -249,6 +249,10 @@ class RatingSecurityAndFlowAPITest(APITestCase):
         self.worker_profile.refresh_from_db()
         self.assertEqual(float(self.worker_profile.rating_avg), 5.0)
         self.assertEqual(self.worker_profile.rating_count, 1)
+        from apps.workers.serializers import WorkerProfileSerializer
+        profile = WorkerProfileSerializer(self.worker_profile).data
+        self.assertEqual(profile["rating_count"], 1)
+        self.assertEqual(profile["rating_breakdown"], [0, 0, 0, 0, 1])
 
     def test_assigned_worker_can_rate_customer(self):
         self.client.force_authenticate(self.worker_user)

@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/airway_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -91,7 +92,8 @@ class BookingHeadline extends StatelessWidget {
     padding: const EdgeInsets.all(17),
     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
-        Icon(icon, color: Colors.white, size: 19),
+        if (icon == Icons.person_search_outlined) const MatchingIcon()
+        else Icon(icon, color: Colors.white, size: 19),
         const SizedBox(width: 8),
         Expanded(child: Text(eyebrow, style: CustomerUi.detail.copyWith(
             color: Colors.white, fontWeight: FontWeight.w600))),

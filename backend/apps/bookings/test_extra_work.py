@@ -314,3 +314,95 @@ class ExtraWorkAPITest(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_multiple_services_use_exact_prices_and_block_edits_after_code(self):
+        from apps.bookings.models import BookingCompletionOTP
+
+        self.client.force_authenticate(user=self.worker_user)
+        url = f"/api/v1/workers/jobs/{self.booking.pk}/extra-work/"
+        data = {"reason": "Additional rooms", "line_items": [
+            {"description": "Balcony", "quantity": 2, "unit_price": "60.25"},
+            {"description": "Window", "quantity": 1, "unit_price": "79.50"},
+        ]}
+        for invalid in ({"unit_price": "42.555"}, {"quantity": 1.5}, {"quantity": True}, {"unit_price": "NaN"}):
+            request = {**data, "line_items": [{**data["line_items"][0], **invalid}]}
+            self.assertEqual(self.client.post(url, request, format="json").status_code, 400)
+        code = BookingCompletionOTP.objects.create(
+            booking=self.booking, code_hash="unused", last_sent_at=timezone.now(),
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 409)
+        code.expires_at = timezone.now() - timedelta(seconds=1)
+        code.save()
+        response = self.client.post(url, data, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["subtotal"], "200.00")
+        self.assertEqual(response.data["total_amount"], "236.00")
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 409)
+
+    def test_approval_requires_open_balance_or_separate_payment(self):
+        proposal = self._proposal()
+        self.client.force_authenticate(user=self.customer)
+        url = f"/api/v1/bookings/extra-work/{proposal.pk}/decision/"
+        data = {"decision": "approve", "payment_choice": "add_to_balance"}
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 409)
+        self.order.metadata = {"payment_allocation_v1": {"balance_total": "700.00"}}
+        self.order.save()
+        response = self.client.post(url, data, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 409)
+
+    def test_completion_waits_for_decision_and_separate_payment_only(self):
+        from apps.bookings.models import BookingWorkEvidence
+
+        self.client.force_authenticate(user=self.worker_user)
+        BookingWorkEvidence.objects.create(
+            booking=self.booking, worker=self.worker, stage="after", image_path="test/finish.jpg",
+        )
+        url = f"/api/v1/workers/jobs/{self.booking.assignment.pk}/complete/"
+        proposal = self._proposal()
+        for body in ({}, {"otp": "0000"}):
+            result = self.client.post(url, body, format="json")
+            self.assertEqual(result.status_code, 409, result.data)
+            self.assertIn("approve or decline", result.data["detail"])
+        proposal.status = BookingExtraWork.Status.APPROVED
+        proposal.payment_choice = "separate"
+        proposal.payment_status = "pending"
+        proposal.save()
+        self.assertEqual(self.client.post(url, {}, format="json").status_code, 409)
+        proposal.payment_status = "paid"
+        proposal.save()
+        final = self._proposal()
+        final.status = BookingExtraWork.Status.APPROVED
+        final.payment_choice = "add_to_balance"
+        final.payment_status = "pending"
+        final.save()
+        expired = self._proposal()
+        expired.expires_at = timezone.now() - timedelta(minutes=2)
+        expired.save()
+        issue = self.client.post(url, {}, format="json")
+        self.assertEqual(issue.status_code, 200, issue.data)
+        self.assertTrue(issue.data["otp_required"])
+        expired.refresh_from_db()
+        self.assertEqual(expired.status, BookingExtraWork.Status.EXPIRED)
+
+    def test_worker_can_retract_only_the_exact_undecided_proposal(self):
+        self.client.force_authenticate(user=self.worker_user)
+        url = f"/api/v1/workers/jobs/{self.booking.pk}/extra-work/"
+        original = self._proposal()
+        data = {"action": "withdraw", "proposal_id": original.pk}
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 200)
+        original.refresh_from_db()
+        self.assertEqual(original.status, "cancelled")
+        replacement = self._proposal()
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 200)
+        replacement.refresh_from_db()
+        self.assertEqual(replacement.status, "pending_customer")
+        replacement.status = "approved"
+        replacement.save()
+        data["proposal_id"] = replacement.pk
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 409)
+        self.client.force_authenticate(user=self.customer)
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 404)
+        replacement.refresh_from_db()
+        self.assertEqual(replacement.status, "approved")

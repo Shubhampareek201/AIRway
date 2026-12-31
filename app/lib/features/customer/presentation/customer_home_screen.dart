@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/airway_motion.dart';
 import 'package:airway/features/catalog/data/service_search.dart';
 import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/core/widgets/customer_ui.dart';
@@ -968,6 +969,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                 )),
           ),
           child: NavigationBar(
+          animationDuration: AirMotion.time(context, 235),
             height: narrow ? 68 : 62,
             elevation: 0,
             backgroundColor: Colors.white,
@@ -976,7 +978,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
             selectedIndex: _tab,
             labelBehavior: narrow ? NavigationDestinationLabelBehavior.onlyShowSelected
                 : NavigationDestinationLabelBehavior.alwaysShow,
-            onDestinationSelected: _selectTab,
+            onDestinationSelected: (index) {
+            if (index != _tab) AirMotion.selection(context);
+            _selectTab(index);
+          },
             destinations: [
               NavigationDestination(
                 icon: const Icon(Icons.home_outlined),
@@ -1228,6 +1233,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                   ),
                   _recentStrip(List.of(_recentViews)),
                 ],
+                _sectionTitle(t('Quick access', 'ज़रूरी विकल्प')),
+                _homeShortcuts(),
                 _referralCard(),
               ],
             ],
@@ -1723,6 +1730,42 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     );
   });
 
+  Widget _homeShortcuts() {
+    final t = AirwayText.tr;
+    Future<void> open(Widget page) => Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => page));
+    void payments() => open(const PaymentOptionsScreen());
+    final shortcuts = <(IconData, String, VoidCallback)>[
+      (Icons.favorite_border_rounded, t('Saved services', 'पसंदीदा सेवाएँ'), () async {
+        await open(FavoriteServicesScreen(addressId: _addressId));
+        if (mounted) await _loadFavorites();
+      }),
+      (Icons.receipt_long_rounded, t('Bills & refunds', 'बिल और रिफ़ंड'), payments),
+      (Icons.location_on_outlined, t('Addresses', 'पते'), _selectAddress),
+      (Icons.support_agent_rounded, t('Get help', 'सहायता लें'), () => open(HelpSupportScreen(
+        onPrimaryAction: () => _selectTab(2), onSecondaryAction: payments))),
+    ];
+    return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 14), child: LayoutBuilder(
+      builder: (context, box) {
+        final wideText = MediaQuery.textScalerOf(context).scale(13) > 17;
+        final columns = box.maxWidth > 700 ? 4 : wideText || box.maxWidth < 284 ? 1 : 2;
+        return Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final entry in shortcuts)
+            SizedBox(width: (box.maxWidth - (columns - 1) * 8) / columns,
+              child: AirLift(child: Material(color: _Ui.soft, borderRadius: BorderRadius.circular(14), clipBehavior: Clip.antiAlias,
+                child: InkWell(onTap: entry.$3, child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 14),
+                  child: Row(children: [
+                    Icon(entry.$1, size: 19, color: _Ui.green),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(entry.$2, style: _Ui.small.copyWith(fontWeight: FontWeight.w600, color: _Ui.ink))),
+                  ]),
+                ))))),
+        ]);
+      },
+    ));
+  }
+
   Widget _referralCard() => Padding(
     padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
     child: Material(
@@ -1861,7 +1904,7 @@ class _PulseBlockState extends State<_PulseBlock>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (AirMotion.reduced(context)) {
       _animation.stop();
     } else if (!_animation.isAnimating) {
       _animation.repeat(reverse: true);
@@ -1876,7 +1919,7 @@ class _PulseBlockState extends State<_PulseBlock>
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (AirMotion.reduced(context)) {
       return Container(
         height: widget.height,
         decoration: BoxDecoration(color: _Ui.pale, borderRadius: BorderRadius.circular(20)),
@@ -1986,7 +2029,7 @@ class _ServiceMatchesState extends State<_ServiceMatches> {
         child: Row(children: [
           ClipRRect(borderRadius: BorderRadius.circular(13),
             child: SizedBox.square(dimension: 54,
-              child: _HomeImage(url: _serviceImage(item), title: item.categoryRootName))),
+              child: _HomeImage(url: _serviceImage(item), title: item.categoryRootName, service: item))),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(item.displayTitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: CustomerUi.title),

@@ -70,6 +70,9 @@ class WorkerProfile {
   final bool hasBasePin;
   final bool isOnline;
   final double? ratingAvg;
+  final int ratingCount;
+  final List<int> ratingBreakdown;
+  bool get hasRatings => ratingCount > 0 && (ratingAvg ?? 0) > 0;
   final int? experienceYears;
   final String? rejectionReason;
   final String? qualification;
@@ -93,6 +96,8 @@ class WorkerProfile {
     this.hasBasePin = false,
     required this.isOnline,
     this.ratingAvg,
+    this.ratingCount = 0,
+    this.ratingBreakdown = const [],
     this.experienceYears,
     this.rejectionReason,
     this.qualification,
@@ -118,6 +123,9 @@ class WorkerProfile {
       hasBasePin: map['latitude'] != null && map['longitude'] != null,
       isOnline: _workerBool(map['is_online']),
       ratingAvg: _parseWorkerRating(map['rating_avg']),
+      ratingCount: int.tryParse('${map['rating_count']}') ?? 0,
+      ratingBreakdown: map['rating_breakdown'] is List
+          ? [for (final n in map['rating_breakdown']) int.tryParse('$n') ?? 0] : const [],
       experienceYears: map['experience_years'] as int?,
       rejectionReason: map['rejection_reason'] as String?,
       qualification: map['qualification'] as String?,

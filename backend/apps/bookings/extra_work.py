@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import timedelta
 
@@ -10,7 +11,7 @@ from rest_framework.views import APIView
 
 from apps.notifications.models import Notification
 
-from apps.bookings.models import Booking, BookingAssignment, BookingExtraWork
+from apps.bookings.models import Booking, BookingAssignment, BookingCompletionOTP, BookingExtraWork, Order
 from apps.workers.models import WorkerProfile
 
 
@@ -147,6 +148,52 @@ def _notify_extra_work(user, *, title, body, proposal, event):
         )
 
 
+def completion_extra_block(booking):
+    """Call with the visit locked, before issuing OR verifying its final code."""
+    now = timezone.now()
+    pending = booking.extra_work_requests.filter(status=BookingExtraWork.Status.PENDING_CUSTOMER)
+    pending.filter(expires_at__lte=now).update(
+        status=BookingExtraWork.Status.EXPIRED, responded_at=now, updated_at=now,
+    )
+    if pending.exists():
+        return "Ask the customer to approve or decline additional work before completion."
+    if booking.extra_work_requests.filter(
+        status=BookingExtraWork.Status.APPROVED,
+        payment_choice=BookingExtraWork.PaymentChoice.SEPARATE,
+        payment_status="pending",
+    ).exists():
+        return "The customer needs to pay for the separate work online before completion."
+    return None
+
+
+def _payable_order(booking):
+    item = getattr(booking, "order_item", None)
+    if item and item.order.currency == "INR" and item.order.status != Order.Status.CANCELLED:
+        return item.order
+    return None
+
+
+def _can_add_to_balance(booking, order):
+    from django.db.models import Q
+    from apps.payments.models import Payment
+
+    if (not (order.metadata or {}).get("payment_allocation_v1")
+            or booking.booking_mode == Booking.BookingMode.INSPECTION
+            or booking.service.pricing_type == "quote"):
+        return False
+    return not Payment.objects.filter(
+        Q(appointment_group_id=booking.appointment_group_id) | Q(appointment_group__isnull=True),
+        order=order, stage__in=[Payment.Stage.LEGACY, Payment.Stage.BALANCE],
+        status__in=[Payment.Status.PAID, Payment.Status.PENDING, Payment.Status.REFUNDED],
+    ).exists()
+
+
+def _whole_number(value):
+    if isinstance(value, bool) or not str(value).isascii() or not str(value).isdigit():
+        raise ValueError
+    return int(value)
+
+
 class WorkerExtraWorkProposalView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -170,21 +217,43 @@ class WorkerExtraWorkProposalView(APIView):
         if booking.status != Booking.Status.IN_PROGRESS:
             return Response({"detail": "Extra work can only be proposed after the job has started."}, status=status.HTTP_409_CONFLICT)
 
-        # Expired pending rows must stop blocking a worker from submitting a
-        # fresh request. The conditional unique constraint remains the final
-        # concurrency guard for genuinely active proposals.
-        now = timezone.now()
-        BookingExtraWork.objects.filter(
-            booking=booking,
-            status=BookingExtraWork.Status.PENDING_CUSTOMER,
-            expires_at__lte=now,
-        ).update(
-            status=BookingExtraWork.Status.EXPIRED,
-            responded_at=now,
-            updated_at=now,
-        )
+        if request.data.get("action") == "withdraw":
+            # Use the immutable ID, never "latest". A delayed retry must not
+            # cancel a replacement proposal or an already accepted charge.
+            proposal_id = request.data.get("proposal_id")
+            if type(proposal_id) is not int or not 0 < proposal_id < 2**63:
+                return Response({"detail": "Select the pending proposal."}, status=400)
+            proposal = booking.extra_work_requests.select_for_update().filter(
+                worker=worker, pk=proposal_id,
+            ).first()
+            if not proposal:
+                return Response({"detail": "Proposal not found."}, status=404)
+            if proposal.status == BookingExtraWork.Status.CANCELLED:
+                return Response(_extra_work_payload(proposal, include_worker_payout=True))
+            now = timezone.now()
+            if (proposal.status != BookingExtraWork.Status.PENDING_CUSTOMER
+                    or (proposal.expires_at and proposal.expires_at <= now)):
+                return Response({"detail": "Only a pending request can be withdrawn."}, status=409)
+            proposal.status = BookingExtraWork.Status.CANCELLED
+            proposal.responded_at = now
+            proposal.save(update_fields=["status", "responded_at", "updated_at"])
+            _notify_extra_work(
+                booking.customer, title="Additional work request withdrawn",
+                body="Your professional withdrew the proposal. Nothing was added to your bill.",
+                proposal=proposal, event="withdrawn",
+            )
+            return Response(_extra_work_payload(proposal, include_worker_payout=True))
 
-        reason = str(request.data.get("reason", "")).strip()
+        if not _payable_order(booking):
+            return Response({"detail": "This visit has no payable order. Contact support."}, status=409)
+        if BookingCompletionOTP.objects.filter(booking=booking, expires_at__gt=timezone.now()).exists():
+            return Response({"detail": "A completion code is active. Wait for it to expire before changing the bill."}, status=409)
+        block = completion_extra_block(booking)
+        if block:
+            return Response({"detail": block}, status=409)
+
+        reason = request.data.get("reason")
+        reason = reason.strip() if isinstance(reason, str) else ""
         raw_items = request.data.get("line_items")
         if not reason or len(reason) > 500 or not isinstance(raw_items, list) or not raw_items:
             return Response({"detail": "A reason and at least one item are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -197,9 +266,13 @@ class WorkerExtraWorkProposalView(APIView):
             for row in raw_items:
                 if not isinstance(row, dict):
                     raise ValueError
-                description = str(row.get("description", "")).strip()
-                quantity = int(row.get("quantity", 1))
-                unit_price = Decimal(str(row.get("unit_price", ""))).quantize(Decimal("0.01"))
+                description = row.get("description")
+                description = description.strip() if isinstance(description, str) else ""
+                quantity = _whole_number(row.get("quantity", 1))
+                price_text = str(row.get("unit_price", ""))
+                if not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,2})?", price_text):
+                    raise ValueError
+                unit_price = Decimal(price_text).quantize(Decimal("0.01"))
                 if not description or len(description) > 250 or quantity < 1 or quantity > 100 or unit_price <= 0 or not unit_price.is_finite():
                     raise ValueError
                 line_total = (unit_price * quantity).quantize(Decimal("0.01"))
@@ -225,7 +298,7 @@ class WorkerExtraWorkProposalView(APIView):
         total_amount = subtotal + tax_amount
 
         try:
-            duration = int(request.data.get("additional_duration_minutes", 0))
+            duration = _whole_number(request.data.get("additional_duration_minutes", 0))
             if duration < 0 or duration > 600:
                 raise ValueError
         except (TypeError, ValueError):
@@ -288,11 +361,13 @@ class CustomerExtraWorkDecisionView(APIView):
 
     @transaction.atomic
     def post(self, request, extra_work_id):
-        try:
-            proposal = BookingExtraWork.objects.select_for_update().select_related("booking").get(
-                pk=extra_work_id, booking__customer=request.user
-            )
-        except BookingExtraWork.DoesNotExist:
+        # Match completion's lock order so a concurrent decision cannot race the final code.
+        booking_id = BookingExtraWork.objects.filter(
+            pk=extra_work_id, booking__customer=request.user,
+        ).values_list("booking_id", flat=True).first()
+        booking = Booking.objects.select_for_update().filter(pk=booking_id, customer=request.user).first()
+        proposal = BookingExtraWork.objects.select_for_update().filter(pk=extra_work_id, booking=booking).first()
+        if not booking or not proposal:
             return Response({"detail": "Extra-work proposal not found."}, status=status.HTTP_404_NOT_FOUND)
 
         if proposal.status != BookingExtraWork.Status.PENDING_CUSTOMER:
@@ -307,7 +382,6 @@ class CustomerExtraWorkDecisionView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        booking = Booking.objects.select_for_update().get(pk=proposal.booking_id)
         if booking.status != Booking.Status.IN_PROGRESS:
             return Response({"detail": "The appointment is no longer in progress; this proposal cannot be approved."}, status=status.HTTP_409_CONFLICT)
         decision = request.data.get("decision")
@@ -319,6 +393,11 @@ class CustomerExtraWorkDecisionView(APIView):
             choice = request.data.get("payment_choice")
             if choice not in BookingExtraWork.PaymentChoice.values:
                 return Response({"detail": "Choose separate payment or add to appointment balance."}, status=status.HTTP_400_BAD_REQUEST)
+            order = _payable_order(booking)
+            if not order:
+                return Response({"detail": "This visit has no payable order. Contact support."}, status=409)
+            if choice == BookingExtraWork.PaymentChoice.ADD_TO_BALANCE and not _can_add_to_balance(booking, order):
+                return Response({"detail": "This visit has no open final balance. Choose separate payment."}, status=409)
             proposal.status = BookingExtraWork.Status.APPROVED
             proposal.payment_choice = choice
             proposal.payment_status = "pending"

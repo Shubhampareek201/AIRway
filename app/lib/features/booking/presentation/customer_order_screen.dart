@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/airway_motion.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:airway/core/widgets/customer_ui.dart';
 import 'dart:async';
@@ -359,6 +360,13 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final proposals = (row['extra_work'] as List? ?? []).whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item)).toList();
     if (proposals.isEmpty) return const SizedBox.shrink();
+    final groups = moneyRows(order?['appointment_groups']);
+    final group = groups.where((g) => g['id'] == row['appointment_group_id']).firstOrNull;
+    final due = group != null ? paise(group['balance_due'])
+        : groups.isEmpty ? paise(order?['balance_due']) : 0;
+    final canCombine = order?['is_staged_payment'] == true && due > 0 &&
+        group?['balance_paid'] != true && row['booking_mode'] != 'inspection' &&
+        row['quote'] == null;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const SizedBox(height: 12),
       for (final proposal in proposals)
@@ -378,6 +386,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                 Expanded(child: Text(item['description'].toString() + ' × ' + item['quantity'].toString(), style: const TextStyle(color: ink, fontSize: 12))),
                 Text('₹' + amount(item['line_total']).toStringAsFixed(2), style: const TextStyle(color: ink, fontSize: 12, fontWeight: FontWeight.w700)),
               ])),
+            if (paise(proposal['tax_amount']) > 0)
+              Padding(padding: const EdgeInsets.only(top: 5), child: Text(
+                'Subtotal ${rupees(proposal['subtotal'])}  +  Tax ${rupees(proposal['tax_amount'])}',
+                style: const TextStyle(color: sub, fontSize: 12))),
             if ((proposal['additional_duration_minutes'] as num? ?? 0) > 0)
               Padding(padding: const EdgeInsets.only(top: 5), child: Text('Additional time: ' + proposal['additional_duration_minutes'].toString() + ' minutes', style: const TextStyle(color: sub, fontSize: 12))),
             const SizedBox(height: 8),
@@ -408,10 +420,26 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                     builder: (dialogContext) => AlertDialog(
                       scrollable: true,
                       title: Text('Approve extra work · ${rupees(proposal['total_amount'])}'),
-                      content: Text(WalletPolicy.separate),
+                      content: Column(mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('Additional work  ·  ${rupees(proposal['subtotal'])}'),
+                        Text('Tax  ·  ${rupees(proposal['tax_amount'])}'),
+                        const Divider(),
+                        if (canCombine) ...[
+                          Text('Current visit balance  ·  ₹${decimalAmount(due)}'),
+                          Text('After completion OTP  ·  ₹${decimalAmount(due + paise(proposal['total_amount']))}',
+                            style: const TextStyle(color: accent, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 8),
+                          const Text('Your advance stays the same. Or pay only the extra amount online now.'),
+                        ] else const Text('Pay this extra amount separately online before completion.'),
+                        const SizedBox(height: 8),
+                        Text(WalletPolicy.separate, style: const TextStyle(color: sub, fontSize: 12)),
+                      ]),
                       actions: [
-                        TextButton(onPressed: () => Navigator.pop(dialogContext, 'separate'), child: const Text('Pay separately')),
-                        FilledButton(onPressed: () => Navigator.pop(dialogContext, 'add_to_balance'), child: const Text('Add to final balance')),
+                        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Back')),
+                        TextButton(onPressed: () => Navigator.pop(dialogContext, 'separate'),
+                            child: Text('Pay ${rupees(proposal['total_amount'])} online now')),
+                        if (canCombine) FilledButton(onPressed: () => Navigator.pop(dialogContext, 'add_to_balance'), child: const Text('Add to final balance')),
                       ],
                     ),
                   ).then((choice) { if (choice != null) respondToExtraWork(proposal, 'approve', paymentChoice: choice); }),
@@ -489,7 +517,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            icon: const Icon(Icons.verified_rounded, color: accent, size: 48),
+            icon: const PaymentCheck(),
             title: Text(AirwayText.tr('Payment successful', 'भुगतान सफल')),
             content: Text(
               paidByWallet
@@ -563,7 +591,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            icon: Icon(extraPaid ? Icons.verified_rounded : Icons.hourglass_top_rounded, color: extraPaid ? accent : sub, size: 44),
+            icon: extraPaid ? const PaymentCheck() : const Icon(Icons.hourglass_top_rounded, color: sub, size: 44),
             title: Text(extraPaid ? 'Extra-work payment successful' : 'Extra-work payment not confirmed'),
             content: Text(extraPaid
                 ? 'Your approved additional work payment has been verified.'
@@ -593,14 +621,8 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          icon: Icon(
-            paid
-                ? Icons.verified_rounded
-                : refunded
-                    ? Icons.currency_rupee_rounded
-                    : Icons.hourglass_top_rounded,
-            color: paid ? accent : sub,
-            size: 48,
+          icon: paid ? const PaymentCheck() : Icon(
+            refunded ? Icons.currency_rupee_rounded : Icons.hourglass_top_rounded, color: sub, size: 48,
           ),
           title: Text(title),
           content: Text(message),
@@ -1078,7 +1100,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
       ],
     ),
     body: SafeArea(top: false, child: CustomerUi.frame(
-      loading ? const Center(child: CircularProgressIndicator(color: accent))
+      loading ? const AirSkeleton()
         : error != null ? ListView(children: [
             CustomerMessage(
               icon: Icons.cloud_off_outlined,

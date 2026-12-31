@@ -334,6 +334,7 @@ class BookingApi {
       '/api/v1/bookings/cart/checkout/',
       method: 'POST',
       data: {
+        'vertical': 'services',
         'items': items,
         'schedule_mode': scheduleMode,
         'group_message': groupMessage,

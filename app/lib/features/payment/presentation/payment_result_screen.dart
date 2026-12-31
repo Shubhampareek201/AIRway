@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/airway_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:intl/intl.dart';
@@ -146,14 +147,7 @@ class _PaymentResultScreenState extends State<PaymentResultScreen> {
     );
   }
 
-  Widget _skeleton() => ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const Center(child: CircularProgressIndicator()),
-          const SizedBox(height: 20),
-          _PulseBlock(),
-        ],
-      );
+  Widget _skeleton() => const AirSkeleton();
 
   Widget _buildBody() {
     final result = _paymentResult;
@@ -209,11 +203,9 @@ class _PaymentResultScreenState extends State<PaymentResultScreen> {
       ),
       child: Column(
         children: [
-          Icon(
-            result.status == PaymentStatus.paid ? Icons.check_circle : Icons.schedule,
-            size: 56,
-            color: statusColor,
-          ),
+          if (result.status == PaymentStatus.paid) const PaymentCheck()
+          else Icon(result.status == PaymentStatus.failed ? Icons.error_outline : Icons.schedule,
+              size: 56, color: statusColor),
           const SizedBox(height: 16),
           Text(
             statusText,
@@ -434,35 +426,4 @@ class _Ui {
   static const ink = Color(0xFF201A33);
   static const bg = Color(0xFFF8F7FD);
   static const line = Color(0xFFEAE5F5);
-}
-
-class _PulseBlock extends StatefulWidget {
-  const _PulseBlock();
-  @override
-  State<_PulseBlock> createState() => _$PulseBlockState();
-}
-
-class _$PulseBlockState extends State<_PulseBlock> with SingleTickerProviderStateMixin {
-  late final AnimationController _animation = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _animation.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _animation,
-        builder: (context, child) => Container(
-          height: 200,
-          decoration: BoxDecoration(
-            color: Color.lerp(const Color(0xFFE9E5F3), const Color(0xFFF6F3FA), _animation.value),
-            borderRadius: BorderRadius.circular(22),
-          ),
-        ),
-      );
 }

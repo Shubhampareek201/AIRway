@@ -305,7 +305,7 @@ Future<bool> reviewBankPayout(BuildContext context, WorkerBank bank, String amou
         const SizedBox(height: 14),
         _BankSummary(bank),
         const SizedBox(height: 12),
-        Text(rewards
+        if (!bank.demo) Text(rewards
             ? t('The requested reward balance will go to AIRway for review.', 'रिवॉर्ड निकासी अनुरोध AIRway को समीक्षा के लिए जाएगा।')
             : t('The full balance will be reserved until AIRway reviews your request. Another payout requires an unlock.',
                 'समीक्षा तक पूरी रकम अलग रखी जाएगी। अगले भुगतान के लिए निकासी फिर खुलनी चाहिए।'),
@@ -313,7 +313,9 @@ Future<bool> reviewBankPayout(BuildContext context, WorkerBank bank, String amou
         if (bank.demo) Text(t('Demo only. No money will be transferred.', 'सिर्फ़ डेमो। असली पैसे ट्रांसफ़र नहीं होंगे।'),
             style: WorkerLook.title.copyWith(color: WorkerLook.amber)),
         const SizedBox(height: 18),
-        FilledButton(onPressed: () => Navigator.pop(sheet, true), child: Text(t('Request $amount', '$amount का अनुरोध करें'))),
+        FilledButton(onPressed: () => Navigator.pop(sheet, true), child: Text(bank.demo
+            ? t('Transfer $amount · Demo', '$amount ट्रांसफ़र करें · डेमो')
+            : t('Request $amount', '$amount का अनुरोध करें'))),
         TextButton(onPressed: () => Navigator.pop(sheet, false), child: Text(t('Go back', 'वापस जाएँ'))),
       ]),
     )),

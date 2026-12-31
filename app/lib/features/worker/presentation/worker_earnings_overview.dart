@@ -248,7 +248,7 @@ class _BalanceCard extends StatelessWidget {
                 icon: busy ? const SizedBox.square(dimension: 16,
                     child: CircularProgressIndicator(strokeWidth: 2, color: WorkerLook.green))
                     : const Icon(Icons.north_east_rounded, size: 18),
-                label: Text(busy ? t('Submitting…', 'भेज रहे हैं…') : t('Request payout', 'भुगतान माँगें')),
+                label: Text(busy ? t('Submitting…', 'भेज रहे हैं…') : t('Transfer to bank', 'बैंक में भेजें')),
               )
             else ...[
               if (progress) ...[
@@ -332,6 +332,7 @@ class _LatestRequest extends StatelessWidget {
     final pending = payout.requested;
     final paid = row?['status'] == 'paid';
     final status = pending ? t('Payout requested', 'भुगतान का अनुरोध भेजा')
+        : paid && '${row?['payout_reference']}'.startsWith('DEMO-') ? t('Demo transfer complete', 'डेमो ट्रांसफ़र पूरा')
         : paid ? t('Last payout sent', 'पिछला भुगतान भेजा गया')
         : row?['status'] == 'rejected' ? t('Payout declined', 'भुगतान अनुरोध अस्वीकृत')
         : t('Latest payout request', 'पिछला भुगतान अनुरोध');
@@ -353,6 +354,7 @@ class _LatestRequest extends StatelessWidget {
         Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 14), child: Text(note, style: WorkerLook.small)),
       if (paid && reference.isNotEmpty)
         ExpansionTile(
+          key: PageStorageKey(('transfer-reference', row?['id'] ?? reference)),
           dense: true,
           title: Text(t('Transfer reference', 'भुगतान का रेफ़रेंस'), style: WorkerLook.small),
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

@@ -436,9 +436,20 @@ MINIMUM_WORKER_WITHDRAWAL = Decimal("500.00")
 
 
 @transaction.atomic
-def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_amount=None):
+def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_amount=None,
+                                     instant_demo=False, reviewed_after=None):
     """Reserve every currently available job earning in one worker-initiated request."""
     worker = WorkerProfile.objects.select_for_update().get(pk=worker_id)
+    if instant_demo:
+        from .payout_banks import demo_enabled
+        if not demo_enabled() or not expected_amount or type(reviewed_after) is not int:
+            raise ValidationError("Refresh the demo account and review your balance.")
+        # A retry must not withdraw a later, coincidentally identical balance.
+        previous = WorkerWithdrawalRequest.objects.filter(worker=worker).order_by(
+            "-requested_at", "-pk",
+        ).values_list("pk", flat=True).first()
+        if reviewed_after != (previous or 0):
+            raise ValidationError("Payout history changed. Check the latest transfer first.")
     if worker.withdrawal_locked:
         raise ValidationError("Withdrawal is locked. Please wait for AIRway Admin to unlock your account.")
     if WorkerWithdrawalRequest.objects.filter(
@@ -498,6 +509,10 @@ def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_a
         earning.withdrawal_request = withdrawal
         earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
 
+    if instant_demo:
+        # Only a synthetic, version-checked bank can reach this branch. Reuse the
+        # normal ledger and settle inside the reservation transaction, or roll back.
+        return mark_worker_withdrawal_paid(withdrawal.pk, f"DEMO-JOB-{withdrawal.pk}", paid_by=None)
     worker.withdrawal_locked = True
     worker.save(update_fields=["withdrawal_locked", "updated_at"])
     return withdrawal

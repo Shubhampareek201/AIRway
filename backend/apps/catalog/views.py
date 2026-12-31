@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.accounts.models import Address
 from apps.workers.eligibility import coverage_matrix
 from apps.core.coverage import resolve_address_zone
+from .verticals import ServiceFlow
 from .models import Banner, Category, FormField, Service, VehicleMake, VehicleModel
 from .serializers import BannerSerializer, CategoryTreeSerializer, ServiceSerializer, VehicleMakeSerializer, VehicleModelSerializer
 from .pricing import priced_service_ids
@@ -276,7 +277,7 @@ def _visible_category_ids(service_ids):
     return visible_ids
 
 
-class CategoryListView(generics.ListAPIView):
+class CategoryListView(ServiceFlow, generics.ListAPIView):
     permission_classes = [permissions.AllowAny]
     serializer_class = CategoryTreeSerializer
 
@@ -319,7 +320,7 @@ class CategoryListView(generics.ListAPIView):
         return queryset.prefetch_related("children", "audience_options", "children__audience_options")
 
 
-class ServiceListView(generics.ListAPIView):
+class ServiceListView(ServiceFlow, generics.ListAPIView):
     permission_classes = [permissions.AllowAny]
     serializer_class = ServiceSerializer
 
@@ -372,7 +373,7 @@ class ServiceListView(generics.ListAPIView):
         return queryset
 
 
-class ServiceDetailView(generics.RetrieveAPIView):
+class ServiceDetailView(ServiceFlow, generics.RetrieveAPIView):
     permission_classes = [permissions.AllowAny]
     serializer_class = ServiceSerializer
 
@@ -419,7 +420,7 @@ class ServiceDetailView(generics.RetrieveAPIView):
         return queryset
 
 
-class BannerListView(generics.ListAPIView):
+class BannerListView(ServiceFlow, generics.ListAPIView):
     permission_classes = [permissions.AllowAny]
     serializer_class = BannerSerializer
 

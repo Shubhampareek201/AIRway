@@ -29,4 +29,22 @@ void main() {
     expect(text, contains('Subtotal: INR 1000.00\nDiscount: INR 100.00\nTax: INR 45.00\nOrder total: INR 945.00'));
     expect(text, isNot(contains('731852')));
   });
+  test('itemizes approved extras once and ignores rejected work', () {
+    final text = orderStatement({
+      'total_amount': '1000.00',
+      'money': {'approved_extra_total': '236.00'},
+      'items': [
+        {'extra_work': [
+          {'status': 'approved', 'id': 23, 'total_amount': '236.00',
+            'tax_amount': '36.00', 'payment_status': 'paid', 'line_items': [
+              {'description': 'Room', 'quantity': 2, 'line_total': '200.00'},
+            ]},
+          {'status': 'rejected', 'id': 24, 'total_amount': '500.00'},
+        ]},
+      ],
+    });
+    expect(text, contains('Room × 2 — INR 200.00'));
+    expect(text, contains('Total including extras: INR 1236.00'));
+    expect(text, isNot(contains('Extra work #24')));
+  });
 }

@@ -216,6 +216,17 @@ class VisitLifecycleTests(BookingAPITestMixin, TestCase):
         self.assertEqual(case.reason, PaymentRefund.Reason.PLATFORM_UNFULFILLED)
         self.assertEqual(Notification.objects.filter(user=self.customer, data__notification_kind="booking_expired").count(), 1)
 
+    def test_delivery_cannot_enter_service_checkout(self):
+        client = APIClient()
+        client.force_authenticate(self.customer)
+        listing = client.get("/api/v1/catalog/verticals/").data
+        self.assertEqual([row["id"] for row in listing["available"]], ["services"])
+        for body in ({"vertical": "food"}, {"items": [{"vertical": "grocery"}]}):
+            result = client.post("/api/v1/bookings/cart/checkout/", body, format="json")
+            self.assertEqual(result.status_code, 400)
+            self.assertIn("vertical", result.data)
+        self.assertEqual(Order.objects.count(), 1)
+
     def test_unpaid_checkout_is_owned_by_payment_timeout(self):
         self.payment.status = Payment.Status.PENDING
         self.payment.save(update_fields=["status"])

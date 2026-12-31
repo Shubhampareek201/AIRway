@@ -35,6 +35,7 @@ String earningStatus(Map<String, dynamic> row) {
   return switch (row['status']) {
     'pending' => t('Estimated', 'अनुमानित'),
     'on_hold' => t('Under review', 'जाँच जारी'),
+    'paid' when '${row['payout_reference']}'.startsWith('DEMO-') => t('Demo transfer', 'डेमो ट्रांसफ़र'),
     'reserved' => t('Payout requested', 'अनुरोध भेजा'),
     'available' when row['settlement_batch_id'] != null => t('Weekly payout', 'साप्ताहिक भुगतान'),
     'available' => t('Payout balance', 'भुगतान बैलेंस'),
@@ -99,6 +100,8 @@ class WorkerEarningRow extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
+        // Expansion state must never share the parent ListView's scroll key.
+        key: PageStorageKey(('earning', row['id'] ?? row['booking_id'] ?? row)),
         showTrailingIcon: false,
         shape: const Border(),
         tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -171,12 +174,14 @@ class WorkerRewardRow extends StatelessWidget {
     final debit = row['type'] == 'withdrawal';
     final label = request
         ? switch (row['status']) {
+            'paid' when '${row['payout_reference']}'.startsWith('DEMO-') => t('Demo transfer', 'डेमो ट्रांसफ़र'),
             'paid' => t('Transferred', 'खाते में मिला'),
             'approved' => t('Transfer approved', 'भुगतान स्वीकृत'),
             'rejected' => t('Request declined', 'अनुरोध अस्वीकृत'),
             _ => t('Payout requested', 'भुगतान का अनुरोध भेजा'),
           }
         : switch (row['type']) {
+            'withdrawal' when '${row['description']}'.startsWith('DEMO-') => t('Demo transfer', 'डेमो ट्रांसफ़र'),
             'withdrawal' => t('Payout requested', 'भुगतान का अनुरोध भेजा'),
             'refund' => t('Payout returned', 'राशि वापस मिली'),
             'referral_reward' => t('Referral reward', 'रेफ़रल रिवॉर्ड'),

@@ -278,6 +278,10 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
     final selected = _selectedDate.isBefore(today) ? today : _selectedDate.isAfter(last) ? last : _selectedDate;
     final day = DateFormat('EEE, d MMM yyyy').format(selected);
     final slot = _selectedTime?.format(context);
+    final now = DateTime.now();
+    final start = _selectedTime == null ? null : _at(_selectedTime!);
+    final shortNotice = !_checking && start != null && start.isAfter(now) &&
+        start.difference(now) <= const Duration(hours: 24);
     final when = [
       MaterialLocalizations.of(context).formatMediumDate(selected),
       if (!datePage && slot != null && !_checking) slot,
@@ -396,6 +400,20 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
                         style: CustomerUi.detail),
                     const SizedBox(height: 10),
                     _slots(),
+                    if (shortNotice) ...[
+                      const SizedBox(height: 12),
+                      Semantics(liveRegion: true, child: CustomerPanel(
+                        color: CustomerUi.wash,
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(t('Within 24 hours · No extra fee', '24 घंटे के अंदर · कोई अतिरिक्त शुल्क नहीं'),
+                              style: CustomerUi.action),
+                          const SizedBox(height: 4),
+                          Text(t('The visit is confirmed when a professional accepts. If no one accepts by the start time, your advance for this visit is refunded.',
+                              'प्रोफ़ेशनल के स्वीकार करने पर विज़िट तय होगी। तय समय तक कोई नहीं मिला तो इस विज़िट का अग्रिम भुगतान वापस किया जाएगा।'),
+                              style: CustomerUi.detail),
+                        ]),
+                      )),
+                    ],
                   ],
                 ],
               ],

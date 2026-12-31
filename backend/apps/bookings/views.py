@@ -35,6 +35,7 @@ from apps.catalog.models import FormField
 from .follow_up import close_dispatch, queue_refund, customer_follow_up, waiting_confirmed
 from .cancellation import availability_still_open, limited_availability
 from .routing import get_live_directions
+from apps.catalog.verticals import ServiceFlow
 
 
 def _schedule_booking_refund(booking_id):
@@ -1268,6 +1269,10 @@ class BookingViewSet(viewsets.ModelViewSet):
                 booking=locked_booking, worker=worker_profile,
             ).exists() or locked_booking.customer_id == request.user.pk:
                 return Response({"detail": "This visit cannot be completed."}, status=status.HTTP_409_CONFLICT)
+            from .extra_work import completion_extra_block
+            block = completion_extra_block(locked_booking)
+            if block:
+                return Response({"detail": block}, status=status.HTTP_409_CONFLICT)
             otp_record = BookingCompletionOTP.objects.select_for_update().filter(booking=locked_booking).first()
             now = timezone.now()
 
@@ -1486,7 +1491,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
 
-class CustomerCheckoutView(APIView):
+class CustomerCheckoutView(ServiceFlow, APIView):
     """Convert a customer's cart into one parent order with independent bookings."""
 
     permission_classes = [permissions.IsAuthenticated]
@@ -2919,7 +2924,7 @@ class BookingWorkEvidencePhotoView(APIView):
         return response
 
 
-class CustomerCartView(APIView):
+class CustomerCartView(ServiceFlow, APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_cart(self, user):
@@ -3006,7 +3011,7 @@ class CustomerCartView(APIView):
         return Response(CustomerCartSerializer(cart, context={"request": request}).data)
 
 
-class CustomerCartItemView(APIView):
+class CustomerCartItemView(ServiceFlow, APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_item(self, request, item_id):

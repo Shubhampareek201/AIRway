@@ -252,7 +252,7 @@ class _ServiceListScreenState extends State<ServiceListScreen> with ServiceSelec
         : service.images.isNotEmpty
             ? service.images.first.image
             : CatalogImageResolver.forService(
-                title: service.displayTitle,
+                title: service.title,
                 categoryName: service.categoryName,
                 audience: service.audience,
               );
@@ -271,8 +271,10 @@ class _ServiceListScreenState extends State<ServiceListScreen> with ServiceSelec
                   size: 30,
                 ),
               )
-            : Image.network(
-                imageUrl,
+            : CatalogImageResolver.photo(
+                imageUrl, cacheWidth: 300,
+                fallback: CatalogImageResolver.forService(title: service.title,
+                    categoryName: service.categoryName, audience: service.audience),
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(
                   color: AirwayColors.primarySoft,

@@ -4,6 +4,23 @@ import 'package:airway/features/catalog/data/catalog_category_image_resolver.dar
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('similar words respect the actual service and category', () {
+    for (final entry in [
+      ('Wax Treatment', 'Car Detailing & Paint Protection', 'polish'),
+      ('Full Arms', 'Waxing', 'wax'),
+      ('Carpet & Rug Cleaning', 'Cleaning', 'carpet'),
+      ('Headlight Restoration', 'Car Detailing', 'headlights'),
+      ('Light Makeup', 'Beauty', 'makeup'),
+      ('Hair Highlights', 'Hair Services', 'colour'),
+      ('Interior Car Cleaning', 'Car Wash', 'interior'),
+      ('Balcony Glass Cleaning', 'Window Cleaning', 'glass'),
+    ]) {
+      expect(CatalogImageResolver.forService(title: entry.$1, categoryName: entry.$2),
+          'assets/services/${entry.$3}.webp');
+    }
+    expect(CatalogImageResolver.forService(title: 'Unknown', categoryName: 'Other'), isNull);
+  });
+
   group('BeautyAudience', () {
     test('Men sees men and unisex services, not women-only services', () {
       expect(BeautyAudience.includes(selected: BeautyAudience.men, serviceAudience: 'men'), isTrue);
@@ -97,7 +114,7 @@ void main() {
       }
     });
 
-    test('fan service titles use distinct title-matched Commons photographs', () {
+    test('fan service titles use distinct title-matched bundled photographs', () {
       const fanTitles = ['Ceiling Fan', 'Wall Fan', 'Exhaust Fan', 'Decorative Fan'];
       final images = fanTitles
           .map((title) => CatalogImageResolver.forService(
@@ -107,7 +124,7 @@ void main() {
           .toSet();
 
       expect(images, hasLength(fanTitles.length));
-      expect(images.every((image) => image.contains('Special:FilePath/')), isTrue);
+      expect(images.every((image) => image.startsWith('assets/services/')), isTrue);
     });
   });
 
@@ -118,7 +135,7 @@ void main() {
         categoryName: 'Manicure & Pedicure',
         audience: 'men',
       );
-      expect(image, contains('1610992015732-2449b76344bc'));
+      expect(image, contains('nails.webp'));
     });
 
     test('women audience does not replace a facial image with salon photo', () {
@@ -127,7 +144,7 @@ void main() {
         categoryName: 'Facial & Skin Care',
         audience: 'women',
       );
-      expect(image, contains('1570172619644-dfd03ed5d881'));
+      expect(image, contains('facial.webp'));
     });
 
     test('women hair service uses women-specific hair image even with a generic title', () {
@@ -136,7 +153,7 @@ void main() {
         categoryName: 'Hair Services',
         audience: 'women',
       );
-      expect(image, contains('1560066984-138dadb4c035'));
+      expect(image, contains('hair-women.webp'));
     });
 
     test('men hair service still uses men-specific hair image', () {
@@ -145,7 +162,7 @@ void main() {
         categoryName: 'Hair Services',
         audience: 'men',
       );
-      expect(image, contains('1503951914875-452162b0f3f1'));
+      expect(image, contains('hair-men.webp'));
     });
   });
 }

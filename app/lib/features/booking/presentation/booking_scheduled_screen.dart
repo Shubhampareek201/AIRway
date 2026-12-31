@@ -487,14 +487,27 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
       return const SliverToBoxAdapter(child: SizedBox(height: 20));
     }
     return SliverToBoxAdapter(
-      child: Container(
-        height: 160,
-        decoration: BoxDecoration(
-          image: DecorationImage(
-            image: NetworkImage(imageUrl),
-            fit: BoxFit.cover,
-          ),
-        ),
+      child: CatalogImageResolver.photo(imageUrl,
+        height: 160, width: double.infinity, cacheWidth: 1080,
+        fallback: CatalogImageResolver.forService(
+          title: _service!.title, categoryName: _service!.categoryName, audience: _service!.audience),
+        errorBuilder: (_, __, ___) => _choiceImagePlaceholder(height: 160),
+      ),
+    );
+  }
+
+  Widget _optionPhoto(String? image, String label, {double height = 92, double? size}) {
+    final local = CatalogImageResolver.forService(
+      title: label, categoryName: '', audience: _service!.audience);
+    final source = image?.isNotEmpty == true ? image : local;
+    Widget placeholder() => _choiceImagePlaceholder(height: height, size: size);
+    if (source == null) return placeholder();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: CatalogImageResolver.photo(source,
+        fallback: local, height: size ?? height, width: size ?? double.infinity,
+        cacheWidth: size == null ? 480 : 192,
+        errorBuilder: (_, __, ___) => placeholder(),
       ),
     );
   }
@@ -605,19 +618,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (variant.image?.isNotEmpty == true)
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Image.network(
-                          variant.image!,
-                          height: 92,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => _choiceImagePlaceholder(),
-                        ),
-                      )
-                    else
-                      _choiceImagePlaceholder(),
+                    _optionPhoto(variant.image, variant.title),
                     const SizedBox(height: 10),
                     Text(
                       variant.title,
@@ -723,19 +724,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
                           : null,
                     ),
                     const SizedBox(width: 12),
-                    if (addon.image?.isNotEmpty == true)
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.network(
-                          addon.image!,
-                          width: 62,
-                          height: 62,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => _choiceImagePlaceholder(size: 62),
-                        ),
-                      )
-                    else
-                      _choiceImagePlaceholder(size: 62),
+                    _optionPhoto(addon.image, addon.title, size: 62),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -857,15 +846,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (image != null && image.isNotEmpty)
-                              Image.network(
-                                image,
-                                height: 86,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => _choiceImagePlaceholder(height: 86),
-                              )
-                            else
-                              _choiceImagePlaceholder(height: 86),
+                            _optionPhoto(image, label, height: 86),
                             Padding(
                               padding: const EdgeInsets.all(10),
                               child: Row(

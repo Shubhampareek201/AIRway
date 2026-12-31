@@ -2,6 +2,7 @@ import 'package:airway/core/localization/airway_locale.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
 import 'package:airway/features/worker/presentation/worker_earnings_overview.dart';
 import 'package:airway/features/worker/presentation/worker_money.dart';
+import 'package:airway/features/worker/presentation/worker_goals.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -24,6 +25,54 @@ Widget overview(JobPayout payout) => WorkerEarningsOverview(
 );
 
 void main() {
+  testWidgets('monthly targets show the next tier, completion and a direct shortcut', (tester) async {
+    const data = {
+      'monthly_eligible_jobs_count': 4, 'balance': '150.00',
+      'milestones': [
+        {'jobs': 5, 'reward': '300.00'}, {'jobs': 15, 'reward': '600.00'},
+      ],
+    };
+    var opened = false;
+    await tester.pumpWidget(phone(WorkerGoals(data, onOpen: () => opened = true), scale: 1.6));
+    await tester.tap(find.text('1 more job for ₹300'));
+    expect(opened, isTrue);
+    await tester.pumpWidget(phone(WorkerGoals({...data, 'monthly_eligible_jobs_count': 16}), scale: 1.7));
+    await tester.pumpAndSettle();
+    expect(find.text('All monthly goals reached'), findsOneWidget);
+    expect(find.text('₹600'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('earning details do not replace the tab scroll position with a boolean', (tester) async {
+    final bucket = PageStorageBucket();
+    Future<void> tab(bool history) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: PageStorage(
+        bucket: bucket,
+        child: history ? ListView(
+          key: const PageStorageKey('worker-2-1-all'),
+          children: const [
+            WorkerEarningRow({'id': 43, 'service_title': 'Job A', 'status': 'paid', 'net_amount': '510'}),
+            WorkerEarningRow({'id': 44, 'service_title': 'Job B', 'status': 'paid', 'net_amount': '520'}),
+            SizedBox(height: 900),
+          ],
+        ) : const SizedBox.shrink(),
+      ))));
+      await tester.pumpAndSettle();
+    }
+    await tab(true);
+    await tester.tap(find.text('Job A'));
+    await tester.pumpAndSettle();
+    await tab(false);
+    await tab(true);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ExpansionTile), findsNWidgets(2));
+    await tester.drag(find.byType(ListView), const Offset(0, -90));
+    await tester.pumpAndSettle();
+    await tab(false);
+    await tab(true);
+    expect(tester.takeException(), isNull);
+  });
+
   const enabled = {'can_request': true, 'minimum_amount': '500.00'};
   test('payout uses exact reviewed paise and all server gates', () {
     final p = JobPayout({'available': '500.01', 'pending': '899.99', 'earned': '750'}, enabled);
@@ -60,7 +109,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('₹1,000'), findsNothing);
     expect(find.text('₹80'), findsOneWidget);
-    expect(find.text('Request payout'), findsNothing);
+    expect(find.text('Transfer to bank'), findsNothing);
     expect(find.text('Payouts paused for refund review.'), findsOneWidget);
     await tester.ensureVisible(find.text('All-time job earnings'));
     await tester.pumpAndSettle();

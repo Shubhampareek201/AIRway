@@ -1089,6 +1089,9 @@ class WorkerJobDetailView(APIView):
                 "id": proposal.pk,
                 "reason": proposal.reason,
                 "line_items": proposal.line_items,
+                "subtotal": str(proposal.subtotal),
+                "tax_amount": str(proposal.tax_amount),
+                "worker_payout_amount": str(proposal.worker_payout_amount) if proposal.worker_payout_amount is not None else None,
                 "total_amount": str(proposal.total_amount),
                 "additional_duration_minutes": proposal.additional_duration_minutes,
                 "status": (
@@ -2238,20 +2241,26 @@ class WorkerEarningsView(APIView):
             withdrawal = create_worker_withdrawal_request(
                 profile.pk, bank_version=request.data.get("bank_version"),
                 expected_amount=request.data.get("expected_amount"),
+                instant_demo=request.data.get("instant_demo") is True,
+                reviewed_after=request.data.get("reviewed_after"),
             )
         except DjangoValidationError as exc:
             detail = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
             return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
 
+        simulated = withdrawal.status == WorkerWithdrawalRequest.Status.PAID
         return Response({
-            "detail": "Withdrawal request submitted. The requested amount has been reserved from your available wallet balance.",
+            "detail": ("Demo transfer complete. No real funds were sent." if simulated else
+                       "Withdrawal request submitted. The requested amount has been reserved from your available wallet balance."),
             "withdrawal": {
                 "id": withdrawal.pk,
                 "amount": format(withdrawal.amount, ".2f"),
                 "status": withdrawal.status,
                 "requested_at": withdrawal.requested_at.isoformat(),
+                "payout_reference": withdrawal.payout_reference,
+                "demo": simulated,
             },
-            "locked": True,
+            "locked": not simulated,
         }, status=status.HTTP_201_CREATED)
 
 
@@ -2398,6 +2407,9 @@ class WorkerMissionWalletView(APIView):
                 if existing.amount != amount:
                     return Response({"detail": "This idempotency key was already used for a different withdrawal amount."}, status=status.HTTP_409_CONFLICT)
                 return Response({"id": existing.pk, "request_key": existing.request_key, "amount": str(existing.amount), "status": existing.status, "message": "This withdrawal request was already received."}, status=status.HTTP_200_OK)
+            instant_demo = request.data.get("instant_demo") is True
+            if instant_demo and not payout_banks.demo_enabled():
+                return Response({"detail": "Demo transfers are disabled."}, status=409)
             if amount > wallet.balance:
                 return Response({"detail": "Withdrawal amount exceeds your available mission reward balance."}, status=status.HTTP_400_BAD_REQUEST)
             try:
@@ -2408,8 +2420,22 @@ class WorkerMissionWalletView(APIView):
                 wallet=wallet, worker=profile, amount=amount, request_key=request_key, payout_destination=destination,
             )
             wallet.balance -= amount
-            wallet.save(update_fields=["balance", "updated_at"])
-            WorkerRewardTransaction.objects.create(wallet=wallet, worker=profile, type=WorkerRewardTransaction.Type.WITHDRAWAL, amount=amount, reference_key=f"mission-withdrawal:{withdrawal.pk}", description=f"Mission reward withdrawal request #{withdrawal.pk}")
+            if instant_demo:
+                withdrawal.status = WorkerRewardWithdrawal.Status.PAID
+                withdrawal.processed_at = timezone.now()
+                withdrawal.payout_reference = f"DEMO-REWARD-{withdrawal.pk}"
+                withdrawal.save(update_fields=["status", "processed_at", "payout_reference", "updated_at"])
+                wallet.total_withdrawn += amount
+            wallet.save(update_fields=["balance", "total_withdrawn", "updated_at"])
+            WorkerRewardTransaction.objects.create(
+                wallet=wallet, worker=profile, type=WorkerRewardTransaction.Type.WITHDRAWAL,
+                amount=amount, reference_key=f"mission-withdrawal:{withdrawal.pk}",
+                description=withdrawal.payout_reference or f"Mission reward withdrawal request #{withdrawal.pk}",
+            )
+            if instant_demo:
+                return Response({"id": withdrawal.pk, "request_key": withdrawal.request_key,
+                                 "amount": str(amount), "status": withdrawal.status, "demo": True,
+                                 "payout_reference": withdrawal.payout_reference}, status=201)
         return Response({"id": withdrawal.pk, "request_key": withdrawal.request_key, "amount": str(withdrawal.amount), "status": withdrawal.status, "message": "Withdrawal request submitted for AIRway review."}, status=status.HTTP_201_CREATED)
 
 

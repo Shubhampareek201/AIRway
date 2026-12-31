@@ -117,7 +117,16 @@ class _OfferSliderState extends State<_OfferSlider> with WidgetsBindingObserver 
           child: PageView.builder(
             controller: _pages,
             itemCount: widget.count + (_automatic ? 1 : 0),
-            itemBuilder: (context, page) => widget.itemBuilder(context, page % widget.count),
+            itemBuilder: (context, page) {
+              final card = widget.itemBuilder(context, page % widget.count);
+              if (!_automatic) return card;
+              return AnimatedBuilder(animation: _pages, child: RepaintBoundary(child: card),
+                builder: (_, child) {
+                  final offset = _pages.hasClients && _pages.position.hasContentDimensions
+                      ? (_pages.page ?? page.toDouble()) - page : 0.0;
+                  return Transform.translate(offset: Offset(offset.clamp(-1.0, 1.0) * 7, 0), child: child);
+                });
+            },
             onPageChanged: (page) => setState(() => _index = page % widget.count),
           ),
         ),
@@ -237,7 +246,8 @@ IconData _serviceIcon(String title) {
 }
 
 class _HomeImage extends StatelessWidget {
-  const _HomeImage({required this.url, required this.title});
+  const _HomeImage({required this.url, required this.title, this.service});
+  final Service? service;
 
   final String? url;
   final String title;
@@ -252,8 +262,8 @@ class _HomeImage extends StatelessWidget {
     );
     final source = url?.trim();
     if (source == null || source.isEmpty) return fallback;
-    return Image.network(
-      source,
+    return CatalogImageResolver.photo(
+      source, fallback: service == null ? null : _localServiceImage(service!),
       width: double.infinity, height: double.infinity,
       fit: BoxFit.cover, excludeFromSemantics: true,
       cacheWidth: 480,
@@ -329,10 +339,12 @@ class _CategoryTile extends StatelessWidget {
 String? _serviceImage(Service service) {
   if (service.image?.isNotEmpty == true) return service.image;
   if (service.images.isNotEmpty) return service.images.first.image;
-  return CatalogImageResolver.forService(
-    title: service.title, categoryName: service.categoryName, audience: service.audience,
-  );
+  return _localServiceImage(service);
 }
+
+String? _localServiceImage(Service service) => CatalogImageResolver.forService(
+  title: service.title, categoryName: service.categoryName, audience: service.audience,
+);
 
 String _servicePrice(Service service) {
   final t = AirwayText.tr;
@@ -376,7 +388,7 @@ class _RecentService extends StatelessWidget {
               borderRadius: BorderRadius.circular(10),
               child: SizedBox.square(
                 dimension: 46,
-                child: _HomeImage(url: _serviceImage(service), title: service.categoryRootName),
+                child: _HomeImage(url: _serviceImage(service), title: service.categoryRootName, service: service),
               ),
             ),
             const SizedBox(width: 10),
@@ -436,7 +448,7 @@ class _PopularService extends StatelessWidget {
             SizedBox(
               height: 98,
               child: Stack(fit: StackFit.expand, children: [
-                _HomeImage(url: _serviceImage(service), title: service.categoryRootName),
+                _HomeImage(url: _serviceImage(service), title: service.categoryRootName, service: service),
                 Positioned(
                   right: 0, top: 0,
                   child: IconButton(

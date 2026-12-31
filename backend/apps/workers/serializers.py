@@ -15,6 +15,7 @@ from .models import (
 
 class WorkerProfileSerializer(serializers.ModelSerializer):
     payout_bank = serializers.SerializerMethodField()
+    rating_breakdown = serializers.SerializerMethodField()
     photo_url = serializers.SerializerMethodField()
     services = serializers.SerializerMethodField()
     zones = serializers.SerializerMethodField()
@@ -34,6 +35,8 @@ class WorkerProfileSerializer(serializers.ModelSerializer):
             "is_online",
             "rejection_reason",
             "rating_avg",
+            "rating_count",
+            "rating_breakdown",
             "experience_years",
             "qualification",
             "equipment_details",
@@ -50,6 +53,15 @@ class WorkerProfileSerializer(serializers.ModelSerializer):
             "schedules",
             "documents",
         ]
+
+    def get_rating_breakdown(self, obj):
+        from django.db.models import Count
+        from apps.ratings.models import BookingRating
+
+        counts = dict(BookingRating.objects.filter(
+            rated_id=obj.user_id, rating_type="customer",
+        ).order_by().values("rating").annotate(total=Count("pk")).values_list("rating", "total"))
+        return [counts.get(stars, 0) for stars in range(1, 6)]
 
     def get_payout_bank(self, obj):
         return payout_banks.display(payout_banks.current_bank(obj))

@@ -50,6 +50,7 @@ Apply migrations through bookings 0043 and payments 0019 before using the update
 | --- | --- | --- |
 | Checkout closed, no confirmation | Check payment reads the recorded online attempt. A matching captured amount follows the normal settlement path. Only that stage, appointment or separate extra is paused during verification. | Filter Payments by Gateway check. An inconsistent or already reversed capture needs review. No live lookup is made with the default dummy settings. |
 | Provider unavailable or still processing | The amount is shown separately from payments due. The timeout job preserves the pending attempt and its wallet hold. | Restore gateway connectivity. Pending attempts are checked again on the next eligible pass. A failed attempt can be checked from the order. |
+| Same-day and next-day visits within 24 hours | Offer available slots at regular prices. A scheduled service is confirmed on acceptance. | Keep the normal advance and balance split. No urgency surcharge or guaranteed response time. |
 | Paid visit, still unassigned | Send one notice per appointment 24 hours before the slot, including when no worker was eligible. For matching started within 24 hours, allow up to two hours or half the remaining time, whichever is shorter. The customer can reschedule for free, cancel for the remaining advance without a fee, or keep waiting. | Keep the original deadline and fee waiver when the customer waits. A new slot starts a new matching cycle. Worker reminders remain private. |
 | Slot passes without assignment | Expire the visit and queue a refund to the original payment method for its captured advance, less any prior refunds. Keep other appointments intact. | Review assigned no-shows, work evidence, disputes and missed prepaid plan visits separately. |
 | Online refund tracking | The bill lists the amount, reference and an estimated bank credit window once available. Only the customer can mark receipt after processing. | A customer acknowledgement is separate from bank confirmation. It never moves money or changes the ledger. Review uncertain or failed refunds before retrying. |
@@ -75,4 +76,18 @@ Omit `--watch` for a single pass. This command applies real database changes, in
 
 ### Verification still required
 
-Use a sandbox checkout and PostgreSQL with concurrent requests. Close the app after capture, delay the webhook, lose connectivity, then replay the callback. Check the ledger, wallet reservation, appointment balance and dispatched offers. Also check a missed appointment, help requested twice, partial cancellation, a provider refund timeout followed by a signed success, a worker finance hold, and an offline worker returning to a settled job. No app or tests were run for this implementation.
+Use a sandbox checkout and PostgreSQL with concurrent requests. Close the app after capture, delay the webhook, lose connectivity, then replay the callback. Check the ledger, wallet reservation, appointment balance and dispatched offers. Also check a missed appointment, help requested twice, partial cancellation, a provider refund timeout followed by a signed success, a worker finance hold, and an offline worker returning to a settled job.
+
+## Service pricing review
+
+Show the service fee or fixed price before selection. Review quantity, offer savings, applicable service-level tax, total, online advance and remaining amount before payment. Preserve accepted amounts, adjustments and refund references in the order record. The current Order Statement is a receipt for reference only.
+
+Use the catalog contribution calculation before enabling each service or coupon. Start with pre-tax revenue and subtract worker payout, gateway fees, variable costs and reserves for promotions, rewards, rework and refunds. Check the margin and minimum contribution against both standard and discounted bookings. Avoid counting a discount in both realized revenue and reserve. Compare estimates with actual settled orders by service and locality. Contribution still has to cover overhead.
+
+Keep test rates in the demo. Before enabling real collections, confirm registration, the supplier and operator obligations for each service with a tax professional. Configure applicable rates and document type only after verification.
+
+## Same-visit changes
+
+A worker can propose up to 20 related services on an active visit. The item prices are quoted before tax. The booking service supplies the tax rate and its payout basis applies to the extra subtotal. Extra minutes alone do not increase the bill. Use a separate appointment for unrelated trades or different tax treatment.
+
+The customer can decline or approve the itemized price. The worker can withdraw only an undecided proposal. Leave the original advance intact. Collect separately online before completion, or add the full extra to an open appointment balance payable after the completion code. Paid or inspection visits only offer separate payment. Do not modify the scope while a completion code is active. Expired, declined and withdrawn proposals add nothing.

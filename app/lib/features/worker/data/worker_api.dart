@@ -351,12 +351,18 @@ class WorkerApi {
     return Map<String, dynamic>.from(result.body as Map);
   }
 
+  static Future<void> withdrawExtraWork(int bookingId, int proposalId) async {
+    await _request(
+      '/api/v1/workers/jobs/$bookingId/extra-work/',
+      method: 'POST',
+      data: {'action': 'withdraw', 'proposal_id': proposalId},
+    );
+  }
+
   static Future<Map<String, dynamic>> proposeExtraWork(
     int bookingId, {
     required String reason,
-    required String description,
-    required int quantity,
-    required String unitPrice,
+    required List<Map<String, dynamic>> items,
     required int additionalDurationMinutes,
   }) async {
     final result = await _request(
@@ -364,9 +370,7 @@ class WorkerApi {
       method: 'POST',
       data: {
         'reason': reason,
-        'line_items': [
-          {'description': description, 'quantity': quantity, 'unit_price': unitPrice},
-        ],
+        'line_items': items,
         'additional_duration_minutes': additionalDurationMinutes,
       },
     );
@@ -405,11 +409,14 @@ class WorkerApi {
     return Map<String, dynamic>.from(result);
   }
 
-  static Future<Map<String, dynamic>> requestEarningsWithdrawal(String bankVersion, {required String expectedAmount}) async {
+  static Future<Map<String, dynamic>> requestEarningsWithdrawal(String bankVersion, {
+    required String expectedAmount, required int reviewedAfter, required bool demo,
+  }) async {
     final result = await _request(
       '/api/v1/workers/earnings/',
       method: 'POST',
-      data: {'bank_version': bankVersion, 'expected_amount': expectedAmount},
+      data: {'bank_version': bankVersion, 'expected_amount': expectedAmount,
+        'instant_demo': demo, 'reviewed_after': reviewedAfter},
     );
     if (result is! Map) {
       throw const FormatException('Unexpected withdrawal response');
@@ -437,11 +444,12 @@ class WorkerApi {
     String amount, {
     required String idempotencyKey,
     required String bankVersion,
+    required bool demo,
   }) async {
     final result = await _request(
       '/api/v1/workers/reward-wallet/',
       method: 'POST',
-      data: {'amount': amount, 'idempotency_key': idempotencyKey, 'bank_version': bankVersion},
+      data: {'amount': amount, 'idempotency_key': idempotencyKey, 'bank_version': bankVersion, 'instant_demo': demo},
     );
     return Map<String, dynamic>.from(result as Map);
   }

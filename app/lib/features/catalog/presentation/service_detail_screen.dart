@@ -1,3 +1,4 @@
+import 'package:airway/core/widgets/airway_motion.dart';
 import 'package:airway/core/widgets/customer_ui.dart';
 import 'service_selection.dart';
 import 'dart:async';
@@ -373,6 +374,31 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
     ));
   }
 
+  Widget _photoPreview(Service service, int index, String url, Widget child) {
+    final tag = ('service-photo', service.id, index);
+    final reduced = AirMotion.reduced(context);
+    Widget image(Widget content) => reduced ? content : Hero(tag: tag, child: content);
+    return Semantics(button: true, label: AirwayText.tr('Enlarge photo', 'फ़ोटो बड़ी करें'),
+      child: GestureDetector(
+        onTap: () => Navigator.of(context).push<void>(PageRouteBuilder(
+          transitionDuration: AirMotion.time(context, 270),
+          reverseTransitionDuration: AirMotion.time(context),
+          pageBuilder: (_, __, ___) => Scaffold(backgroundColor: Colors.black,
+            appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+            body: Center(child: InteractiveViewer(maxScale: 4, child: image(CatalogImageResolver.photo(url,
+              fallback: CatalogImageResolver.forService(
+                title: service.title, categoryName: service.categoryName, audience: service.audience),
+              cacheWidth: 1080, width: double.infinity, fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const Icon(Icons.image_not_supported_outlined, color: Colors.white)))))),
+        )),
+        child: Stack(fit: StackFit.expand, children: [
+          image(child),
+          const Positioned(left: 12, bottom: 12, child: CircleAvatar(radius: 16,
+            backgroundColor: Colors.black45, child: Icon(Icons.zoom_out_map, size: 17, color: Colors.white))),
+        ]),
+      ));
+  }
+
   Widget _imageSliver(Service service) {
     final imageUrls = <String>[
       if (service.image?.isNotEmpty == true) service.image!,
@@ -409,8 +435,9 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
           PageView.builder(
           onPageChanged: (index) => setState(() => _photo = index),
           itemCount: imageUrls.length,
-          itemBuilder: (context, index) => Image.network(
-            imageUrls[index],
+          itemBuilder: (context, index) => _photoPreview(service, index, imageUrls[index], CatalogImageResolver.photo(
+            imageUrls[index], fallback: CatalogImageResolver.forService(
+              title: service.title, categoryName: service.categoryName, audience: service.audience),
             cacheWidth: 1080,
             width: double.infinity,
             fit: BoxFit.cover,
@@ -423,7 +450,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
                 size: 42,
               ),
             ),
-          ),
+          )),
         ),
           if (imageUrls.length > 1)
             Positioned(right: 16, bottom: 12, child: DecoratedBox(
@@ -518,7 +545,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
   Widget _thumbnail(String? image, double size) => ClipRRect(
     borderRadius: BorderRadius.circular(12),
     child: image == null || image.isEmpty ? _optionImagePlaceholder(size: size) :
-      Image.network(image, width: size, height: size, fit: BoxFit.cover,
+      CatalogImageResolver.photo(image, width: size, height: size, fit: BoxFit.cover,
           cacheWidth: (MediaQuery.devicePixelRatioOf(context) * size).ceil(),
           errorBuilder: (_, _, _) => _optionImagePlaceholder(size: size)),
   );

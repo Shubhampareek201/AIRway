@@ -22,6 +22,7 @@ String orderStatement(Map<String, dynamic> order) {
       : [for (final item in items) ...moneyRows(item['refunds'])];
   final lines = [
     'AIRway order statement #${order['id']}',
+    'For your records only. This statement cannot be used as a GST invoice.',
     'Order status: ${order['status']?.toString().replaceAll('_', ' ') ?? 'Pending'}',
     if (order['created_at'] != null) 'Placed: ${moneyDate(order['created_at'])}',
     '',
@@ -32,8 +33,11 @@ String orderStatement(Map<String, dynamic> order) {
       if (paise(item['tax_amount']) > 0)
         '  Tax included${billRate(item['tax_rate']) == null ? '' : ' (${billRate(item['tax_rate'])}%)'}: $currency ${item['tax_amount']}',
       for (final extra in moneyRows(item['extra_work']))
-        if (extra['status'] == 'approved')
+        if (extra['status'] == 'approved') ...[
           '  Extra work #${extra['id']}: $currency ${extra['total_amount']} (tax ${extra['tax_amount']}, ${extra['payment_status']})',
+          for (final line in moneyRows(extra['line_items']))
+            '    ${line['description'].toString().replaceAll(RegExp(r"[\r\n]+"), " ")} × ${line['quantity']} — $currency ${line['line_total']}',
+        ],
     ],
     '',
     'Subtotal: $currency ${order['subtotal']}',
@@ -42,7 +46,12 @@ String orderStatement(Map<String, dynamic> order) {
     'Tax: $currency ${order['tax_amount']}',
     'Order total: $currency ${order['total_amount']}',
     if (money.isNotEmpty) ...[
-      if (paise(money['approved_extra_total']) > 0) 'Additional approved work: $currency ${money['approved_extra_total']}',
+      if (paise(money['approved_extra_total']) > 0) ...[
+        'Additional approved work: $currency ${money['approved_extra_total']}',
+        if (!closed && parsePaise(order['total_amount']) != null &&
+            !items.any((i) => i['booking_status'] == 'cancelled'))
+          'Total including extras: $currency ${decimalAmount(paise(order['total_amount']) + paise(money['approved_extra_total']))}',
+      ],
       if (items.any((i) => i['booking_status'] == 'cancelled')) 'Cancelled services are excluded from dues.',
       '',
       'Payments received: $currency ${money['paid']}',
@@ -91,7 +100,10 @@ Future<void> showOrderStatement(BuildContext context, Map<String, dynamic> order
       child: Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
-            Expanded(child: Text(t('Order statement', 'ऑर्डर विवरण'), style: CustomerUi.heading)),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t('Order statement', 'ऑर्डर विवरण'), style: CustomerUi.heading),
+              Text(t('For records only · No GST invoice', 'सिर्फ़ रिकॉर्ड के लिए · GST चालान नहीं'), style: CustomerUi.detail),
+            ])),
             IconButton(icon: const Icon(Icons.close_rounded), tooltip: t('Close', 'बंद करें'),
                 onPressed: () => Navigator.pop(dialog)),
           ]),

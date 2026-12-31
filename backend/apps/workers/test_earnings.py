@@ -362,6 +362,30 @@ class WorkerEarningLedgerTests(TestCase):
         self.assertFalse(WorkerWithdrawalRequest.objects.filter(worker=self.worker).exists())
         self.assertFalse(WorkerEarning.objects.filter(worker=self.worker, status="reserved").exists())
 
+    def test_instant_demo_pays_once_and_leaves_next_balance_unlocked(self):
+        self._add_withdrawable_balance()
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+        path = "/api/v1/workers/earnings/"
+        payload = {"instant_demo": True, "reviewed_after": 0, "bank_version": self.bank_version,
+                   "expected_amount": "580.00"}
+        with self.settings(AIRWAY_PRODUCTION=True):
+            self.assertEqual(client.post(path, payload, format="json").status_code, 409)
+        self.assertFalse(WorkerWithdrawalRequest.objects.exists())
+        response = client.post(path, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        payment = WorkerWithdrawalRequest.objects.get()
+        self.assertEqual(payment.status, WorkerWithdrawalRequest.Status.PAID)
+        self.assertTrue(payment.payout_reference.startswith("DEMO-JOB-"))
+        self.assertFalse(payment.earnings.exclude(status=WorkerEarning.Status.PAID).exists())
+        self.worker.refresh_from_db()
+        self.assertFalse(self.worker.withdrawal_locked)
+        self.assertEqual(client.get(path).data["summary"]["available"], "0.00")
+        self._add_available_earning(Decimal("580.00"))
+        self.assertEqual(client.post(path, payload, format="json").status_code, 409)
+        self.assertEqual(WorkerWithdrawalRequest.objects.count(), 1)
+        self.assertEqual(client.get(path).data["summary"]["available"], "580.00")
+
     def test_worker_withdrawal_requires_five_hundred_available(self):
         earning = sync_worker_earning(self.booking.pk, self.payment.pk)
         client = APIClient()
