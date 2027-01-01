@@ -64,9 +64,9 @@ class _Ui {
   static const soft = Color(0xFFF6F8F7);
   static const line = Color(0xFFE3E9E5);
   static const section = TextStyle(
-    color: ink, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: -.25,
+    color: ink, fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -.25,
   );
-  static const small = TextStyle(color: sub, fontSize: 12, height: 1.35);
+  static const small = TextStyle(color: sub, fontSize: 13, height: 1.35);
 }
 
 class CustomerHomeScreen extends StatefulWidget {
@@ -958,7 +958,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
             labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
               final selected = states.contains(WidgetState.selected);
               return TextStyle(
-                fontSize: 11, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontSize: narrow ? 11 : 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: selected ? _Ui.green : _Ui.sub,
               );
             }),
@@ -970,7 +970,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
           ),
           child: NavigationBar(
           animationDuration: AirMotion.time(context, 235),
-            height: narrow ? 68 : 62,
+            height: 68,
             elevation: 0,
             backgroundColor: Colors.white,
             surfaceTintColor: Colors.transparent,
@@ -1033,7 +1033,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                         Expanded(child: _home(active)),
                         if (!_searching) ConstrainedBox(
                           constraints: BoxConstraints(maxHeight: box.maxHeight * .50),
-                          child: SingleChildScrollView(primary: false, child: _bookingPopup()),
+                          child: SingleChildScrollView(primary: false, child: _bookingPopup(pinned: true)),
                         ),
                       ])),
                     ),
@@ -1138,6 +1138,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
             padding: const EdgeInsets.only(bottom: 18),
             children: [
               _homeHeader(address, suggestions),
+              if (!_searching) _bookingPopup(pinned: false),
               if (address['is_serviceable'] == false) ...[
                 if (hasWorkerStatus)
                   Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1193,13 +1194,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                   ],
                 ],
               ] else ...[
-                if (hasWorkerStatus)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: _buildWorkerHomeStatusCard(),
-                  ),
-                if (_homeBanners.isNotEmpty || _catalogCategories.isNotEmpty)
-                  _offerCarousel(),
                 _sectionTitle(t('Explore services', 'सेवाएँ देखें'),
                     action: t('View all', 'सभी देखें'), onTap: _openAllServices),
                 if (_catalogCategories.isNotEmpty)
@@ -1216,6 +1210,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                       child: Text(_catalogError != null ? t('Retry', 'फिर कोशिश करें') : t('Change', 'बदलें')),
                     ),
                   ),
+                if (hasWorkerStatus)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: _buildWorkerHomeStatusCard(),
+                  ),
+                if (_homeBanners.isNotEmpty || _catalogCategories.isNotEmpty)
+                  _offerCarousel(),
                 if (_pastServices.isNotEmpty) ...[
                   _sectionTitle(t('Book again', 'फिर से बुक करें')),
                   _repeatStrip(),
@@ -1413,8 +1414,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     padding: const EdgeInsets.symmetric(horizontal: 16),
     child: LayoutBuilder(builder: (context, box) {
       const gap = 10.0;
-      final labelSize = MediaQuery.textScalerOf(context).scale(10.75);
-      final minWidth = math.max(62.0, labelSize * 5.4);
+      final labelSize = MediaQuery.textScalerOf(context).scale(12);
+      final minWidth = math.max(66.0, labelSize * 5.5);
       final maxColumns = box.maxWidth >= 540 ? 6 : 4;
       final columns = ((box.maxWidth + gap) / (minWidth + gap))
           .floor().clamp(1, maxColumns);
@@ -1436,13 +1437,14 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     }),
   );
 
-  Widget _bookingPopup() => ValueListenableBuilder<List<Map<String, dynamic>>>(
+  Widget _bookingPopup({required bool pinned}) => ValueListenableBuilder<List<Map<String, dynamic>>>(
     valueListenable: _appointmentsOnHome,
     builder: (context, bookings, _) => AnimatedSize(
       duration: LocationLook.motion(context),
       alignment: Alignment.bottomCenter,
       curve: Curves.easeOutCubic,
-      child: bookings.isEmpty
+      child: bookings.isEmpty ||
+              (bookings.first['can_refresh'] == true || bookings.first['completion'] == true) != pinned
           ? const SizedBox.shrink()
           : _BookingPopup(
               booking: bookings.first,

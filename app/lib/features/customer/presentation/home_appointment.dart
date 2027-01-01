@@ -2,7 +2,7 @@ part of 'customer_home_screen.dart';
 
 typedef _PastService = ({int id, String title});
 
-/// One summary above the navigation bar, regardless of the number of visits.
+/// One summary for all visits; only a live OTP pass stays above navigation.
 /// The current code is visible here. Tap to see all visits and refresh options.
 class _BookingPopup extends StatelessWidget {
   const _BookingPopup({required this.booking, required this.count, required this.open});
@@ -74,14 +74,14 @@ class _BookingPopup extends StatelessWidget {
                           title.isEmpty ? t('Your booking', 'आपकी बुकिंग') : title,
                           maxLines: 1, overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: _Ui.ink, fontSize: 13, fontWeight: FontWeight.w700, height: 1.25,
+                            color: _Ui.ink, fontSize: 15, fontWeight: FontWeight.w700, height: 1.25,
                           ),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          subtitle, maxLines: 2, overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: _Ui.green, fontSize: 11.5, height: 1.25, fontWeight: FontWeight.w500,
+                            color: _Ui.green, fontSize: 13, height: 1.25, fontWeight: FontWeight.w500,
                           ),
                         ),
                       ],
@@ -94,7 +94,7 @@ class _BookingPopup extends StatelessWidget {
                         style: const TextStyle(color: _Ui.green, fontSize: 12, fontWeight: FontWeight.w700),
                       ),
                     Icon(
-                      opensSheet ? Icons.keyboard_arrow_up_rounded : Icons.chevron_right_rounded,
+                      Icons.chevron_right_rounded,
                       size: 20, color: _Ui.green,
                       semanticLabel: opensSheet ? t('View bookings', 'बुकिंग देखें') : t('Track', 'स्थिति देखें'),
                     ),
@@ -193,7 +193,7 @@ class _VisitPassState extends State<_VisitPass> {
               Row(children: [
                 const Icon(Icons.lock_outline_rounded, size: 13, color: Color(0xFFC9ECB9)),
                 const SizedBox(width: 5),
-                Expanded(child: Text(help, style: const TextStyle(color: Colors.white, fontSize: 11.5, height: 1.3))),
+                Expanded(child: Text(help, style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.3))),
                 if (widget.count > 1) Text(' +${widget.count - 1}', style: const TextStyle(color: Colors.white)),
                 const Icon(Icons.keyboard_arrow_up_rounded, size: 16, color: Colors.white),
               ]),

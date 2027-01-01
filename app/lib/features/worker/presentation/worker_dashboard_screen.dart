@@ -487,6 +487,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                         OfferHighlights(offer, animate: true),
                         if (offer.scheduledAt != null)
                           WorkerInfo(Icons.calendar_month_outlined, _dateLabel(offer.scheduledAt)),
+                        WorkerInfo(Icons.timer_outlined, t('${offer.expectedDurationMinutes} min estimated',
+                            'लगभग ${offer.expectedDurationMinutes} मिनट')),
                         WorkerTag(countdownLabel(), icon: Icons.timer_outlined, color: WorkerLook.amber),
                         if (offer.orderServices.length > 1) ...[
                           const SizedBox(height: 10),
@@ -1019,22 +1021,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         _sectionHeading(t('Current work', 'अभी का काम')),
         ...working.map(_buildJobPreview),
       ],
-      if (_jobsError == null && upcoming.isNotEmpty) ...[
-        _sectionHeading(t('Accepted jobs · ${upcoming.length}', 'स्वीकृत काम · ${upcoming.length}'),
-            action: t('All jobs', 'सभी काम'), onAction: _showJobs),
-        ...upcoming.map(_buildJobPreview),
-      ],
       if (_offersError != null)
         _SectionErrorCard(message: _offersError!, onRetry: _refresh)
       else if (pending.isNotEmpty) ...[
         _sectionHeading(t('New requests', 'नई रिक्वेस्ट'), action: t('See all', 'सभी देखें'), onAction: _openOffers),
         ...pending.take(2).map(_buildOfferPreview),
       ],
-      if (_missionWallet != null && _missionWalletError == null)
-        Padding(padding: const EdgeInsets.only(top: 10), child: AirLift(child: WorkerGoals(_missionWallet!, onOpen: () {
-          _earningTab = 2;
-          _changeTab(2);
-        }))),
+      if (_jobsError == null && upcoming.isNotEmpty) ...[
+        _sectionHeading(t('Accepted jobs · ${upcoming.length}', 'स्वीकृत काम · ${upcoming.length}'),
+            action: t('All jobs', 'सभी काम'), onAction: _showJobs),
+        ...upcoming.map(_buildJobPreview),
+      ],
       if (_jobsError == null) ...[
         _sectionHeading(t('Your week', 'आपका सप्ताह'), action: t('Working hours', 'कार्य समय'), onAction: () async {
           await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WorkerAvailabilitySettingsScreen()));
@@ -1063,6 +1060,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ...other.map(_buildJobPreview),
         ],
       ],
+      if (_missionWallet != null && _missionWalletError == null)
+        Padding(padding: const EdgeInsets.only(top: 10), child: AirLift(child: WorkerGoals(_missionWallet!, onOpen: () {
+          _earningTab = 2;
+          _changeTab(2);
+        }))),
       if (_earningsError == null && _payout.canRequest)
         Card(child: ListTile(onTap: _showPayouts,
           leading: const WorkerIcon(Icons.account_balance_outlined),
@@ -1943,6 +1945,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             WorkerOfferClock(deadline: offer.expiresAt ?? offer.scheduledAt!),
           OfferDistance(offer),
           if (address.isNotEmpty) WorkerInfo(Icons.location_on_outlined, address, lines: 2),
+          if (offer.orderServices.length > 1)
+            WorkerInfo(Icons.list_alt_outlined, t('${offer.orderServices.length} services in this appointment',
+                'इस अपॉइंटमेंट में ${offer.orderServices.length} सेवाएँ')),
+          if (offer.quantity > 1)
+            WorkerInfo(Icons.format_list_numbered_rounded, t('Quantity · ${offer.quantity}', 'मात्रा · ${offer.quantity}')),
+          if (offer.serviceMaterialRequirements.isNotEmpty)
+            WorkerInfo(Icons.home_repair_service_outlined,
+                t('Bring: ${offer.serviceMaterialRequirements.join(", ")}', 'लाएँ: ${offer.serviceMaterialRequirements.join(", ")}'), lines: 2),
           if (offer.bookingNotes?.trim().isNotEmpty == true)
             WorkerInfo(Icons.message_outlined, offer.bookingNotes!, lines: 2),
           if ((offer.customerReputation['customer_rating_count'] as num? ?? 0) > 0)

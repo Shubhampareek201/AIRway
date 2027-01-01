@@ -1819,7 +1819,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final label = needsBill ? receipts.isNotEmpty ? t('Review cash payment', 'नकद भुगतान देखें')
           : t('Check payment status', 'भुगतान की स्थिति देखें')
         : showPayment ? advanceReady
-          ? t('Review advance · ₹${decimalAmount(due)}', 'अग्रिम देखें · ₹${decimalAmount(due)}')
+          ? t('Review & pay advance · ₹${decimalAmount(due)}', 'अग्रिम देखें और दें · ₹${decimalAmount(due)}')
           : t('Review payment · ₹${decimalAmount(due)}', 'भुगतान देखें · ₹${decimalAmount(due)}')
         : payable.length == 1
           ? t('Review balance · ${rupees(payable.single['balance_due'])}', 'शेष राशि देखें · ${rupees(payable.single['balance_due'])}')
@@ -1995,9 +1995,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           t('Wait for confirmation before paying again.', 'दोबारा भुगतान से पहले पुष्टि का इंतज़ार करें।'), Icons.hourglass_top_rounded),
       _ when visits.any(_needsDecision) => (t('Review a request', 'अनुरोध देखें'),
           t('Check the price and details before you decide.', 'फ़ैसला लेने से पहले राशि और विवरण जाँचें।'), Icons.fact_check_outlined),
-      _ when order?['ready_for_advance'] == true => (t('Confirm your booking', 'बुकिंग पक्की करें'),
+      _ when order?['ready_for_advance'] == true => (t('Advance payment pending', 'अग्रिम भुगतान बाकी है'),
           acceptedInspectionQuote ? t('Review the initial payment for your estimate.', 'अनुमान का पहला भुगतान देखें।')
-            : t('Pay the $percent% advance to start finding a professional.', 'प्रोफ़ेशनल खोजने के लिए $percent% अग्रिम दें।'),
+            : t('Pay the $percent% advance online. Professional matching starts after payment is verified.', 'ऑनलाइन $percent% अग्रिम दें। भुगतान की पुष्टि के बाद प्रोफ़ेशनल की तलाश शुरू होगी।'),
           Icons.event_available_rounded),
       _ when order?['ready_for_legacy_payment'] == true => (t('Confirm your booking', 'बुकिंग पक्की करें'),
           t('Review the total before you pay.', 'भुगतान से पहले कुल राशि देखें।'), Icons.receipt_long_outlined),

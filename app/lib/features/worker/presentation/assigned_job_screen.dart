@@ -1255,7 +1255,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final active = job.status == BookingStatus.inProgress;
     final completed = job.status == BookingStatus.completed;
     final pinned = ((waiting && !showOtp) || active) &&
-        MediaQuery.sizeOf(context).height >= 440 && MediaQuery.viewInsetsOf(context).bottom == 0;
+        MediaQuery.sizeOf(context).height >= 440 && MediaQuery.viewInsetsOf(context).bottom == 0 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 21;
     final t = AirwayText.tr;
     return WorkerPage(
       appBar: AppBar(title: Text('${t('Job', 'काम')} #${job.bookingId}')),
@@ -1268,6 +1269,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
           children: [
             _jobProgress(job),
+            if (waiting || active) _nextJobStep(job, showOtp: showOtp, active: active),
             if (showOtp)
               Card(child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 16, 14, 6),
@@ -1283,6 +1285,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             if (completed) _buildPaymentInfo(job),
             if (active) ...[
               _buildQuoteCard(job),
+              _buildExtraWorkCard(job),
               _buildEvidenceCard(job),
             ],
             if (!pinned && !showOtp && (waiting || active)) _buildActions(job),
@@ -1295,6 +1298,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             else ...[
               _buildScheduleInfo(job),
               _buildCustomerInfo(job),
+              _buildServiceInfo(job),
             ],
             if (_canShareLocation(job))
               Container(
@@ -1353,11 +1357,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ],
                 ),
               ),
-            if (!completed) _buildServiceInfo(job),
             _buildAssignmentInfo(job),
             if (!completed) _buildPaymentInfo(job),
             if (!active) _buildQuoteCard(job),
-            _buildExtraWorkCard(job),
+            if (!active) _buildExtraWorkCard(job),
             if (!active) _buildEvidenceCard(job),
             _buildDisputeCard(job),
             _buildReworkCaseCard(job),
@@ -1365,6 +1368,49 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             if (!waiting && !active) _buildActions(job),
           ],
         ),
+      ),
+    );
+  }
+
+  // Guidance reflects the very same stage and completion conditions as
+  // _buildActions. It does not grant permission or change job transitions.
+  Widget _nextJobStep(WorkerAssignmentDetail job, {required bool showOtp, required bool active}) {
+    final t = AirwayText.tr;
+    final hold = active ? extraWorkHold(job.extraWorkRequests) : null;
+    final hasAfterPhoto = job.workEvidence.any((row) => row['stage'] == 'after');
+    final (icon, title, detail) = switch (true) {
+      _ when showOtp => (Icons.lock_outline_rounded, t('Verify start OTP', 'शुरू करने का OTP जाँचें'),
+          t('Ask the customer for the start OTP and follow the verification steps below.',
+              'ग्राहक से शुरू करने का OTP लें और नीचे दिए गए पुष्टि के चरण पूरे करें।')),
+      _ when !active => (Icons.location_on_outlined, t('Travel to the appointment', 'अपॉइंटमेंट पर पहुँचें'),
+          t('Check the address, time and work details. Mark arrival only when you reach the customer.',
+              'पता, समय और काम की जानकारी देखें। ग्राहक के पास पहुँचने पर ही आगमन दर्ज करें।')),
+      _ when hold != null => (Icons.pending_actions_outlined, t('Extra work pending', 'अतिरिक्त काम लंबित'),
+          hold == 'Waiting for customer approval'
+              ? t('Waiting for customer approval', 'ग्राहक की मंज़ूरी का इंतज़ार है')
+              : t('Waiting for online payment', 'ऑनलाइन भुगतान का इंतज़ार है')),
+      _ when hasAfterPhoto => (Icons.verified_outlined, t('Verify completion', 'काम पूरा होने की पुष्टि करें'),
+          t('Review the finished work with the customer. Follow any pending estimate or approval steps before requesting the completion OTP.',
+              'ग्राहक के साथ पूरा काम जाँचें। समाप्ति OTP माँगने से पहले लंबित अनुमान या मंज़ूरी के चरण पूरे करें।')),
+      _ => (Icons.add_a_photo_outlined, t('Complete the agreed work', 'मंज़ूर काम पूरा करें'),
+          t('Review any estimate or extra work requests. Add the completion photo when the work is done.',
+              'अनुमान या अतिरिक्त काम के अनुरोध देखें। काम पूरा होने पर फ़ोटो जोड़ें।')),
+    };
+    return Card(
+      color: WorkerLook.soft,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          WorkerIcon(icon),
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(t('Next step', 'अगला कदम'), style: WorkerLook.small),
+            const SizedBox(height: 3),
+            Text(title, style: WorkerLook.heading),
+            const SizedBox(height: 4),
+            Text(detail, style: WorkerLook.small),
+          ])),
+        ]),
       ),
     );
   }
@@ -1416,7 +1462,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                     ),
                     const SizedBox(height: 6),
                     Semantics(selected: i == stage, child: Text(labels[i], textAlign: TextAlign.center,
-                        style: WorkerLook.small.copyWith(fontSize: 11,
+                        style: WorkerLook.small.copyWith(fontSize: 12,
                             color: i <= stage ? WorkerLook.green : WorkerLook.muted,
                             fontWeight: i == stage ? FontWeight.w700 : FontWeight.w400))),
                   ]),

@@ -326,7 +326,7 @@ class _CategoryTile extends StatelessWidget {
               maxLines: 3, overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                color: Color(0xFF38453E), fontSize: 10.75, height: 1.25, fontWeight: FontWeight.w500,
+                color: Color(0xFF38453E), fontSize: 12, height: 1.25, fontWeight: FontWeight.w500,
               ),
             ),
           ]),

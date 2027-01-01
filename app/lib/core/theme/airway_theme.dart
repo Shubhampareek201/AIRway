@@ -22,6 +22,7 @@ class AirwayTheme {
   static ThemeData get light {
     return ThemeData(
       useMaterial3: true,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
       brightness: Brightness.light,
       colorScheme: _scheme,
       scaffoldBackgroundColor: AirwayColors.background,
@@ -42,7 +43,7 @@ class AirwayTheme {
         style: FilledButton.styleFrom(
           backgroundColor: AirwayColors.primary,
           foregroundColor: Colors.white,
-          minimumSize: const Size(0, 52),
+          minimumSize: const Size(48, 52),
           shape: const ContinuousRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(16)),
           ),
@@ -56,7 +57,7 @@ class AirwayTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: AirwayColors.primary,
-          minimumSize: const Size(0, 52),
+          minimumSize: const Size(48, 52),
           side: const BorderSide(color: AirwayColors.border),
           shape: const ContinuousRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(16)),

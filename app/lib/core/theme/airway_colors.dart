@@ -22,8 +22,8 @@ class AirwayColors {
   static const backgroundSolid = Color(0xFFFFFFFF);
 
   static const text = Color(0xFF29251F);
-  static const textSecondary = Color(0xFF77736C);
-  static const textTertiary = Color(0xFF9A968E);
+  static const textSecondary = Color(0xFF625F59);
+  static const textTertiary = Color(0xFF686E68);
 
   static const border = Color(0xFFEAE6DE);
   static const borderStrong = Color(0xFFD8CCBC);
