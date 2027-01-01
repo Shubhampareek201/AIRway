@@ -8,6 +8,7 @@ import 'package:airway/features/payment/presentation/payment_result_screen.dart'
 import 'package:airway/features/booking/presentation/booking_confirmation_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -207,10 +208,8 @@ void main() {
   testWidgets(
     'receipt retry uses scoped GET and never resubmits checkout after an HTML error',
     (tester) async {
-      FlutterSecureStorage.setMockInitialValues({
-        'airway_access_token': 'demo',
-        'airway_refresh_token': 'demo',
-      });
+      FlutterSecureStorage.setMockInitialValues({});
+      await SecureSessionStorage.saveSession(accessToken: 'demo', refreshToken: 'demo');
       final client = _LocalClient();
       await HttpOverrides.runZoned(() async {
         await tester.pumpWidget(
@@ -239,10 +238,8 @@ void main() {
   testWidgets(
     'booking retry then two pay taps issue only one checkout and respect an already paid response',
     (tester) async {
-      FlutterSecureStorage.setMockInitialValues({
-        'airway_access_token': 'demo',
-        'airway_refresh_token': 'demo',
-      });
+      FlutterSecureStorage.setMockInitialValues({});
+      await SecureSessionStorage.saveSession(accessToken: 'demo', refreshToken: 'demo');
       const channel = MethodChannel('razorpay_flutter');
       final messenger = tester.binding.defaultBinaryMessenger;
       final calls = <String>[];
