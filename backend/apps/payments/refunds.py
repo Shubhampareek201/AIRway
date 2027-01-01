@@ -467,7 +467,7 @@ def process_payment_refund(refund_id):
         )
         earning_ids = [row.pk for row in locked_earnings]
         requires_finance_review = any(
-            row.status in (
+            row.partial_paid_amount > 0 or row.status in (
                 WorkerEarning.Status.RESERVED,
                 WorkerEarning.Status.PAID,
                 WorkerEarning.Status.RECOVERED,
@@ -514,6 +514,8 @@ def process_payment_refund(refund_id):
                         "worker_id": row.worker_id,
                         "status": row.status,
                         "net_amount": str(row.net_amount),
+                        "partial_paid_amount": str(row.partial_paid_amount),
+                        "reservation_remainder": str(row.reservation_remainder),
                         "gross_amount": str(row.gross_amount),
                         "payment_id": row.payment_id,
                     }

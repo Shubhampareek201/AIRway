@@ -17,6 +17,10 @@ abstract final class WorkerLook {
   static bool narrow(BuildContext context, double width) =>
       width < 310 || MediaQuery.textScalerOf(context).scale(13) > 16;
   static const amber = Color(0xFF915919);
+  static const reward = Color(0xFF5838A8);
+  static const rewardAccent = Color(0xFF7652D6);
+  static const rewardSurface = Color(0xFFF3F0FF);
+  static const rewardLine = Color(0xFFDED6FA);
   static const heading = TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: ink, letterSpacing: -.2);
   static const title = TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: ink, height: 1.3);
   static const small = TextStyle(fontSize: 12, height: 1.4, color: muted);
@@ -430,7 +434,9 @@ class WorkerFilters extends StatelessWidget {
 }
 
 class WorkerProgress extends StatelessWidget {
-  const WorkerProgress(this.value, {super.key, this.label});
+  const WorkerProgress(this.value, {super.key, this.label,
+    this.color = WorkerLook.green, this.track = WorkerLook.line});
+  final Color color, track;
   final double value;
   final String? label;
 
@@ -441,7 +447,7 @@ class WorkerProgress extends StatelessWidget {
     builder: (_, progress, _) => LinearProgressIndicator(
       value: progress, semanticsLabel: label, minHeight: 5,
       borderRadius: BorderRadius.circular(8),
-      color: WorkerLook.green, backgroundColor: WorkerLook.line,
+      color: color, backgroundColor: track,
     ),
   );
 }

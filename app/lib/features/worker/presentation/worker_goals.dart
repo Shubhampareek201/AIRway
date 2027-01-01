@@ -25,22 +25,23 @@ class WorkerGoals extends StatelessWidget {
     final title = next == null ? t('All monthly goals reached', 'इस महीने के सभी लक्ष्य पूरे')
         : t('$remaining more ${remaining == 1 ? "job" : "jobs"} for $reward', '$reward के लिए $remaining काम और');
     return Material(
-      color: const Color(0xFFFFF8E9),
-      shape: const RoundedRectangleBorder(borderRadius: WorkerLook.corners, side: BorderSide(color: Color(0xFFF0E2C6))),
+      color: WorkerLook.rewardSurface,
+      shape: const RoundedRectangleBorder(borderRadius: WorkerLook.corners, side: BorderSide(color: WorkerLook.rewardLine)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(onTap: onOpen, child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
-            const Icon(Icons.emoji_events_rounded, color: WorkerLook.amber, size: 21),
+            const Icon(Icons.emoji_events_rounded, color: WorkerLook.reward, size: 21),
             const SizedBox(width: 7),
-            Expanded(child: Text(t('Monthly rewards', 'मासिक रिवॉर्ड'), style: WorkerLook.title.copyWith(color: WorkerLook.amber))),
-            if (compact) const Icon(Icons.arrow_forward_rounded, size: 18),
+            Expanded(child: Text(t('Monthly rewards', 'मासिक रिवॉर्ड'), style: WorkerLook.title.copyWith(color: WorkerLook.reward))),
+            if (compact) const Icon(Icons.arrow_forward_rounded, color: WorkerLook.reward, size: 18),
           ]),
           const SizedBox(height: 8),
           Text(title, style: WorkerLook.heading),
           const SizedBox(height: 10),
-          WorkerProgress(count / limit, label: t('$count eligible jobs', '$count योग्य काम')),
+          WorkerProgress(count / limit, color: WorkerLook.rewardAccent, track: WorkerLook.rewardLine,
+              label: t('$count eligible jobs', '$count योग्य काम')),
           const SizedBox(height: 6),
           Wrap(alignment: WrapAlignment.spaceBetween, spacing: 8, children: [
             Text(next == null ? t('$count eligible jobs', '$count योग्य काम') : t('$count of $limit eligible jobs', '$limit में से $count योग्य काम'), style: WorkerLook.small),
@@ -52,7 +53,7 @@ class WorkerGoals extends StatelessWidget {
               Padding(padding: const EdgeInsets.only(bottom: 10), child: Row(children: [
                 Icon(goal['achieved'] == true ? Icons.check_circle_rounded :
                     goal == next ? Icons.flag_rounded : Icons.circle_outlined, size: 17,
-                    color: goal['achieved'] == true ? WorkerLook.green : WorkerLook.amber),
+                    color: goal['achieved'] == true ? WorkerLook.green : goal == next ? WorkerLook.reward : WorkerLook.muted),
                 const SizedBox(width: 8),
                 Expanded(child: Text(t('${target(goal)} jobs', '${target(goal)} काम'), style: WorkerLook.title)),
                 Flexible(child: Text(workerMoney(workerPaise(goal['reward'])), style: WorkerLook.heading)),
@@ -63,7 +64,7 @@ class WorkerGoals extends StatelessWidget {
             Text(t('Goals reset each month. Earned rewards stay in your balance until you transfer them.',
               'हर महीने नए लक्ष्य मिलते हैं। कमाए रिवॉर्ड ट्रांसफ़र तक बैलेंस में रहते हैं।'), style: WorkerLook.small),
           ] else
-            Text(t('See eligible jobs and all rewards', 'पात्रता और सभी रिवॉर्ड देखें'), style: WorkerLook.small.copyWith(color: WorkerLook.forest)),
+            Text(t('See eligible jobs and all rewards', 'पात्रता और सभी रिवॉर्ड देखें'), style: WorkerLook.small.copyWith(color: WorkerLook.reward)),
         ]),
       )),
     );

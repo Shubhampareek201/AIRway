@@ -523,13 +523,13 @@ class WorkerEarningAdmin(ModelAdmin):
     form = EarningReviewForm
     list_display = (
         "id", "worker", "booking", "earning_source", "extra_work", "settlement_batch", "withdrawal_request", "available_at", "gross_amount", "commission_rate",
-        "commission_amount", "adjustment_amount", "net_amount", "status", "payout_reference", "paid_at", "paid_by",
+        "commission_amount", "adjustment_amount", "net_amount", "partial_paid_amount", "status", "payout_reference", "paid_at", "paid_by",
     )
     list_filter = ("status", "created_at")
     search_fields = ("worker__user__name", "worker__user__phone", "booking__id", "extra_work__id", "payout_reference")
     readonly_fields = (
         "worker", "booking", "extra_work", "settlement_batch", "withdrawal_request", "available_at", "payment", "gross_amount", "commission_rate",
-        "commission_amount", "net_amount", "hold_reason", "paid_at", "paid_by",
+        "commission_amount", "net_amount", "partial_paid_amount", "reservation_remainder", "hold_reason", "paid_at", "paid_by",
         "cancelled_assignment_id", "cancelled_arrival_at", "arrival_distance_m", "arrival_accuracy_m", "compensated_group",
         "adjusted_by", "adjusted_at", "created_at", "updated_at",
     )

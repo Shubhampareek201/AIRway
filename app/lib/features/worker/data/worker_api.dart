@@ -444,12 +444,15 @@ class WorkerApi {
   }
 
   static Future<Map<String, dynamic>> requestEarningsWithdrawal(String bankVersion, {
-    required String expectedAmount, required int reviewedAfter, required bool demo,
+    required String amount, required String expectedBalance, required int reviewedAfter, required bool demo,
   }) async {
     final result = await _request(
       '/api/v1/workers/earnings/',
       method: 'POST',
-      data: {'bank_version': bankVersion, 'expected_amount': expectedAmount,
+      // Legacy servers only understand expected_amount. Never let them
+      // transfer a larger balance than the amount the worker confirmed.
+      data: {'bank_version': bankVersion, 'amount': amount,
+        'expected_balance': expectedBalance, 'expected_amount': amount,
         'instant_demo': demo, 'reviewed_after': reviewedAfter},
     );
     if (result is! Map) {
@@ -477,13 +480,15 @@ class WorkerApi {
   static Future<Map<String, dynamic>> requestMissionWithdrawal(
     String amount, {
     required String idempotencyKey,
+    required String expectedBalance,
     required String bankVersion,
     required bool demo,
   }) async {
     final result = await _request(
       '/api/v1/workers/reward-wallet/',
       method: 'POST',
-      data: {'amount': amount, 'idempotency_key': idempotencyKey, 'bank_version': bankVersion, 'instant_demo': demo},
+      data: {'amount': amount, 'idempotency_key': idempotencyKey, 'expected_balance': expectedBalance,
+        'bank_version': bankVersion, 'instant_demo': demo},
     );
     return Map<String, dynamic>.from(result as Map);
   }

@@ -726,11 +726,13 @@ def _earning_parts(earning):
     if not earning:
         return {}
     from .earnings import settled_components
-    cash, offset, recovery = settled_components(earning)
+    cash, offset, recovery, prior_paid = settled_components(earning)
     net = earning.net_amount
     return {
         "status": earning.status,
-        "payout_before_offsets": str(net + cash + offset + recovery) if net is not None else None,
+        "payout_before_offsets": str(net + cash + offset + recovery + prior_paid) if net is not None else None,
+        "partial_paid_amount": str(prior_paid),
+        "reservation_remainder": str(earning.reservation_remainder) if earning.status == WorkerEarning.Status.RESERVED else "0.00",
         "net_amount": str(net) if net is not None else None,
         "cod_cash_retained_amount": str(cash),
         "cod_remittance_offset_amount": str(offset),
@@ -2065,6 +2067,8 @@ class WorkerEarningsView(APIView):
         held = Q(status=WorkerEarning.Status.ON_HOLD)
         totals = ledger.aggregate(
             reserved=Sum("net_amount", filter=Q(status=WorkerEarning.Status.RESERVED)),
+            remainder=Sum("reservation_remainder", filter=Q(status=WorkerEarning.Status.RESERVED)),
+            prior_paid=Sum("partial_paid_amount"),
             available=Sum("net_amount", filter=available_rows & Q(
                 settlement_batch__isnull=True, withdrawal_request__isnull=True,
             )),
@@ -2075,6 +2079,11 @@ class WorkerEarningsView(APIView):
             on_hold_gross=Sum("gross_amount", filter=Q(status=WorkerEarning.Status.ON_HOLD)),
             paid=Sum("net_amount", filter=Q(status=WorkerEarning.Status.PAID)),
         )
+        # A split reservation locks a single service row, not its full value.
+        remainder = totals["remainder"] or Decimal("0.00")
+        totals["reserved"] = (totals["reserved"] or Decimal("0.00")) - remainder
+        totals["available"] = (totals["available"] or Decimal("0.00")) + remainder
+        totals["paid"] = (totals["paid"] or Decimal("0.00")) + (totals["prior_paid"] or Decimal("0.00"))
         cod_retained_total = CODCashAllocationItem.objects.filter(
             earning__worker=profile,
         ).aggregate(total=Sum("worker_cash_retained"))["total"] or Decimal("0.00")
@@ -2255,10 +2264,14 @@ class WorkerEarningsView(APIView):
         if profile is None:
             return Response({"detail": "No worker profile found."}, status=status.HTTP_404_NOT_FOUND)
         from .earnings import create_worker_withdrawal_request
+        if ("amount" in request.data or "expected_balance" in request.data) and request.data.get("amount") is None:
+            return Response({"detail": "Enter a withdrawal amount."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             withdrawal = create_worker_withdrawal_request(
                 profile.pk, bank_version=request.data.get("bank_version"),
                 expected_amount=request.data.get("expected_amount"),
+                requested_amount=request.data.get("amount"),
+                expected_balance=request.data.get("expected_balance"),
                 instant_demo=request.data.get("instant_demo") is True,
                 reviewed_after=request.data.get("reviewed_after"),
             )
@@ -2425,6 +2438,8 @@ class WorkerMissionWalletView(APIView):
                 if existing.amount != amount:
                     return Response({"detail": "This idempotency key was already used for a different withdrawal amount."}, status=status.HTTP_409_CONFLICT)
                 return Response({"id": existing.pk, "request_key": existing.request_key, "amount": str(existing.amount), "status": existing.status, "message": "This withdrawal request was already received."}, status=status.HTTP_200_OK)
+            if "expected_balance" in request.data and request.data["expected_balance"] != format(wallet.balance, ".2f"):
+                return Response({"detail": "Reward balance changed. Review your payout again."}, status=409)
             instant_demo = request.data.get("instant_demo") is True
             if instant_demo and not payout_banks.demo_enabled():
                 return Response({"detail": "Demo transfers are disabled."}, status=409)

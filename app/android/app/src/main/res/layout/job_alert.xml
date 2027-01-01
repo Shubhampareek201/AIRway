@@ -9,7 +9,7 @@
         android:id="@+id/job_amount"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:background="#FFFFF2CE"
+        android:background="#FFECE6FF"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:padding="4dp"

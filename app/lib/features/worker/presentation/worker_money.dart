@@ -15,6 +15,10 @@ int? workerPaise(Object? amount) {
   return match[1] == '-' ? -value : value;
 }
 
+// Exact decimal format for transfer APIs, independent of device locale.
+String transferAmount(int paise) =>
+    '${paise ~/ 100}.${(paise % 100).toString().padLeft(2, '0')}';
+
 String workerMoney(int? paise) => paise == null
     ? '—'
     : NumberFormat.currency(
@@ -59,6 +63,8 @@ class WorkerPaySplit extends StatelessWidget {
     final offset = workerPaise(row['cod_remittance_offset_amount']) ?? 0;
     final recovery = workerPaise(row['recovery_offset_amount']) ?? 0;
     final net = workerPaise(row['net_amount']);
+    final paid = workerPaise(row['partial_paid_amount']) ?? 0;
+    final left = workerPaise(row['reservation_remainder']) ?? 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -66,7 +72,10 @@ class WorkerPaySplit extends StatelessWidget {
           if (kept > 0) (t('Cash kept', 'अपने पास रखा नकद'), kept),
           if (offset > 0) (t('Applied to cash dues', 'नकद बकाया चुकाया'), -offset),
           if (recovery > 0) (t('Refund adjustment', 'रिफ़ंड में कटौती'), -recovery),
-          if (net != 0 || (kept + offset + recovery == 0)) (earningStatus(row), net),
+          if (paid > 0) (t('Previously transferred', 'पहले भेजी गई राशि'), paid),
+          if (left > 0) (t('Left in wallet', 'वॉलेट में बाकी'), left),
+          if (net != 0 || (kept + offset + recovery + paid == 0))
+            (earningStatus(row), net == null ? null : net - left),
         ])
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -89,9 +98,15 @@ class WorkerEarningRow extends StatelessWidget {
       'cod_cash_retained_amount',
       'cod_remittance_offset_amount',
       'recovery_offset_amount',
+      'partial_paid_amount',
+      'reservation_remainder',
     ].any((field) => (workerPaise(row[field]) ?? 0) > 0);
     final amount = workerPaise(row['payout_before_offsets'] ?? row['net_amount']);
-    final label = earningStatus(row);
+    final label = row['status'] == 'reserved' && (workerPaise(row['reservation_remainder']) ?? 0) > 0
+        ? t('Partial payout requested', 'आंशिक भुगतान का अनुरोध')
+        : row['status'] == 'available' && (workerPaise(row['partial_paid_amount']) ?? 0) > 0
+            ? t('Partially transferred', 'कुछ राशि भेजी गई')
+            : earningStatus(row);
     final date = _day(row['created_at']);
     final reference = row['payout_reference']?.toString().trim() ?? '';
     final adjustment = workerPaise(row['adjustment_amount']) ?? 0;
@@ -209,7 +224,7 @@ class WorkerRewardRow extends StatelessWidget {
           ),
           Text(
             '$sign${workerMoney(amount?.abs())}',
-            style: WorkerLook.heading.copyWith(color: debit || request ? WorkerLook.ink : WorkerLook.green),
+            style: WorkerLook.heading.copyWith(color: debit || request ? WorkerLook.ink : WorkerLook.reward),
           ),
         ],
       ),

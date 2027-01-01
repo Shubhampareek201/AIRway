@@ -894,7 +894,7 @@ def record_worker_earning_payable(earning, *, funding_source="customer"):
     )
 
 
-def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
+def record_worker_earning_payout(earning, *, payout_reference, paid_at=None, partial_item=None):
     """Clear an existing worker payable only after an actual UPI/bank transfer is recorded."""
     reference = str(payout_reference or "").strip()
     if not reference:
@@ -918,11 +918,20 @@ def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
         accrual_key = f"worker-earning:{earning.pk}:payable"
         if not FinanceJournal.objects.filter(idempotency_key=accrual_key, status=FinanceJournal.Status.POSTED).exists():
             record_worker_earning_payable(earning, funding_source="legacy")
+    key = f"worker-earning:{earning.pk}:payout"
     amount = _money(earning.net_amount)
+    if partial_item is not None:
+        if (partial_item.earning_id != earning.pk
+                or partial_item.withdrawal_request_id != earning.withdrawal_request_id
+                or not earning.reservation_remainder
+                or amount != partial_item.amount + earning.reservation_remainder):
+            raise InvalidJournal("Partial payout does not match the reserved earning.")
+        amount = _money(partial_item.amount)
+        key += f":part:{partial_item.pk}"
     if amount <= 0:
         raise InvalidJournal("Worker payout amount must be positive.")
     return post_journal(
-        idempotency_key=f"worker-earning:{earning.pk}:payout",
+        idempotency_key=key,
         source_type="worker_earning_payout",
         source_id=earning.pk,
         description=f"Worker payout for earning #{earning.pk}",
@@ -935,6 +944,8 @@ def record_worker_earning_payout(earning, *, payout_reference, paid_at=None):
             "earning_id": earning.pk,
             "worker_id": earning.worker_id,
             "payout_reference": reference,
+            **({"withdrawal_item_id": partial_item.pk,
+                "withdrawal_id": partial_item.withdrawal_request_id} if partial_item is not None else {}),
             "currency": "INR",
         },
     )
@@ -1003,25 +1014,36 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
     total = Decimal("0.00")
     payout_journals = {}
     for earning in earnings:
-        if earning.status != WorkerEarning.Status.PAID or earning.paid_at is None or not earning.payout_reference:
+        final_paid = (earning.status == WorkerEarning.Status.PAID
+                      and earning.paid_at is not None and bool(earning.payout_reference))
+        if not final_paid and not earning.partial_paid_amount:
             raise InvalidJournal(f"Earning #{earning.pk} has no verified completed payout.")
         if earning.payment_id and earning.payment.method == Payment.Method.COD:
             raise InvalidJournal("COD earnings cannot be treated as a direct AIRway payout recovery.")
         if int(snapshot_rows[earning.pk].get("worker_id") or 0) != worker.pk:
             raise InvalidJournal("The refund review snapshot does not match the selected worker.")
-        payout = FinanceJournal.objects.filter(
-            idempotency_key=f"worker-earning:{earning.pk}:payout",
-            status=FinanceJournal.Status.POSTED,
-        ).first()
-        if payout is None:
+        # Only posted bank credits count. For a split earning the unpaid
+        # remainder can be on hold while Finance reviews previous transfers.
+        key = f"worker-earning:{earning.pk}:payout"
+        keys = [key] if final_paid else []
+        if earning.partial_paid_amount:
+            parts = earning.withdrawal_history.filter(
+                withdrawal_request__worker=worker, withdrawal_request__status="paid",
+                withdrawal_request__paid_at__isnull=False,
+            ).exclude(withdrawal_request__payout_reference="").values_list("pk", flat=True)
+            keys.extend(f"{key}:part:{pk}" for pk in parts)
+        journals = list(FinanceJournal.objects.filter(
+            idempotency_key__in=keys, status=FinanceJournal.Status.POSTED,
+        ).order_by("pk"))
+        if not journals or (final_paid and not any(j.idempotency_key == key for j in journals)):
             raise InvalidJournal(f"Earning #{earning.pk} has no posted bank/UPI payout journal.")
         paid_amount = sum(
-            FinanceJournalEntry.objects.filter(journal=payout, account__code="1000")
+            FinanceJournalEntry.objects.filter(journal__in=journals, account__code="1000")
             .values_list("credit", flat=True), Decimal("0.00")
         )
         if normalized[earning.pk] > paid_amount:
             raise InvalidJournal(f"Recovery for earning #{earning.pk} exceeds its verified payout.")
-        payout_journals[earning.pk] = payout
+        payout_journals[earning.pk] = [journal.pk for journal in journals]
         total += normalized[earning.pk]
 
     if total > _money(review.refund.amount):
@@ -1045,7 +1067,8 @@ def create_worker_recovery_case(*, refund_review, worker, items, created_by, not
             ],
             metadata={
                 "refund_review_id": review.pk, "earning_id": earning.pk,
-                "worker_id": worker.pk, "verified_payout_journal_id": payout_journals[earning.pk].pk,
+                "worker_id": worker.pk, "verified_payout_journal_id": payout_journals[earning.pk][-1],
+                "verified_payout_journal_ids": payout_journals[earning.pk],
                 "amount": str(amount), "currency": "INR",
             },
         )

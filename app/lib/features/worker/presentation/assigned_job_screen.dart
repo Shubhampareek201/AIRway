@@ -1681,7 +1681,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                     style: WorkerLook.small)
               else if (pay['status'] == 'on_hold')
                 Text(t('Under review by AIRway', 'AIRway जाँच कर रहा है'), style: WorkerLook.small)
-              else if (['cod_cash_retained_amount', 'cod_remittance_offset_amount', 'recovery_offset_amount']
+              else if (['cod_cash_retained_amount', 'cod_remittance_offset_amount', 'recovery_offset_amount',
+                  'partial_paid_amount', 'reservation_remainder']
                   .any((key) => (workerPaise(pay[key]) ?? 0) > 0))
                 WorkerPaySplit(pay)
               else

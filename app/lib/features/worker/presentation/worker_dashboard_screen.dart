@@ -71,7 +71,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
   bool _missionWithdrawalSaving = false;
   bool _missionHistoryLoadingMore = false;
   String? _missionWithdrawalRequestKey;
-  String? _missionWithdrawalAmount;
+  String? _missionWithdrawalReview;
   int _selectedTab = 0;
   DateTime? _focusDay;
   final _jobClock = JobMinuteClock();
@@ -1185,12 +1185,12 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (_earningsWithdrawalSubmitting || !payout.canRequest || _earningsError != null) return;
     final bank = _profile?.bank;
     if (bank == null || bank.version == null) return;
-    final confirmed = await reviewBankPayout(context, bank, payout.balance);
-    if (!confirmed || !mounted || _earningsWithdrawalSubmitting) return;
+    final selected = await reviewBankPayout(context, bank, payout.available!, minimumBalance: payout.minimum);
+    if (selected == null || !mounted || _earningsWithdrawalSubmitting) return;
     final t = AirwayText.tr;
     final current = _payout;
     if (_earningsError != null || !current.canRequest || current.available != payout.available ||
-        bank.version != _profile?.bank?.version) {
+        current.latest?['id'] != payout.latest?['id'] || bank.version != _profile?.bank?.version) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(t('Payout details changed. Review them before requesting again.',
             'भुगतान की जानकारी बदली है। अनुरोध से पहले उसे फिर जाँचें।')),
@@ -1200,12 +1200,11 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     setState(() => _earningsWithdrawalSubmitting = true);
     try {
       final result = await WorkerApi.requestEarningsWithdrawal(bank.version!,
-          expectedAmount: payout.expectedAmount, demo: bank.demo,
+          amount: transferAmount(selected), expectedBalance: payout.expectedAmount, demo: bank.demo,
           reviewedAfter: int.tryParse('${payout.latest?['id']}') ?? 0);
       if (!mounted) return;
       final transfer = result['withdrawal'] as Map?;
-      final value = transfer?['amount'];
-      final amount = value == null ? payout.balance : '₹$value';
+      final amount = workerMoney(workerPaise(transfer?['amount']) ?? selected);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(transfer?['status'] == 'paid' && transfer?['demo'] == true
             ? t('$amount demo transfer complete · ••${bank.last4}', '$amount का डेमो ट्रांसफ़र पूरा · ••${bank.last4}')
@@ -1286,35 +1285,35 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     if (balance <= 0) return;
     final bank = _profile?.bank;
     if (bank == null || bank.version == null) return;
-    final amount = '${balance ~/ 100}.${(balance % 100).toString().padLeft(2, '0')}';
-    if (_missionWithdrawalAmount != amount) {
-      _missionWithdrawalRequestKey = null;
-      _missionWithdrawalAmount = null;
-    }
-    final confirmed = await reviewBankPayout(context, bank, '₹$amount', rewards: true);
-    if (!confirmed || !mounted || _missionWithdrawalSaving) return;
-    if (_profile?.bank?.version != bank.version ||
-        workerPaise(_missionWallet?['balance']) != workerPaise(amount)) {
+    final selected = await reviewBankPayout(context, bank, balance, rewards: true);
+    if (selected == null || !mounted || _missionWithdrawalSaving) return;
+    if (_missionWalletError != null || _profile?.bank?.version != bank.version ||
+        workerPaise(_missionWallet?['balance']) != balance) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr(
         'Bank or balance changed. Review the payout again.', 'बैंक या बैलेंस बदल गया है। भुगतान फिर जाँचें।'))));
       return;
     }
-    _missionWithdrawalRequestKey ??= DateTime.now().microsecondsSinceEpoch.toString();
-    _missionWithdrawalAmount ??= amount;
+    final review = '${bank.version}:$balance:$selected';
+    if (_missionWithdrawalReview != review) {
+      _missionWithdrawalRequestKey = DateTime.now().microsecondsSinceEpoch.toString();
+      _missionWithdrawalReview = review;
+    }
     setState(() => _missionWithdrawalSaving = true);
     try {
       final transfer = await WorkerApi.requestMissionWithdrawal(
+        transferAmount(selected),
         demo: bank.demo,
-        _missionWithdrawalAmount!,
+        expectedBalance: transferAmount(balance),
         idempotencyKey: _missionWithdrawalRequestKey!,
         bankVersion: bank.version!,
       );
+      final amount = workerMoney(workerPaise(transfer['amount']) ?? selected);
       _missionWithdrawalRequestKey = null;
-      _missionWithdrawalAmount = null;
+      _missionWithdrawalReview = null;
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(transfer['status'] == 'paid' && bank.demo
-            ? AirwayText.tr('₹$amount demo transfer complete', '₹$amount का डेमो ट्रांसफ़र पूरा')
+            ? AirwayText.tr('$amount demo transfer complete', '$amount का डेमो ट्रांसफ़र पूरा')
             : AirwayText.tr('Check your reward payout history.', 'रिवॉर्ड का भुगतान इतिहास देखें।'))),
       );
       await _refresh();
@@ -1367,16 +1366,17 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
             padding: const EdgeInsets.all(16),
-            decoration: const BoxDecoration(color: WorkerLook.soft, borderRadius: WorkerLook.corners),
+            decoration: const BoxDecoration(color: WorkerLook.rewardSurface, borderRadius: WorkerLook.corners),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text(t('Reward balance', 'रिवॉर्ड बैलेंस'), style: WorkerLook.title),
+              Text(t('Reward balance', 'रिवॉर्ड बैलेंस'), style: WorkerLook.title.copyWith(color: WorkerLook.reward)),
               const SizedBox(height: 4),
               Text(workerMoney(workerPaise(data['balance'])),
-                  style: WorkerLook.page.copyWith(fontSize: 25, color: WorkerLook.forest)),
+                  style: WorkerLook.page.copyWith(fontSize: 25, color: WorkerLook.reward)),
               Text(t('Separate from job earnings', 'काम की कमाई से अलग'), style: WorkerLook.small),
               if (balance > 0 && hasBank) ...[
                 const SizedBox(height: 12),
                 FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: WorkerLook.reward),
                   onPressed: _missionWithdrawalSaving ? null : _withdrawMissionRewards,
                   icon: _missionWithdrawalSaving
                       ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))

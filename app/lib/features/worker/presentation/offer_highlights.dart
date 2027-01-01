@@ -146,7 +146,7 @@ class JobPay extends StatelessWidget {
             margin: const EdgeInsets.only(top: 7),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             decoration: BoxDecoration(
-              color: const Color(0xFFFFF5DA),
+              color: WorkerLook.rewardSurface,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
@@ -160,7 +160,7 @@ class JobPay extends StatelessWidget {
                       'काम पूरा होने की पुष्टि पर मासिक इनाम के लिए +$rewards',
                     ),
                     style: WorkerLook.small.copyWith(
-                      color: WorkerLook.amber,
+                      color: WorkerLook.reward,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -182,7 +182,7 @@ class _RewardStar extends StatelessWidget {
     const trophy = Icon(
       Icons.emoji_events_rounded,
       size: 23,
-      color: Color(0xFFB96904),
+      color: WorkerLook.rewardAccent,
     );
     if (!animate || AirMotion.reduced(context)) return trophy;
     return ExcludeSemantics(
@@ -208,7 +208,7 @@ class _RewardStar extends StatelessWidget {
                         child: const Icon(
                           Icons.auto_awesome,
                           size: 11,
-                          color: WorkerLook.amber,
+                          color: WorkerLook.reward,
                         ),
                       ),
                     ),

@@ -319,6 +319,137 @@ class WorkerEarningLedgerTests(TestCase):
         self._add_available_earning(Decimal("100.00"))
         return Decimal("580.00")
 
+    def _payout_request(self, amount, balance, *, demo=True, previous=0, **extra):
+        client = APIClient()
+        client.force_authenticate(user=self.worker_user)
+        return client.post("/api/v1/workers/earnings/", {
+            "amount": amount, "expected_amount": amount, "expected_balance": balance,
+            "bank_version": self.bank_version, "instant_demo": demo,
+            "reviewed_after": previous, **extra,
+        }, format="json")
+
+    def _wallet(self):
+        client = APIClient()
+        # Use a fresh auth user rather than the fixture's cached worker profile.
+        client.force_authenticate(user=User.objects.get(pk=self.worker_user.pk))
+        return client.get("/api/v1/workers/earnings/").data
+
+    def test_multiple_partial_payouts_then_full_keep_exact_earning_and_journals(self):
+        row = self._add_available_earning(Decimal("1200.00"))
+        previous = 0
+        for amount, balance, left, paid in [
+            ("100.25", "1200.00", "1099.75", "100.25"),
+            ("599.75", "1099.75", "500.00", "700.00"),
+            ("500.00", "500.00", "0.00", "1200.00"),
+        ]:
+            response = self._payout_request(amount, balance, previous=previous)
+            self.assertEqual(response.status_code, 201, response.data)
+            self.assertEqual(response.data["withdrawal"]["amount"], amount)
+            self.assertEqual(self._payout_request(amount, balance, previous=previous).status_code, 409)
+            previous = response.data["withdrawal"]["id"]
+            page = self._wallet()
+            self.assertEqual(page["summary"]["available"], left)
+            self.assertEqual(page["summary"]["reserved"], "0.00")
+            self.assertEqual(page["summary"]["bank_paid"], paid)
+            self.assertEqual(page["summary"]["earned"], "1200.00")
+            self.assertEqual(page["results"][0]["payout_before_offsets"], "1200.00")
+        row.refresh_from_db()
+        self.assertEqual(row.status, WorkerEarning.Status.PAID)
+        self.assertEqual(row.withdrawal_history.count(), 3)
+        self.assertEqual(row.partial_paid_amount, Decimal("700.00"))
+        journals = FinanceJournal.objects.filter(source_type="worker_earning_payout", source_id=str(row.pk))
+        self.assertEqual(journals.count(), 3)
+        self.assertEqual(sum(j.entries.get(account__code="1000").credit for j in journals), Decimal("1200.00"))
+        self.assertEqual(FinanceJournal.objects.get(
+            idempotency_key=f"worker-earning:{row.pk}:payable"
+        ).entries.get(account__code="2000").credit, Decimal("1200.00"))
+
+    def test_threshold_is_on_balance_and_one_paise_can_be_requested(self):
+        self._add_available_earning(Decimal("500.00"))
+        response = self._payout_request("0.01", "500.00")
+        self.assertEqual(response.status_code, 201, response.data)
+        page = self._wallet()
+        self.assertEqual(page["summary"]["available"], "499.99")
+        self.assertEqual(page["withdrawal"]["lock_reason"], "minimum")
+        self.assertEqual(self._payout_request("1.00", "499.99", previous=response.data["withdrawal"]["id"]).status_code, 409)
+        self.assertEqual(WorkerWithdrawalRequest.objects.count(), 1)
+
+    def test_partial_reservation_release_restores_the_wallet_and_preserves_snapshots(self):
+        self._add_withdrawable_balance()
+        result = self._payout_request("135.50", "580.00", demo=False)
+        self.assertEqual(result.status_code, 201, result.data)
+        withdrawal = WorkerWithdrawalRequest.objects.get()
+        self.assertEqual(list(withdrawal.items.values_list("amount", flat=True)), [Decimal("80"), Decimal("55.50")])
+        page = self._wallet()
+        self.assertEqual(page["summary"]["available"], "444.50")
+        self.assertEqual(page["summary"]["reserved"], "135.50")
+        self.assertEqual(page["summary"]["earned"], "580.00")
+        self.assertEqual(page["withdrawal"]["lock_reason"], "requested")
+        self.assertEqual(WorkerEarning.objects.filter(status="available").count(), 4)
+        reject_worker_withdrawal_request(withdrawal.pk, "Bank review", self.admin_user)
+        page = self._wallet()
+        self.assertEqual(page["summary"]["available"], "580.00")
+        self.assertEqual(page["summary"]["reserved"], "0.00")
+        self.assertEqual(page["withdrawal"]["lock_reason"], "locked")
+        self.assertFalse(WorkerEarning.objects.filter(reservation_remainder__gt=0).exists())
+        self.assertEqual(withdrawal.items.count(), 2)
+
+    def test_partial_payment_survives_callback_and_only_tail_enters_weekly_batch(self):
+        self._add_withdrawable_balance()
+        result = self._payout_request("30.50", "580.00", demo=False)
+        self.assertEqual(result.status_code, 201, result.data)
+        withdrawal = WorkerWithdrawalRequest.objects.get()
+        for _ in range(2):
+            mark_worker_withdrawal_paid(withdrawal.pk, "UTR-PART", self.admin_user)
+        row = sync_worker_earning(self.booking.pk, self.payment.pk)
+        self.assertEqual(row.net_amount, Decimal("49.50"))
+        self.assertEqual(calculate_worker_earning_net(row), Decimal("49.50"))
+        self.assertIsNone(row.withdrawal_request_id)
+        self.assertEqual(self._wallet()["summary"]["available"], "549.50")
+        batch, = create_weekly_worker_settlements([row.pk], created_by=self.admin_user)
+        self.assertEqual(batch.total_amount, Decimal("49.50"))
+        mark_worker_payout_settlement_paid(batch.pk, "UTR-TAIL", self.admin_user)
+        self.assertEqual(self._wallet()["summary"]["bank_paid"], "80.00")
+        self.assertEqual(self._wallet()["summary"]["earned"], "580.00")
+
+    def test_split_rejects_invalid_and_stale_amounts_without_side_effects(self):
+        self._add_withdrawable_balance()
+        for amount in [None, "", "NaN", "0.01e2", "-0.01", "0.00", "1.111", "580.01", True]:
+            with self.subTest(amount=amount):
+                self.assertIn(self._payout_request(amount, "580.00").status_code, (400, 409))
+        self.assertEqual(self._payout_request("12.00", "581.00").status_code, 409)
+        self.assertEqual(self._payout_request("12.00", "580.00", expected_amount="200.00").status_code, 409)
+        self.assertEqual(self._payout_request("12.00", "580.00", bank_version="stale").status_code, 409)
+        self.assertFalse(WorkerWithdrawalRequest.objects.exists())
+        self.assertEqual(self._wallet()["summary"]["available"], "580.00")
+
+    def test_partial_payout_freezes_remaining_balance_during_refund(self):
+        from apps.payments.refunds import process_payment_refund
+        from apps.finance.services import create_worker_recovery_case, InvalidJournal
+        self._add_withdrawable_balance()
+        self.assertEqual(self._payout_request("10.25", "580.00").status_code, 201)
+        row = WorkerEarning.objects.get(booking=self.booking)
+        refund = PaymentRefund.objects.create(
+            payment=self.payment, booking=self.booking, amount=Decimal("20.00"),
+            wallet_amount=Decimal("20.00"), gateway_amount=Decimal("0.00"),
+            reason=PaymentRefund.Reason.ADMIN_ADJUSTMENT, status=PaymentRefund.Status.PENDING,
+        )
+        process_payment_refund(refund.pk)
+        review = RefundFinanceReview.objects.get(refund=refund)
+        row.refresh_from_db()
+        self.assertEqual(row.status, WorkerEarning.Status.ON_HOLD)
+        self.assertEqual(row.net_amount, Decimal("69.75"))
+        self.assertEqual(self._wallet()["withdrawal"]["lock_reason"], "finance_review")
+        self.assertEqual(review.context_snapshot["earnings"][0]["partial_paid_amount"], "10.25")
+        def recovery(amount):
+            return create_worker_recovery_case(
+                refund_review=review, worker=self.worker, items=[{"earning_id": row.pk, "amount": amount}],
+                created_by=self.admin_user, note="Verified partial transfer",
+            )
+        with self.assertRaises(InvalidJournal):
+            recovery("10.26")
+        self.assertEqual(recovery("10.25").total_amount, Decimal("10.25"))
+
     def test_request_must_match_reviewed_balance_and_excludes_zero_rows(self):
         self._add_withdrawable_balance()
         zero = self._add_available_earning(Decimal("0.00"))

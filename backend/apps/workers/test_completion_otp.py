@@ -581,7 +581,7 @@ class WorkerCompletionOTPTests(TestCase):
     def test_instant_reward_demo_is_idempotent_and_separate(self):
         wallet = WorkerRewardWallet.objects.create(worker=self.worker, balance=500, total_earned=500)
         payload = {"bank_version": confirmed_bank(self.worker), "amount": "200.00",
-                   "idempotency_key": "reward-demo-1", "instant_demo": True}
+                   "idempotency_key": "reward-demo-1", "instant_demo": True, "expected_balance": "500.00"}
         for expected in (201, 200):
             result = self.client.post("/api/v1/workers/reward-wallet/", payload, format="json")
             self.assertEqual(result.status_code, expected, result.data)
@@ -589,6 +589,9 @@ class WorkerCompletionOTPTests(TestCase):
         wallet.refresh_from_db()
         self.assertEqual(wallet.balance, 300)
         self.assertEqual(wallet.total_withdrawn, 200)
+        stale = self.client.post("/api/v1/workers/reward-wallet/",
+                                 {**payload, "idempotency_key": "reward-demo-2"}, format="json")
+        self.assertEqual(stale.status_code, 409)
         self.assertEqual(WorkerRewardTransaction.objects.filter(wallet=wallet).count(), 1)
         self.assertTrue(WorkerRewardWithdrawal.objects.get(worker=self.worker).payout_reference.startswith("DEMO-"))
 

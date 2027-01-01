@@ -1,4 +1,5 @@
 from datetime import timedelta
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -81,7 +82,7 @@ def _upsert_worker_earning(booking, worker, payment, gross_amount, extra_work=No
     # a partial deduction. Only a new refund review may freeze this balance.
     if existing and (
         existing.withdrawal_request_id or existing.settlement_batch_id
-        or existing.cod_allocations.exists()
+        or existing.partial_paid_amount or existing.cod_allocations.exists()
         or existing.cod_remittance_offsets.exists()
         or existing.recovery_offsets.exists()
     ):
@@ -189,7 +190,7 @@ def settled_components(earning):
     cash = sum((r.worker_cash_retained for r in earning.cod_allocations.all()), zero)
     offset = sum((r.amount for r in earning.cod_remittance_offsets.all()), zero)
     recovery = sum((r.amount for r in earning.recovery_offsets.all()), zero)
-    return cash, offset, recovery
+    return cash, offset, recovery, earning.partial_paid_amount
 
 
 def calculate_worker_earning_net(earning):
@@ -439,13 +440,19 @@ MINIMUM_WORKER_WITHDRAWAL = Decimal("500.00")
 
 @transaction.atomic
 def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_amount=None,
-                                     instant_demo=False, reviewed_after=None):
-    """Reserve every currently available job earning in one worker-initiated request."""
+                                     instant_demo=False, reviewed_after=None,
+                                     requested_amount=None, expected_balance=None):
+    """Lock eligible earnings in ID order and reserve only the confirmed amount."""
     worker = WorkerProfile.objects.select_for_update().get(pk=worker_id)
+    if worker.status != WorkerProfile.Status.APPROVED:
+        raise ValidationError("Only approved workers can withdraw job earnings.")
     if instant_demo:
         from .payout_banks import demo_enabled
         if not demo_enabled() or not expected_amount or type(reviewed_after) is not int:
             raise ValidationError("Refresh the demo account and review your balance.")
+    if instant_demo or requested_amount is not None:
+        if type(reviewed_after) is not int:
+            raise ValidationError("Review the latest transfer history before withdrawing.")
         # A retry must not withdraw a later, coincidentally identical balance.
         previous = WorkerWithdrawalRequest.objects.filter(worker=worker).order_by(
             "-requested_at", "-pk",
@@ -484,16 +491,28 @@ def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_a
         )
         .order_by("pk")
     )
-    amount = sum((earning.net_amount for earning in earnings), Decimal("0.00"))
-    if expected_amount is not None and str(expected_amount) != format(amount, ".2f"):
-        raise ValidationError("Your balance changed. Refresh and review the new amount.")
-    if amount < MINIMUM_WORKER_WITHDRAWAL:
+    balance = sum((earning.net_amount for earning in earnings), Decimal("0.00"))
+    # ₹500 unlocks the wallet. The worker may then select any positive amount.
+    if balance < MINIMUM_WORKER_WITHDRAWAL:
         raise ValidationError(
             f"Minimum withdrawal balance is ₹{MINIMUM_WORKER_WITHDRAWAL:.2f}. "
-            f"Your available balance is ₹{amount:.2f}."
+            f"Your available balance is ₹{balance:.2f}."
         )
-    if not earnings:
-        raise ValidationError("There are no available job earnings to withdraw.")
+    if requested_amount is None:
+        # Full-balance requests from earlier app versions.
+        if expected_balance is not None:
+            raise ValidationError("Enter a withdrawal amount.")
+        amount = balance
+    else:
+        if expected_balance != format(balance, ".2f"):
+            raise ValidationError("Your balance changed. Refresh and review the new amount.")
+        if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", str(requested_amount)):
+            raise ValidationError("Enter a positive amount with up to two decimal places.")
+        amount = Decimal(str(requested_amount)).quantize(Decimal("0.01"))
+        if amount <= 0 or amount > balance:
+            raise ValidationError("Enter an amount within your available balance.")
+    if expected_amount is not None and str(expected_amount) != format(amount, ".2f"):
+        raise ValidationError("Your balance changed. Refresh and review the new amount.")
 
     from .payout_banks import payout_destination
     withdrawal = WorkerWithdrawalRequest.objects.create(
@@ -501,15 +520,19 @@ def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_a
         amount=amount,
         payout_destination=payout_destination(worker, bank_version),
     )
+    remaining = amount
     for earning in earnings:
+        if not remaining:
+            break
+        reserved = min(earning.net_amount, remaining)
         WorkerWithdrawalRequestItem.objects.create(
-            withdrawal_request=withdrawal,
-            earning=earning,
-            amount=earning.net_amount,
+            withdrawal_request=withdrawal, earning=earning, amount=reserved,
         )
         earning.status = WorkerEarning.Status.RESERVED
         earning.withdrawal_request = withdrawal
-        earning.save(update_fields=["status", "withdrawal_request", "updated_at"])
+        earning.reservation_remainder = earning.net_amount - reserved
+        earning.save(update_fields=["status", "withdrawal_request", "reservation_remainder", "updated_at"])
+        remaining -= reserved
 
     if instant_demo:
         # Only a synthetic, version-checked bank can reach this branch. Reuse the
@@ -555,7 +578,9 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
         earning.withdrawal_request_id != withdrawal.pk
         or earning.status != WorkerEarning.Status.RESERVED
         or earning.net_amount is None
-        or earning.net_amount != item.amount
+        or earning.worker_id != worker_id
+        or earning.settlement_batch_id is not None
+        or earning.net_amount != item.amount + earning.reservation_remainder
         for item, earning in zip(items, earnings)
     ):
         raise ValidationError("The reserved worker earnings are incomplete, held, or changed since the request.")
@@ -563,8 +588,26 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
     if actual_total != withdrawal.amount:
         raise ValidationError("The withdrawal amount no longer matches its earning snapshots.")
 
+    from apps.finance.services import record_worker_earning_payout
     paid_at = timezone.now()
-    for earning in earnings:
+    for item, earning in zip(items, earnings):
+        if earning.reservation_remainder:
+            # Accrue the full payable before reducing the remaining balance.
+            journal = record_worker_earning_payout(
+                earning, payout_reference=reference, paid_at=paid_at, partial_item=item,
+            )
+            if journal is None:
+                raise ValidationError("The earning has no verified bank payable.")
+            earning.partial_paid_amount += item.amount
+            earning.net_amount = earning.reservation_remainder
+            earning.reservation_remainder = Decimal("0.00")
+            earning.withdrawal_request = None
+            earning.status = WorkerEarning.Status.AVAILABLE
+            earning.save(update_fields=[
+                "status", "withdrawal_request", "partial_paid_amount", "net_amount",
+                "reservation_remainder", "updated_at",
+            ])
+            continue
         earning.status = WorkerEarning.Status.PAID
         earning.payout_reference = reference[:100]
         earning.paid_at = paid_at
@@ -572,7 +615,6 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
         earning.save(update_fields=[
             "status", "payout_reference", "paid_at", "paid_by", "updated_at",
         ])
-        from apps.finance.services import record_worker_earning_payout
         record_worker_earning_payout(earning, payout_reference=reference, paid_at=paid_at)
 
     withdrawal.status = WorkerWithdrawalRequest.Status.PAID
@@ -635,8 +677,9 @@ def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
         elif earning.status == WorkerEarning.Status.RESERVED:
             earning.status = WorkerEarning.Status.AVAILABLE
         earning.withdrawal_request = None
+        earning.reservation_remainder = Decimal("0.00")
         earning.save(update_fields=[
-            "status", "withdrawal_request", "hold_reason", "updated_at",
+            "status", "withdrawal_request", "reservation_remainder", "hold_reason", "updated_at",
         ])
 
     now = timezone.now()

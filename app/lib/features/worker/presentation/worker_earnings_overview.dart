@@ -40,10 +40,7 @@ class JobPayout {
       minimum != null && (available ?? 0) > 0 && available! >= minimum!;
   String get balance => workerMoney(available);
 
-  String get expectedAmount {
-    final cents = available!;
-    return '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
-  }
+  String get expectedAmount => transferAmount(available!);
 
   bool get hasHolds => held > 0 || unpriced > 0;
 }

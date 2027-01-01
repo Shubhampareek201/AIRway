@@ -9,6 +9,7 @@ import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/worker/data/worker_api.dart';
 import 'package:airway/features/worker/data/worker_models.dart';
 import 'package:airway/features/worker/presentation/worker_ui.dart';
+import 'package:airway/features/worker/presentation/worker_money.dart';
 
 // Used only for reward requests created before bank confirmation was introduced.
 String maskedWorkerUpi(String value) {
@@ -290,34 +291,138 @@ class _BankSummary extends StatelessWidget {
   );
 }
 
-Future<bool> reviewBankPayout(BuildContext context, WorkerBank bank, String amount, {bool rewards = false}) async {
-  final t = AirwayText.tr;
-  return await showModalBottomSheet<bool>(
-    context: context, isScrollControlled: true, useSafeArea: true, backgroundColor: Colors.white,
-    constraints: const BoxConstraints(maxWidth: 560),
-    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-    builder: (sheet) => SafeArea(top: false, child: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text(rewards ? t('Review reward payout', 'रिवॉर्ड भुगतान की जाँच') : t('Review payout', 'भुगतान की जाँच'), style: WorkerLook.page),
-        const SizedBox(height: 8),
-        Text(amount, style: WorkerLook.page.copyWith(fontSize: 28, color: WorkerLook.green)),
-        const SizedBox(height: 14),
-        _BankSummary(bank),
-        const SizedBox(height: 12),
-        if (!bank.demo) Text(rewards
-            ? t('The requested reward balance will go to AIRway for review.', 'रिवॉर्ड निकासी अनुरोध AIRway को समीक्षा के लिए जाएगा।')
-            : t('The full balance will be reserved until AIRway reviews your request. Another payout requires an unlock.',
-                'समीक्षा तक पूरी रकम अलग रखी जाएगी। अगले भुगतान के लिए निकासी फिर खुलनी चाहिए।'),
-            style: WorkerLook.small),
-        if (bank.demo) Text(t('Demo only. No money will be transferred.', 'सिर्फ़ डेमो। असली पैसे ट्रांसफ़र नहीं होंगे।'),
-            style: WorkerLook.title.copyWith(color: WorkerLook.amber)),
-        const SizedBox(height: 18),
-        FilledButton(onPressed: () => Navigator.pop(sheet, true), child: Text(bank.demo
-            ? t('Transfer $amount · Demo', '$amount ट्रांसफ़र करें · डेमो')
-            : t('Request $amount', '$amount का अनुरोध करें'))),
-        TextButton(onPressed: () => Navigator.pop(sheet, false), child: Text(t('Go back', 'वापस जाएँ'))),
-      ]),
-    )),
-  ) ?? false;
+/// Returns the exact paise confirmed by the worker, or null on dismissal.
+Future<int?> reviewBankPayout(
+  BuildContext context, WorkerBank bank, int available, {
+  bool rewards = false, int? minimumBalance,
+}) => showModalBottomSheet<int>(
+  context: context, isScrollControlled: true, useSafeArea: true, backgroundColor: Colors.white,
+  constraints: const BoxConstraints(maxWidth: 560),
+  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+  builder: (_) => _PayoutSheet(bank, available, rewards, minimumBalance),
+);
+
+class _PayoutSheet extends StatefulWidget {
+  const _PayoutSheet(this.bank, this.available, this.rewards, this.minimum);
+  final WorkerBank bank;
+  final int available;
+  final bool rewards;
+  final int? minimum;
+
+  @override
+  State<_PayoutSheet> createState() => _PayoutSheetState();
+}
+
+class _PayoutSheetState extends State<_PayoutSheet> {
+  final _amount = TextEditingController();
+  int? _reviewing;
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    super.dispose();
+  }
+
+  void _useFullBalance() {
+    final text = transferAmount(widget.available);
+    setState(() => _amount.value = TextEditingValue(
+      text: text, selection: TextSelection.collapsed(offset: text.length),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AirwayText.tr;
+    final bank = widget.bank;
+    final rewards = widget.rewards;
+    final accent = rewards ? WorkerLook.reward : WorkerLook.forest;
+    final balance = widget.available;
+    final limit = widget.minimum;
+    final input = _amount.text.trim();
+    final value = _reviewing ?? (RegExp(r'^[0-9]{1,10}(?:\.[0-9]{1,2})?$').hasMatch(input)
+        ? workerPaise(input) : null);
+    final reviewing = _reviewing != null;
+    final invalid = value == null || value <= 0 || value > balance;
+    final error = !invalid || input.isEmpty ? null : value != null && value > balance
+        ? t('Amount exceeds your balance.', 'रकम आपके बैलेंस से ज़्यादा है।')
+        : t('Enter a positive amount with up to two decimals.', 'सही रकम डालें, दशमलव के बाद अधिकतम दो अंक।');
+    final remaining = invalid ? null : balance - value;
+    final amount = workerMoney(value);
+    return SafeArea(top: false, child: Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(reviewing
+              ? (rewards ? t('Review reward payout', 'रिवॉर्ड भुगतान की जाँच') : t('Review payout', 'भुगतान की जाँच'))
+              : t('How much to transfer?', 'कितनी राशि भेजें?'), style: WorkerLook.page),
+          const SizedBox(height: 12),
+          WorkerAmounts(rewards ? t('Reward balance', 'रिवॉर्ड बैलेंस') : t('Available earnings', 'उपलब्ध कमाई'),
+              workerMoney(balance)),
+          const SizedBox(height: 12),
+          if (reviewing)
+            Text(amount, style: WorkerLook.page.copyWith(fontSize: 28, color: accent))
+          else ...[
+            TextField(
+              controller: _amount, autofocus: true,
+              onChanged: (_) => setState(() {}),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              textInputAction: TextInputAction.done,
+              style: WorkerLook.page.copyWith(fontSize: 24, color: accent),
+              decoration: InputDecoration(
+                labelText: t('Transfer amount', 'भेजने की राशि'), hintText: '0.00',
+                prefixText: '₹ ', errorText: error, errorMaxLines: 3,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            Align(alignment: Alignment.centerRight, child: TextButton(
+              onPressed: _useFullBalance,
+              child: Text(t('Use full balance', 'पूरा बैलेंस भरें'), style: TextStyle(color: accent)),
+            )),
+          ],
+          if (remaining != null) ...[
+            const SizedBox(height: 8),
+            WorkerAmounts(t('Left in wallet', 'वॉलेट में बचेंगे'), workerMoney(remaining)),
+            if (remaining > 0 && limit != null && remaining < limit)
+              Text(t('Your next transfer unlocks at ${workerMoney(limit)}.',
+                  'अगली निकासी के लिए बैलेंस ${workerMoney(limit)} होना चाहिए।'), style: WorkerLook.small),
+          ],
+          if (reviewing) ...[
+            const SizedBox(height: 14),
+            _BankSummary(bank),
+            const SizedBox(height: 12),
+            if (!bank.demo) Text(rewards
+                ? t('AIRway will review your reward payout.', 'AIRway आपके रिवॉर्ड भुगतान की समीक्षा करेगा।')
+                : t('Only this amount will be reserved. AIRway must unlock the next request.',
+                    'सिर्फ़ यह राशि अलग रखी जाएगी। अगली निकासी AIRway की मंज़ूरी के बाद होगी।'),
+                style: WorkerLook.small),
+            if (bank.demo) Text(t('Demo only. No money will be transferred.', 'सिर्फ़ डेमो। असली पैसे ट्रांसफ़र नहीं होंगे।'),
+                style: WorkerLook.title.copyWith(color: accent)),
+          ],
+          const SizedBox(height: 18),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: accent),
+            onPressed: invalid ? null : () {
+              if (reviewing) {
+                if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context, value);
+              } else {
+                FocusScope.of(context).unfocus();
+                setState(() => _reviewing = value);
+              }
+            },
+            child: Text(!reviewing ? t('Review transfer', 'राशि जाँचें') : bank.demo
+                ? t('Transfer $amount · Demo', '$amount ट्रांसफ़र करें · डेमो')
+                : t('Request $amount', '$amount का अनुरोध करें'), textAlign: TextAlign.center),
+          ),
+          TextButton(onPressed: () {
+            if (reviewing) {
+              setState(() => _reviewing = null);
+            } else {
+              Navigator.pop(context);
+            }
+          }, child: Text(reviewing ? t('Edit amount', 'राशि बदलें') : t('Cancel', 'रद्द करें'))),
+        ]),
+      ),
+    ));
+  }
 }

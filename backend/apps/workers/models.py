@@ -405,7 +405,7 @@ class WorkerPayoutBank(models.Model):
 
 
 class WorkerWithdrawalRequest(TimeStampedModel):
-    """A worker-initiated request reserving all currently available job earnings."""
+    """A worker-initiated request reserving a selected amount of available earnings."""
 
     class Status(models.TextChoices):
         PENDING = "pending", "Awaiting manual payment"
@@ -512,6 +512,11 @@ class WorkerEarning(TimeStampedModel):
     commission_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     commission_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     net_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    # A service keeps its single earning row. After a split payment, net_amount
+    # carries only the remainder for future bank payouts, offsets and batches.
+    partial_paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0, editable=False)
+    # A reservation locks the row, but this portion still belongs in the wallet.
+    reservation_remainder = models.DecimalField(max_digits=12, decimal_places=2, default=0, editable=False)
     adjustment_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     adjustment_note = models.TextField(blank=True)
     adjusted_by = models.ForeignKey(
@@ -544,6 +549,15 @@ class WorkerEarning(TimeStampedModel):
             models.UniqueConstraint(fields=("booking",), condition=models.Q(extra_work__isnull=True), name="unique_worker_service_earning_per_booking"),
             models.UniqueConstraint(fields=("extra_work",), condition=models.Q(extra_work__isnull=False), name="unique_worker_earning_per_extra_work"),
             models.CheckConstraint(condition=models.Q(gross_amount__gte=0), name="worker_earning_gross_nonnegative"),
+            models.CheckConstraint(condition=Q(partial_paid_amount__gte=0), name="worker_partial_paid_nonnegative"),
+            models.CheckConstraint(
+                condition=Q(reservation_remainder=0) | (
+                    Q(reservation_remainder__gt=0, net_amount__isnull=False,
+                      reservation_remainder__lt=F("net_amount"), withdrawal_request__isnull=False)
+                    & Q(status__in=("reserved", "on_hold"))
+                ),
+                name="worker_reservation_remainder_valid",
+            ),
             models.CheckConstraint(condition=models.Q(net_amount__isnull=True) | models.Q(net_amount__gte=0), name="worker_earning_net_nonnegative"),
             models.CheckConstraint(
                 condition=models.Q(commission_rate__isnull=True) | (
