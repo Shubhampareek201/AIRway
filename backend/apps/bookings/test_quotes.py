@@ -220,6 +220,21 @@ class InspectionQuoteLifecycleTests(TestCase):
         self.assertEqual(started.status_code, 200, started.data)
         self.assertFalse(Payment.objects.filter(order=self.order, stage=Payment.Stage.BALANCE).exists())
 
+    def test_repair_uses_original_visit_pay_after_a_catalogue_change(self):
+        self.booking.worker_payout_snapshot = {
+            "pricing_model": "fixed_service_payout_v1", "total": "55.25", "configured": True,
+        }
+        self.booking.save(update_fields=["worker_payout_snapshot"])
+        self.assertEqual(self._submit_quote().status_code, 201)
+        response = self.customer_client.post(
+            f"/api/v1/bookings/{self.booking.pk}/quote/respond/",
+            {"decision": "accept"}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.worker_payout_snapshot["visit_payout"], "55.25")
+        self.assertEqual(self.booking.worker_payout_snapshot["total"], "305.25")
+
     def test_customer_acceptance_updates_booking_order_and_remaining_balance(self):
         submitted = self._submit_quote()
         self.assertEqual(submitted.status_code, 201, submitted.data)

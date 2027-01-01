@@ -400,7 +400,7 @@ def build_customer_cart_campaign_preview(*, cart):
             quantity=quantity,
             booking_mode=item.service.booking_mode,
         )
-        # Checkout has no fixed payout snapshot for quote or inspection services.
+        # A fixed inspection visit payout does not price the eventual repair.
         if item.service.pricing_type == item.service.PricingType.QUOTE or item.service.booking_mode == "inspection":
             payout = None
         lines.append({

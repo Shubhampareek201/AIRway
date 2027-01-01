@@ -38,6 +38,16 @@ from .routing import get_live_directions
 from apps.catalog.verticals import ServiceFlow
 
 
+def _inspection_visit_pay(booking):
+    """Keep the amount promised at dispatch if the catalogue changes mid-visit."""
+    saved = booking.worker_payout_snapshot or {}
+    if saved.get("pricing_model") == "fixed_service_payout_v1":
+        # A revised quote must never fold a previous repair amount into the visit.
+        return Decimal(str(saved.get("visit_payout", saved.get("total")) or "0.00"))
+    # Legacy visits may predate fixed inspection snapshots.
+    return Decimal(str(booking.service.visit_fee_worker_payout))
+
+
 def _schedule_booking_refund(booking_id):
     from apps.bookings.follow_up import run_refund
     run_refund(booking_id)
@@ -768,7 +778,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                 from apps.workers.earnings import _upsert_worker_earning
                 visit_payment = Payment.objects.filter(order=order_item.order, stage=Payment.Stage.ADVANCE, status=Payment.Status.PAID).first()
                 if visit_payment and hasattr(booking, "assignment"):
-                    visit_payout = Decimal(str(booking.service.visit_fee_worker_payout))
+                    visit_payout = _inspection_visit_pay(booking)
                     gross_visit = Decimal(str((booking.pricing_snapshot or {}).get("visit_fee", "0")))
                     if visit_payout > 0:
                         booking.worker_payout_snapshot = {"pricing_model": "fixed_service_payout_v1", "total": str(visit_payout), "configured": True, "currency": "INR"}
@@ -823,7 +833,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             "total": str(updated_total),
         })
         booking.pricing_snapshot = snapshot
-        visit_payout = Decimal(str(booking.service.visit_fee_worker_payout))
+        visit_payout = _inspection_visit_pay(booking)
         total_worker_payout = visit_payout + Decimal(str(quote.worker_payout_amount))
         booking.worker_payout_snapshot = {"pricing_model": "fixed_service_payout_v1", "quote_pricing_model": "catalog_inspection_rates_v1", "quote_id": quote.pk, "quote_version": quote.version, "visit_payout": str(visit_payout), "repair_payout": str(quote.worker_payout_amount), "total": str(total_worker_payout), "configured": True, "materials": booking.service.material_requirements or [], "currency": "INR"}
         booking.save(update_fields=["pricing_snapshot", "worker_payout_snapshot", "updated_at"])
@@ -1693,19 +1703,14 @@ class CustomerCheckoutView(ServiceFlow, APIView):
                 quantity=quantity,
                 booking_mode=booking.booking_mode,
             )
-            booking.worker_payout_snapshot = (
-                {
-                    "pricing_model": "fixed_service_payout_v1",
-                    "total": str(worker_payout) if worker_payout is not None else None,
-                    "configured": worker_payout is not None,
-                    "materials": item.service.material_requirements or [],
-                    "currency": "INR",
-                }
-                if item.service.pricing_type != item.service.PricingType.QUOTE
-                and booking.booking_mode != Booking.BookingMode.INSPECTION
-                else {}
-            )
-            booking.save(update_fields=["worker_payout_snapshot", "updated_at"])
+            # The create serializer includes the fixed visit even when the repair
+            # needs a quote. Only the cart's add-on quantities require repricing.
+            if booking.worker_payout_snapshot:
+                booking.worker_payout_snapshot.update(
+                    total=str(worker_payout) if worker_payout is not None else None,
+                    configured=worker_payout is not None,
+                )
+                booking.save(update_fields=["worker_payout_snapshot", "updated_at"])
             line_total = line_subtotal + line_tax
 
             base_snapshot.update({
@@ -1817,6 +1822,10 @@ class CustomerCheckoutView(ServiceFlow, APIView):
         campaign_lines = []
         for order_item in order.items.select_related("booking__service").order_by("id"):
             payout_value = (order_item.booking.worker_payout_snapshot or {}).get("total")
+            # The visit alone does not establish the final margin for a repair.
+            # Keep the same discount eligibility as the cart preview.
+            if order_item.booking.booking_mode == Booking.BookingMode.INSPECTION:
+                payout_value = None
             try:
                 worker_payout_for_campaign = (
                     Decimal(str(payout_value)) if payout_value is not None else None
