@@ -1,10 +1,10 @@
 """Isolated, internet-facing test deployment. Never load for local or live data."""
-import json
 import os
 import re
 
 from django.core.exceptions import ImproperlyConfigured
 
+from .pilot_firebase import firebase_file
 from .settings import *  # noqa: F403
 
 if (os.environ.get("AIRWAY_ENV") != "pilot" or DEBUG or
@@ -43,13 +43,5 @@ if (RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET) and (
         or RAZORPAY_KEY_SECRET in ("", "dummy_secret")):
     raise ImproperlyConfigured("Only a complete Razorpay test key pair is permitted.")
 
-# Keep revoked-token checks. Load the private key only at runtime from Render.
-
-credential_path = Path(os.environ.get("FIREBASE_CREDENTIALS_PATH", ""))
-if credential_path.is_file():
-    try:
-        firebase_project = json.loads(credential_path.read_text(encoding="utf-8")).get("project_id")
-        if firebase_project != "airway-acdaf":
-            raise ValueError
-    except (OSError, ValueError, AttributeError):
-        raise ImproperlyConfigured("Check the AIRway Firebase secret file and project.") from None
+# The standard Firebase service reads this runtime path and checks revoked tokens.
+os.environ["FIREBASE_CREDENTIALS_PATH"] = firebase_file()

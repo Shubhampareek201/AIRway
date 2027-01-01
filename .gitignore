@@ -55,6 +55,7 @@ backend/AIRway_diagnostics.txt
 *.apk
 *firebase-adminsdk*.json
 firebase-admin.json
+FIREBASE_CREDENTIALS_PATH
 **/key.properties
 **/play-service-account*.json
 backend/staticfiles/

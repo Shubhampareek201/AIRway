@@ -1,14 +1,17 @@
 """Pilot-only routes must not change the normal mobile authentication contract."""
 import os
 import time
-from tempfile import NamedTemporaryFile
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from unittest.mock import patch
 
 from django.conf import settings
 from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+
+from config.pilot_firebase import firebase_file
 
 from apps.accounts.models import User
 
@@ -72,3 +75,24 @@ class CloudPilotTests(TestCase):
             self.assertIn(self.post("register", phone="+919800000322", **registration).status_code, (401, 403))
             self.assertEqual(self.post("register", phone=phone, **registration).status_code, 201)
             self.assertEqual(User.objects.filter(is_staff=False, active_mode="customer").count(), 2)
+
+
+class PilotFirebaseTests(SimpleTestCase):
+    def test_only_valid_airway_credentials_from_explicit_names(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "FIREBASE_CREDENTIALS_PATH"
+            path.write_text('{"type":"service_account","project_id":"airway-acdaf"}')
+            with self.assertLogs("config.pilot_firebase", "WARNING"):
+                self.assertEqual(firebase_file(root), "")
+            with patch("config.pilot_firebase.credentials.Certificate") as certificate:
+                self.assertEqual(firebase_file(root), str(path))
+                certificate.assert_called_once()
+                normal = root / "firebase-admin.json"
+                path.rename(normal)
+                self.assertEqual(firebase_file(root), str(normal))
+                normal.write_text('{"type":"service_account","project_id":"other"}')
+                with self.assertLogs("config.pilot_firebase", "WARNING"):
+                    self.assertEqual(firebase_file(root), "")
+                normal.rename(root / "other.json")
+                self.assertEqual(firebase_file(root), "")

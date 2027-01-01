@@ -29,7 +29,7 @@ The sample customer has a saved test address and one service in Rawatbhata. Put 
 ## Verified signup
 
 1. On the backend PC run `.\app\tool\Find-CloudFirebase.ps1` to select the existing server credential in Explorer. The script does not upload the file.
-2. On the Render service's Environment page add a **Secret File** named `firebase-admin.json` containing the Firebase Admin service-account JSON for the project's Firebase configuration. Save and deploy. Never put this file in Git, chat or the app. The Android client file `google-services.json` is a different file.
+2. On the Render service's Environment page add a **Secret File** named `firebase-admin.json` containing the Firebase Admin service-account JSON for the project's Firebase configuration. A previous secret file named `FIREBASE_CREDENTIALS_PATH` is also supported. The contents must be the JSON itself, never a Windows path. Save and deploy. Never put this file in Git, chat or the app. The Android client file `google-services.json` is a different file.
 3. Check Google and Phone providers in Firebase and the Android signing fingerprints (SHA-1 and SHA-256). The existing `.\app\tool\Setup-GoogleSignIn.ps1` checks the local Android OAuth configuration. Use the correct signing key for this build.
 4. From another network test a new Google signup and a separate Indian phone signup with SMS verification. A new worker must still complete the approval flow. No invite code is required. Without the server file, Firebase operations fail closed. Password logins for the seeded accounts remain available.
 
