@@ -1,4 +1,4 @@
-Runner,Source,Class,Scenario,PostgreSQL or Flutter,SQLite repeat,Coverage
+Runner,Source,Class,Scenario,Primary run,SQLite repeat,Coverage
 Django,backend/apps/accounts/test_account_deletion.py,AccountDeletionRequestTests,test_customer_can_cancel_pending_deletion_request,PASS,PASS,EXISTING
 Django,backend/apps/accounts/test_account_deletion.py,AccountDeletionRequestTests,test_customer_cannot_cancel_when_no_active_request_exists,PASS,PASS,EXISTING
 Django,backend/apps/accounts/test_device_tokens.py,DeviceTokenAPITests,test_authenticated_user_can_register_device_token,PASS,PASS,EXISTING
@@ -951,3 +951,7 @@ Flutter,app/test/catalog_models_test.dart,,CatalogFormField fromMap parses corre
 Flutter,app/test/catalog_models_test.dart,,CatalogFormField fromMap parses conditional visibility rules,PASS,N/A,EXISTING
 Flutter,app/test/order_statement_test.dart,,"exports recorded demo prices, discount, tax and refund status",PASS,N/A,EXISTING
 Flutter,app/test/order_statement_test.dart,,itemizes approved extras once and ignores rejected work,PASS,N/A,EXISTING
+HTTP integration,backend/apps/payments/qa_flutter_http.py,FlutterMarketplaceTests,test_customer_worker_cash_and_rating_over_http,PASS,N/A,NEW
+Android metadata,app/tool/test_check_play_bundle.py,BundleTests,test_elf_load_alignment,PASS,N/A,EXISTING
+Android metadata,app/tool/test_check_play_bundle.py,BundleTests,test_firebase_app_and_oauth_must_match,PASS,N/A,EXISTING
+Android metadata,app/tool/test_check_play_bundle.py,BundleTests,test_permissions_target_and_version,PASS,N/A,EXISTING

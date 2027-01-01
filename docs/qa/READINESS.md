@@ -1,6 +1,6 @@
 # AIRway release review · 1 January 2027
 
-**HOLD for public launch.** Suitable for further isolated QA. The automated journeys below passed. The Android release, production configuration, live beneficiary verification, real device and operational checks remain open. This review covers the existing `feat/airway-30-70-payment-lifecycle` snapshot at `fdd030bd` and the changes in this commit. It does not certify any laptop database or a deployed server.
+**HOLD for public launch.** Suitable for further isolated QA. The automated journeys below passed. The Android release, production configuration, live beneficiary verification, real device and operational checks remain open. This review covers the existing `feat/airway-30-70-payment-lifecycle` snapshot at `fdd030bd` and the changes in this review. It does not certify any laptop database or a deployed server.
 
 [Baseline and feature inventory](BASELINE.md) · [Individual test register](TEST_RESULTS.csv) · [Settlement policy](../product/PAYMENT_AND_SETTLEMENT_POLICY.md)
 
@@ -18,9 +18,11 @@
 
 | Gate | Before | Final result | How it was checked |
 |---|---|---|---|
-| Django on PostgreSQL 16.2 | 838 passed in 33.721 s | **PASS** 852 in 35.047 s, zero skips | Django 6.0.10, Python 3.12, private disposable DB, test settings with fast password hashing only |
-| SQLite repeat | Separate cross-check | **PASS with 2 skips** 850 passed of 852 in 20.513 s | The capability and concurrent slot tests skipped here both ran on PostgreSQL |
+| Django on PostgreSQL 16.2 | 838 passed in 33.721 s | **PASS** 852 in 37.508 s, zero skips | Django 6.0.10, Python 3.12, private disposable DB, test settings with fast password hashing only |
+| SQLite repeat | Separate cross-check | **PASS with 2 skips** 850 passed of 852 in 19.856 s | The capability and concurrent slot tests skipped here both ran on PostgreSQL |
 | Flutter | 89 passed | **PASS** 100 passed | Flutter 3.50.4, Dart 3.14.4, test host, one runner, existing scenarios retained |
+| Flutter to Django over HTTP | No joined client test | **PASS** 1 opt-in journey | Flutter networking code, Django live test server on loopback and PostgreSQL. Mocked secure storage, synthetic image and provider |
+| Android bundle checker | Extra tooling | **PASS** 3 fixture tests | Synthetic manifest, ELF alignment and Firebase/OAuth consistency. Actual bundle unavailable |
 | Static analysis | Exit 1, 253 info | **FAIL** exit 1, 249 info, zero warnings and errors | `flutter analyze --no-pub`. Includes SDK deprecations and style findings |
 | Build | Android SDK missing | **BLOCKED** debug APK and release AAB | Both commands attempted. Only the Linux host was listed. Linux debug asset bundle succeeded |
 | Schema | Checks passed | **PASS** ordinary test and production-shaped checks, zero model drift, clean migration check | Offline settings with generated secrets and local database only |
@@ -29,11 +31,11 @@
 | Deployment | 7 errors, 175 warnings | **FAIL** 7 errors, 174 warnings | Production-shaped `check --deploy` with no live credentials. 70 W001 and 102 W002 API documentation warnings plus two HSTS warnings. Both recovery endpoints have explicit response schemas |
 | Pilot coverage | No user DB access | **BLOCKED** actual pilot | On the empty migrated DB a synthetic pin correctly failed with no enabled area. Four pilot fixture tests cover a valid pin, overlapping zones, finance and pay gaps |
 
-**952 distinct automated tests passed on PostgreSQL and Flutter.** SQLite and targeted reruns are excluded from this total. The CSV lists each case, source, runner and repeat status. Filter Coverage to NEW to see the 14 Django and 11 Flutter additions. Existing tests also assert the revised missing-rate copy. Intermediate failures included the mismatched callback returning 200, a signed incomplete capture returning 200, a Flutter test looking for a lazy offscreen button and then targeting multiple scroll views, a mistyped test module and an audit command missing its required pin. The checks were corrected or rerun with the right inputs. The final failures and blocks above remain open.
+**956 distinct automated checks passed.** This includes 852 backend tests, 100 Flutter tests, one separate HTTP journey and three Android metadata checks. SQLite and targeted reruns are excluded from this total. The CSV lists each case, source, runner and repeat status. Filter Coverage to NEW to see the 14 Django additions, 11 Flutter additions and one HTTP journey. Existing tests also assert the revised missing-rate copy. Intermediate failures included the mismatched callback returning 200, a signed incomplete capture returning 200, a Flutter test looking for a lazy offscreen button and then targeting multiple scroll views, a mistyped test module, an audit command missing its required pin and an incorrect test expectation about the worker balance after cash collection. Moving the loopback client into test support also cleared an analyzer warning for its mocked secure storage. A second loopback run initially found that Django test cleanup had removed the opening finance chart. The opt-in test now preserves its original test chart across runs. The checks were corrected or rerun with the right inputs. The final failures and blocks above remain open.
 
 ## Customer, worker and admin scenarios
 
-PASS applies to the described layer only. API tests used isolated Django clients. The new full journey uses two JWT logins, a seeded cart and real database writes with temporary photo storage. External gateways, Firebase and banking were isolated or mocked. Flutter interaction tests used test surfaces and mocked transport or SDK channels. No claim of a complete physical two-phone session.
+PASS applies to the described layer only. API tests used isolated Django clients. The new full journey uses two JWT logins, a seeded cart and real database writes with temporary photo storage. External gateways, Firebase and banking were isolated or mocked. Widget tests used test surfaces and mocked transport or SDK channels. The separate HTTP run used the actual Flutter data clients against a loopback server. No claim of a complete physical two-phone session.
 
 | Scenario | Expected | Observed | Method | Result | Change |
 |---|---|---|---|---|---|
@@ -79,6 +81,7 @@ The current policy charges a 30% online advance. A normal appointment's remainin
 | Tap twice or leave | At most one new checkout and no stale UI updates | Two taps made one create request. Already-paid response did not open SDK. Back returned to bookings. Disposed receipt ignored delayed data | Flutter navigation, HTTP and channel fakes | PASS | Guarded requests |
 | Screen states and motion | Never prompt a held payment to pay twice | Narrow 320×700 at 1.4× text with reduced motion, 1024×800 tablet, wrong ID, unknown status, refund, multiple payments and review message passed | Widget tests | PASS | Live status and safe refresh |
 | COD and mismatch | No premature or duplicate collection | Early request returned 409. Worker receipt returned 202, duplicate kept the same ID. Two customer confirmations settled ₹413 once. Invalid allocations rejected | JWT, accounting and DB | PASS | New joined COD test |
+| Customer to worker over HTTP | Recorded cash must offset worker pay before any wallet credit | Both users logged in, worker accepted, arrived, started with OTP, uploaded two photos and finished with OTP. Cash confirmation recorded ₹413, of which ₹300 stayed with the worker and ₹113 was due to AIRway. Additional wallet pay was ₹0. Rating saved once | LiveServerTestCase, Flutter data clients, PostgreSQL assertions | PASS | New opt-in journey. Corrected an initial test expectation of ₹300 extra wallet credit. No policy change |
 | Wallet and receivables | Balance only, offsets before withdrawal | Partial reservations, failed attempt, timeout, recovered payment, prior COD dues and remaining available amounts exercised | Wallet and staged API tests | PASS | Existing |
 | Previous day cancellation | Preserve current terms and identify disagreement | 21:59, 22:00, 22:01 and 23:59 IST all gave 0% retention. No switch at 22:00 | Direct policy boundary test | PASS for current policy | New regression, release decision open |
 | Same day before arrival | Keep captured advance only under current terms | 00:00 and one hour before 14:00 gave 100% retention of advance. Morning cancellation of evening job tested. Withdrawn assignment disappears from active work | Policy function, worker and order tests | PASS | New boundary coverage |
@@ -137,11 +140,13 @@ Review the original pricing, settlement and cancellation decisions with the prod
 
 ## How to repeat the checks
 
+For the separate HTTP journey, resolve the app dependencies, make Flutter available on PATH and run `python manage.py test apps.payments.qa_flutter_http --settings=config.test_settings --no-input` in backend with `AIRWAY_TEST_POSTGRES=1` and an isolated database. Django starts a local test server, seeds the order and mocked advance, and invokes `app/test/support/marketplace_http.dart`. Flutter uses its actual login, booking, payment, worker and rating HTTP clients. The test covers two authenticated roles on the host. It does not run installed Android apps or a real payment SDK. Run `python -m unittest -v test_check_play_bundle` from app/tool for the three metadata tests.
+
 Use an isolated environment with the project's dependencies. In backend, point the test settings to a disposable PostgreSQL database, set `AIRWAY_TEST_POSTGRES=1` and run `python manage.py test --settings=config.test_settings --no-input --verbosity=2`. The recorded isolated runs used a wrapper of those settings with a faster test password hasher. Repeat on SQLite with the flag set to 0. Run `python manage.py check`, `python manage.py makemigrations --check --dry-run` and `python manage.py check --deploy` with the respective intended settings. In app, restore locked dependencies, then run `flutter test --no-pub --reporter expanded --concurrency=1` and `flutter analyze --no-pub`. Run the release build on an Android build host using the project's signing and HTTPS configuration.
 
 ## Changed files
 
-43 total files, 2884 inserted lines and 574 deleted lines relative to fdd030bd. Includes tests, the full CSV and this report.
+45 total files, 3076 inserted lines and 574 deleted lines relative to fdd030bd. Includes tests, the full CSV and this report.
 
 | Path | Added | Removed |
 |---|---:|---:|
@@ -164,6 +169,7 @@ Use an isolated environment with the project's dependencies. In backend, point t
 | `app/lib/features/worker/presentation/offer_highlights.dart` | 1 | 1 |
 | `app/lib/features/worker/presentation/worker_dashboard_screen.dart` | 2 | 2 |
 | `app/test/payment_recovery_test.dart` | 352 | 0 |
+| `app/test/support/marketplace_http.dart` | 106 | 0 |
 | `app/test/worker_job_alert_test.dart` | 57 | 1 |
 | `backend/apps/bookings/serializers.py` | 27 | 18 |
 | `backend/apps/catalog/management/commands/audit_play_launch.py` | 8 | 4 |
@@ -175,8 +181,9 @@ Use an isolated environment with the project's dependencies. In backend, point t
 | `backend/apps/payments/management/__init__.py` | 1 | 0 |
 | `backend/apps/payments/management/commands/__init__.py` | 1 | 0 |
 | `backend/apps/payments/management/commands/reconcile_order.py` | 154 | 0 |
+| `backend/apps/payments/qa_flutter_http.py` | 72 | 0 |
 | `backend/apps/payments/recovery.py` | 92 | 0 |
-| `backend/apps/payments/test_release_journey.py` | 341 | 0 |
+| `backend/apps/payments/test_release_journey.py` | 344 | 0 |
 | `backend/apps/payments/urls.py` | 2 | 1 |
 | `backend/apps/payments/verify_view.py` | 62 | 32 |
 | `backend/apps/ratings/public.py` | 25 | 16 |
@@ -186,5 +193,5 @@ Use an isolated environment with the project's dependencies. In backend, point t
 | `backend/config/settings.py.backup` | 4 | 2 |
 | `backend/templates/admin/index.html` | 6 | 3 |
 | `docs/qa/BASELINE.md` | 26 | 0 |
-| `docs/qa/TEST_RESULTS.csv` | 953 | 0 |
-| `docs/qa/READINESS.md` | 190 | 0 |
+| `docs/qa/TEST_RESULTS.csv` | 957 | 0 |
+| `docs/qa/READINESS.md` | 197 | 0 |

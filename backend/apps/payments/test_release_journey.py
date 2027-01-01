@@ -29,8 +29,9 @@ from apps.ratings.models import BookingRating
 from apps.workers.models import WorkerEarning
 
 
-class ReleaseJourneyTests(BookingAPITestMixin, TestCase):
+class JourneyFixture(BookingAPITestMixin):
     def setUp(self):
+        super().setUp()
         self.customer = self._create_user()
         self.address = self._create_address(self.customer)
         self.service = self._create_service(self._create_category())
@@ -131,6 +132,8 @@ class ReleaseJourneyTests(BookingAPITestMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         return response.data
 
+
+class ReleaseJourneyTests(JourneyFixture, TestCase):
     def test_verified_online_order_through_review(self):
         self.complete_service()
         self.online("balance", "413.00")
