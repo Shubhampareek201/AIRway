@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:airway/core/network/response_body.dart';
 
 import 'package:flutter/foundation.dart' show kReleaseMode;
 
@@ -63,7 +64,7 @@ class AuthApi {
         const Duration(seconds: 20),
       );
 
-      final responseBody = await utf8.decoder.bind(response).join();
+      final responseBody = await readAirwayBody(response);
       final decoded = jsonDecode(responseBody);
 
       if (decoded is! Map<String, dynamic>) {
@@ -119,7 +120,7 @@ class AuthApi {
         const Duration(seconds: 20),
       );
 
-      final responseBody = await utf8.decoder.bind(response).join();
+      final responseBody = await readAirwayBody(response);
       final decoded = jsonDecode(responseBody);
 
       if (decoded is! Map<String, dynamic>) {
@@ -175,7 +176,7 @@ class AuthApi {
         const Duration(seconds: 20),
       );
 
-      final responseBody = await utf8.decoder.bind(response).join();
+      final responseBody = await readAirwayBody(response);
       final decoded = jsonDecode(responseBody);
 
       if (decoded is! Map<String, dynamic>) {
@@ -227,7 +228,7 @@ class AuthApi {
         const Duration(seconds: 20),
       );
 
-      final responseBody = await utf8.decoder.bind(response).join();
+      final responseBody = await readAirwayBody(response);
       final decoded = jsonDecode(responseBody);
 
       if (decoded is! Map<String, dynamic>) {
@@ -283,7 +284,7 @@ class AuthApi {
         const Duration(seconds: 20),
       );
 
-      final responseBody = await utf8.decoder.bind(response).join();
+      final responseBody = await readAirwayBody(response);
       final decoded = jsonDecode(responseBody);
 
       if (decoded is! Map<String, dynamic>) {
@@ -396,7 +397,7 @@ class AuthApi {
         const Duration(seconds: 15),
       );
 
-      final responseBody = await utf8.decoder.bind(response).join();
+      final responseBody = await readAirwayBody(response);
 
       if (response.statusCode == HttpStatus.unauthorized ||
           response.statusCode == HttpStatus.badRequest) {

@@ -808,6 +808,14 @@ class BookingCancelSerializer(serializers.Serializer):
         return attrs
 
 
+class WorkerOfferListSerializer(serializers.ListSerializer):
+    def to_representation(self, data):
+        from apps.ratings.public import customer_reputations
+        rows = list(data.all() if hasattr(data, "all") else data)
+        self.child.reputations = customer_reputations(o.booking.customer_id for o in rows)
+        return super().to_representation(rows)
+
+
 class WorkerOfferSerializer(serializers.ModelSerializer):
     expires_at = serializers.DateTimeField(source="response_deadline", read_only=True)
 
@@ -851,6 +859,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
     can_withdraw = serializers.SerializerMethodField()
 
     class Meta:
+        list_serializer_class = WorkerOfferListSerializer
         model = __import__("apps.bookings.models", fromlist=["WorkerOffer"]).WorkerOffer
         fields = [
             "id", "booking", "order", "order_id", "order_services",
@@ -870,7 +879,19 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
 
     def get_customer_reputation(self, obj):
         from apps.ratings.public import customer_reputation_summary
+        if hasattr(self, "reputations"):
+            return self.reputations[obj.booking.customer_id]
         return customer_reputation_summary(obj.booking.customer)
+
+    def _active_group(self, obj):
+        # Reuse the page's prefetched lines for both service lists, pay, title
+        # and eligibility. One-off dispatch and acceptance still read fresh rows.
+        group = obj.appointment_group
+        if hasattr(group, "offer_lines"):
+            return [b for b in group.offer_lines if b.status != Booking.Status.CANCELLED]
+        return list(group.bookings.exclude(status=Booking.Status.CANCELLED).select_related(
+            "service", "variant", "order_item"
+        ))
 
     def _service_image_url(self, service):
         image = service.image
@@ -923,7 +944,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         if obj.status != obj.Status.PENDING:
             return 0
         if obj.appointment_group_id:
-            rows = obj.appointment_group.bookings.all()
+            rows = self._active_group(obj)
         elif obj.order_id:
             rows = (item.booking for item in obj.order.items.all())
         else:
@@ -1021,9 +1042,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         if obj.appointment_group_id:
             payout_rows = [
                 row.worker_payout_snapshot or {}
-                for row in obj.appointment_group.bookings.exclude(
-                    status=Booking.Status.CANCELLED
-                ).all()
+                for row in self._active_group(obj)
             ]
         elif obj.order_id:
             # Parent-order offers cover all active service lines. Aggregate their
@@ -1055,9 +1074,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         if rate is None:
             return None
         if obj.appointment_group_id:
-            rows = obj.appointment_group.bookings.exclude(
-                status=Booking.Status.CANCELLED
-            ).select_related("order_item")
+            rows = self._active_group(obj)
             gross = sum(
                 (Decimal(str(item.order_item.line_subtotal or "0.00"))
                  for item in rows if hasattr(item, "order_item")),
@@ -1097,9 +1114,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
                 "variant_title": item.variant.title if item.variant_id else None,
                 "scheduled_at": item.scheduled_at,
                 "quantity": item.order_item.quantity if hasattr(item, "order_item") else 1,
-            } for item in obj.appointment_group.bookings.exclude(status=Booking.Status.CANCELLED).select_related(
-                "service", "variant", "order_item"
-            ).all()]
+            } for item in self._active_group(obj)]
         if not obj.order_id:
             return [{
                 "booking_id": obj.booking_id,
@@ -1153,9 +1168,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
 
     def get_service_title(self, obj):
         if obj.appointment_group_id:
-            first_active = obj.appointment_group.bookings.exclude(
-                status=Booking.Status.CANCELLED
-            ).select_related("service").order_by("pk").first()
+            first_active = min(self._active_group(obj), key=lambda b: b.pk, default=None)
             if first_active:
                 return first_active.service.title
         return obj.booking.service.title
@@ -1172,11 +1185,7 @@ class WorkerOfferSerializer(serializers.ModelSerializer):
         if obj.status != obj.Status.PENDING or not worker_in_range(obj.worker, obj.booking.address):
             return False
         if obj.appointment_group_id:
-            active_statuses = list(
-                obj.appointment_group.bookings.exclude(
-                    status=Booking.Status.CANCELLED
-                ).values_list("status", flat=True)
-            )
+            active_statuses = [b.status for b in self._active_group(obj)]
             booking_eligible = bool(active_statuses) and all(
                 value in ("pending", "confirmed") for value in active_statuses
             )

@@ -598,7 +598,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                     child: responding
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : Text(offer.workerPayout == null
-                            ? AirwayText.tr('Payout not set', 'कमाई तय नहीं')
+                            ? AirwayText.tr('Payout not set', 'कमाई अभी उपलब्ध नहीं है')
                           : t('Accept', 'स्वीकार करें')),
                   ),
                 ],
@@ -1974,7 +1974,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               ) : FilledButton(
                 onPressed: offer.canAccept && payout != null
                     ? () => _respondToOfferFromHome(offer, accept: true) : null,
-                child: Text(payout == null ? t('Payout pending', 'कमाई तय नहीं')
+                child: Text(payout == null ? t('Service pay unavailable', 'कमाई अभी उपलब्ध नहीं है')
                     : t('Accept job', 'काम स्वीकार करें')),
               ),
             ),

@@ -24,13 +24,8 @@ class GatewayCheckFilter(admin.SimpleListFilter):
         return [("review", "Needs review"), ("waiting", "Awaiting confirmation")]
 
     def queryset(self, request, queryset):
-        if self.value() not in ("review", "waiting"):
-            return queryset
-        states = ["review"] if self.value() == "review" else ["unavailable", "checking", "processing"]
-        return queryset.filter(
-            status__in=(Payment.Status.PENDING, Payment.Status.FAILED),
-            raw_response__gateway_check_v1__state__in=states,
-        )
+        from .recovery import gateway_queue
+        return gateway_queue(queryset, self.value())
 
 
 @admin.register(Payment)
@@ -48,10 +43,12 @@ class PaymentAdmin(ModelAdmin):
 
     list_filter = (GatewayCheckFilter, "stage", "status", "created_at")
     search_fields = ("id", "order__id", "appointment_group__id", "extra_work__id", "customer__phone")
-    readonly_fields = tuple(field.name for field in Payment._meta.fields)
+    exclude = ("raw_response", "razorpay_signature")
+    readonly_fields = tuple(field.name for field in Payment._meta.fields
+                            if field.name not in ("raw_response", "razorpay_signature")) + ("gateway_check",)
 
     def has_view_permission(self, request, obj=None):
-        return request.user.is_staff
+        return request.user.is_staff and super().has_view_permission(request, obj)
 
     def has_add_permission(self, request):
         return False
@@ -220,7 +217,9 @@ class PaymentRefundAdmin(ModelAdmin):
         return obj.failure_reason[:100] if obj.failure_reason else "—"
 
     def has_view_permission(self, request, obj=None):
-        return request.user.is_staff
+        return request.user.is_staff and (
+            super().has_view_permission(request, obj) or self.has_add_permission(request)
+        )
 
     def has_add_permission(self, request):
         return request.user.is_superuser or request.user.has_perm(
@@ -353,13 +352,13 @@ class RefundFinanceReviewAdmin(ModelAdmin):
     autocomplete_fields = ("resolution_journal",)
 
     def has_view_permission(self, request, obj=None):
-        return request.user.is_superuser or request.user.has_perm("payments.view_refinancereview")
+        return request.user.is_superuser or request.user.has_perm("payments.view_refundfinancereview")
 
     def has_add_permission(self, request):
         return False
 
     def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser or request.user.has_perm("payments.change_refinancereview")
+        return request.user.is_superuser or request.user.has_perm("payments.change_refundfinancereview")
 
     def has_delete_permission(self, request, obj=None):
         return False

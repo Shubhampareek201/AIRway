@@ -121,7 +121,7 @@ class JobPay extends StatelessWidget {
     final t = AirwayText.tr;
     final paise = workerPaise(amount);
     if (paise == null) {
-      return Text(t('Payout pending', 'कमाई तय नहीं'), style: WorkerLook.small);
+      return Text(t('Service pay unavailable', 'कमाई अभी उपलब्ध नहीं है'), style: WorkerLook.small);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

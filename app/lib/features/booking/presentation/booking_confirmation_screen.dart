@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:cross_file/cross_file.dart';
 import 'dart:typed_data';
 import 'dart:convert';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
+import 'customer_order_screen.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
 import 'package:airway/features/booking/data/booking_models.dart';
 import 'package:airway/features/booking/presentation/booking_list_screen.dart';
@@ -35,6 +35,8 @@ class BookingConfirmationScreen extends StatefulWidget {
 class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
   Booking? _booking;
   bool _loading = true;
+  bool _paying = false;
+  bool _verifying = false;
   String? _error;
   Map<String, dynamic>? _paymentOrder;
   late Razorpay _razorpay;
@@ -56,16 +58,24 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
   }
 
   void _handlePaymentSuccess(PaymentSuccessResponse response) {
-    // Send response to backend for verification
-    _verifyPayment(response);
+    if (!mounted || !_paying || _verifying) return;
+    _verifying = true;
+    _verifyPayment(response).whenComplete(() {
+      _verifying = false;
+      if (mounted) setState(() => _paying = false);
+    });
   }
 
   void _handlePaymentError(PaymentFailureResponse response) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Payment failed: ${response.message}', 'भुगतान विफल: ${response.message}'))));
+    if (!mounted || _verifying) return;
+    setState(() => _paying = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Check your payment status before trying again.', 'फिर कोशिश करने से पहले भुगतान की स्थिति जाँचें।'))));
   }
 
   void _handleExternalWallet(ExternalWalletResponse response) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('External wallet: ${response.walletName}', 'बाहरी वॉलेट: ${response.walletName}'))));
+    if (!mounted || _verifying) return;
+    setState(() => _paying = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Check the order after returning from your wallet.', 'वॉलेट से लौटने पर ऑर्डर जाँचें।'))));
   }
 
   Future<void> _verifyPayment(PaymentSuccessResponse response) async {
@@ -98,27 +108,32 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
           ),
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AirwayText.tr('Payment verification failed: $e', 'भुगतान सत्यापन विफल: $e'))),
-      );
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => PaymentResultScreen(
+          bookingId: widget.bookingId, paymentId: int.tryParse('${_paymentOrder?['payment_id']}'),
+        ),
+      ));
     }
   }
 
   Future<void> _payNow() async {
+    if (_paying) return;
+    setState(() => _paying = true);
     try {
       final order = await BookingApi.createRazorpayOrder(widget.bookingId);
       if (!mounted) return;
       setState(() => _paymentOrder = order);
       if (order['already_paid'] == true || order['fully_paid_by_wallet'] == true) {
+        setState(() => _paying = false);
         Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => PaymentResultScreen(
             bookingId: widget.bookingId,
             paymentAmount: double.tryParse(order['stage_amount']?.toString() ?? ''),
             verificationResult: {
               ...order,
-              'amount': order['stage_amount'] ?? order['amount'] ?? 0,
+              'amount': order['stage_amount'],
               'status': order['payment_status'] ?? 'paid',
             },
           ),
@@ -136,12 +151,13 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
         'amount': amountPaise,
         'name': 'AIRway Booking',
         'order_id': orderId,
-        'prefill': {'contact': '9876543210'}, // Should be customer phone
       };
       _razorpay.open(options);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Error initiating payment: $e', 'भुगतान शुरू करने में त्रुटि: $e'))));
+      setState(() => _paying = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr(
+        'Could not open checkout. Check your booking before retrying.', 'भुगतान शुरू नहीं हुआ। फिर कोशिश करने से पहले बुकिंग जाँचें।'))));
     }
   }
 
@@ -158,10 +174,11 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
         _booking = booking;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = AirwayText.tr('Could not load this booking. Check your connection and retry.',
+            'बुकिंग लोड नहीं हुई। इंटरनेट जाँचें और फिर कोशिश करें।');
         _loading = false;
       });
     }
@@ -325,7 +342,7 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
         if (discount > 0)
           _detailRow('Campaign savings', '-₹${discount.toStringAsFixed(2)}'),
         if (tax > 0)
-          _detailRow('Taxes (${taxRate}%)', '+₹${tax.toStringAsFixed(2)}'),
+          _detailRow('Taxes ($taxRate%)', '+₹${tax.toStringAsFixed(2)}'),
         _detailRow('Total after offer', '₹${total.toStringAsFixed(2)}', isTotal: true),
         const Divider(height: 20),
         _detailRow(
@@ -582,12 +599,8 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
   }
 
   Widget _actionButtons() {
-    final isAssigned = _booking!.status == BookingStatus.assigned;
-    final isPaid = _booking!.status == BookingStatus.inProgress || _booking!.status == BookingStatus.completed;
-
-    // Show payment button only for ASSIGNED bookings (worker accepted)
-    // Payment is not needed for PENDING/CONFIRMED (pre-assignment) or after completion
-    final canPay = isAssigned && !isPaid;
+    final orderId = _booking!.orderId;
+    final canPay = orderId == null && _booking!.status == BookingStatus.assigned;
 
     return Column(
       children: [
@@ -597,7 +610,7 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
             child: SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: _payNow,
+                onPressed: _paying ? null : _payNow,
                 icon: const Icon(Icons.credit_card_rounded),
                 label: Text(AirwayText.tr('Pay Now with Razorpay', 'Razorpay से अभी भुगतान करें')),
                 style: FilledButton.styleFrom(
@@ -607,36 +620,15 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
               ),
             ),
           ),
-        // Show payment status for assigned bookings
-        if (isAssigned && !canPay)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: _Ui.green.withAlpha(20),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: _Ui.green),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.check_circle_rounded, color: _Ui.green, size: 20),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Payment completed',
-                      style: TextStyle(
-                        color: _Ui.green,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        if (orderId != null)
+          FilledButton.icon(
+            onPressed: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => CustomerOrderScreen(orderId: orderId, openPayments: true),
+            )),
+            icon: const Icon(Icons.receipt_long_rounded),
+            label: Text(AirwayText.tr('View order payments', 'ऑर्डर का भुगतान देखें')),
           ),
+        if (orderId != null) const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: FilledButton.icon(

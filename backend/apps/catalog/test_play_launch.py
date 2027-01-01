@@ -57,3 +57,15 @@ class PilotAuditTests(TestCase):
                             latitude=24.93, longitude=75.59, coverage_radius_meters=1000)
         with self.assertRaisesMessage(CommandError, "exactly one"):
             self.audit()
+
+    def test_priced_visit_with_missing_worker_rate_is_flagged_without_changing_prices(self):
+        service = self.package.service
+        Service.objects.filter(pk=service.pk).update(
+            pricing_type="quote", booking_mode="inspection", visit_fee=149, visit_fee_worker_payout=0,
+        )
+        with self.assertRaisesRegex(CommandError, "inspection worker payout"):
+            self.audit()
+        service.refresh_from_db()
+        self.assertEqual((service.visit_fee, service.visit_fee_worker_payout), (149, 0))
+        Service.objects.filter(pk=service.pk).update(visit_fee_worker_payout=110)
+        self.assertIn("Pilot data checks passed", self.audit())

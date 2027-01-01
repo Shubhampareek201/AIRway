@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:airway/core/widgets/airway_motion.dart';
 import 'offer_highlights.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +27,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   Timer? _countdownTimer;
   Future<Map<String, String>>? _photoHeaders;
   bool _fetching = false;
+  int _page = 1;
+  bool _hasMore = false;
   int _requestVersion = 0;
 
   void _startResponse(int id) {
@@ -46,7 +49,8 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     // Keep this route current even when it was already open before a customer
     // completed checkout. The dashboard's polling does not refresh this page.
     _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _loadOffers(showLoader: false);
       }
     });
@@ -67,7 +71,7 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
+    if (state == AppLifecycleState.resumed && mounted && ModalRoute.of(context)?.isCurrent == true) {
       setState(_scheduleExpiry);
       _loadOffers(showLoader: false);
     }
@@ -81,28 +85,35 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     super.dispose();
   }
 
-  Future<void> _loadOffers({bool showLoader = true}) async {
+  Future<void> _loadOffers({bool showLoader = true, int? page}) async {
     if (_fetching || (!showLoader && _actionInProgress != -1)) return;
     final version = ++_requestVersion;
     _fetching = true;
     if (mounted) {
       setState(() {
         if (showLoader) _loading = true;
-        _error = null;
+        if (showLoader) _error = null;
       });
     }
     try {
-      final offers = await WorkerApi.getJobOffers(focusOfferId: _focused ? widget.focusOfferId : null);
+      final target = page ?? _page;
+      final result = await WorkerApi.getJobOfferPage(
+        page: target, focusOfferId: _focused ? widget.focusOfferId : null,
+      );
       if (mounted && version == _requestVersion) {
         setState(() {
-          _offers = offers;
+          _error = null;
+          _page = target;
+          _hasMore = result.hasMore;
+          _offers = result.offers;
           _scheduleExpiry();
         });
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted && version == _requestVersion) {
         setState(() {
-          _error = '${AirwayText.tr('Could not load job offers.', 'जॉब ऑफ़र लोड नहीं हो सके।')}\n${e.toString().replaceFirst('Exception: ', '')}';
+          _error = AirwayText.tr('Could not refresh requests. Check your connection and retry.',
+              'रिक्वेस्ट नहीं मिलीं। इंटरनेट जाँचें और फिर कोशिश करें।');
         });
       }
     } finally {
@@ -125,10 +136,11 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     try {
       await WorkerApi.updateOnlineStatus(true);
       if (mounted) await _loadOffers();
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(error.toString().replaceFirst('Exception: ', '')),
+        content: Text(AirwayText.tr('Could not go online. Check your connection and availability.',
+            'ऑनलाइन नहीं हो सके। इंटरनेट और उपलब्धता जाँचें।')),
       ));
     } finally {
       if (mounted) setState(() => _actionInProgress = -1);
@@ -150,8 +162,10 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           AirwayText.tr('This job is no longer assigned to you.', 'यह काम अब आपको नहीं सौंपा गया है।'))));
       }
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
           AirwayText.tr('Could not open this job. Please retry.', 'काम नहीं खुल सका। फिर कोशिश करें।'))));
+      }
     } finally {
       if (mounted) setState(() => _actionInProgress = -1);
     }
@@ -159,7 +173,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
 
   Future<void> _acceptOffer(WorkerOffer offer) async {
     if (_actionInProgress != -1 || offer.currentStatus != WorkerOffer.pending ||
-        !offer.canAccept || offer.workerPayout == null) return;
+        !offer.canAccept || offer.workerPayout == null) {
+      return;
+    }
     final offerId = offer.id;
     _startResponse(offerId);
     try {
@@ -174,10 +190,10 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           await _loadOffers();
         }
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AirwayText.tr('Failed to accept: $e', 'ऑफ़र स्वीकार नहीं हुआ: $e'))),
+          SnackBar(content: Text(AirwayText.tr('Could not confirm. Check Jobs before trying again.', 'पुष्टि नहीं हुई। फिर कोशिश करने से पहले काम देखें।'))),
         );
       }
     } finally {
@@ -187,7 +203,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
 
   Future<void> _declineOffer(WorkerOffer offer) async {
     if (_actionInProgress != -1 || !offer.canDecline ||
-        offer.currentStatus != WorkerOffer.pending) return;
+        offer.currentStatus != WorkerOffer.pending) {
+      return;
+    }
     final offerId = offer.id;
     _startResponse(offerId);
     try {
@@ -202,10 +220,10 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
         });
         await _loadOffers();
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AirwayText.tr('Failed to decline: $e', 'ऑफ़र अस्वीकार नहीं हुआ: $e'))),
+          SnackBar(content: Text(AirwayText.tr('Could not confirm. Refresh requests to check.', 'पुष्टि नहीं हुई। रिक्वेस्ट रीफ़्रेश करें।'))),
         );
       }
     } finally {
@@ -234,9 +252,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
   }
 
   Widget _buildBody() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const AirSkeleton();
 
-    if (_error != null) return WorkerRetry(title: _error!, onRetry: _refresh);
+    if (_error != null) return WorkerRetry(title: _error!, onRetry: () => _loadOffers(page: 1));
 
     final t = AirwayText.tr;
     final groups = <List<WorkerOffer>>[[], [], []];
@@ -255,11 +273,13 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
     final visible = _focused
         ? _offers.where((o) => o.id == widget.focusOfferId).toList()
         : groups[_filter];
+    final paged = !_focused && (_hasMore || _page > 1);
+    final entries = visible.isEmpty ? 1 : visible.length;
     return ListView.builder(
-      key: ValueKey('$_focused-$_filter'),
+      key: ValueKey('$_focused-$_filter-$_page'),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      itemCount: visible.isEmpty ? 2 : visible.length + 1,
+      itemCount: entries + 1 + (paged ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == 0) {
           return Padding(
@@ -277,12 +297,30 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                   ),
           );
         }
+        if (index > entries) {
+          return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            IconButton(
+              tooltip: t('Previous page', 'पिछला पेज'),
+              onPressed: _page <= 1 || _actionInProgress != -1 ? null : () => _loadOffers(page: _page - 1),
+              icon: const Icon(Icons.chevron_left_rounded),
+            ),
+            Flexible(child: Text(t('Page $_page', 'पेज $_page'), style: WorkerLook.small)),
+            IconButton(
+              tooltip: t('Next page', 'अगला पेज'),
+              onPressed: !_hasMore || _actionInProgress != -1 ? null : () => _loadOffers(page: _page + 1),
+              icon: const Icon(Icons.chevron_right_rounded),
+            ),
+          ]);
+        }
         if (visible.isEmpty) {
           return WorkerIntro(
             Icons.inbox_outlined,
             _focused ? t('Request unavailable', 'यह अनुरोध उपलब्ध नहीं है')
-                : t('No requests here', 'यहाँ कोई अनुरोध नहीं है'),
-            t('Pull down to refresh or check another tab.', 'अपडेट के लिए नीचे खींचें या दूसरा टैब देखें।'),
+                : paged ? t('No matches on this page', 'इस पेज पर कोई मेल नहीं मिला')
+                : [t('No new requests', 'नई रिक्वेस्ट नहीं है'), t('No accepted requests', 'कोई स्वीकृत रिक्वेस्ट नहीं है'),
+                    t('No past requests', 'पुरानी रिक्वेस्ट नहीं है')][_filter],
+            paged ? t('Use the arrows below to see other requests.', 'और रिक्वेस्ट देखने के लिए नीचे के तीर दबाएँ।')
+                : t('Pull down to refresh or check another tab.', 'अपडेट के लिए नीचे खींचें या दूसरा टैब देखें।'),
           );
         }
         return _buildOfferCard(visible[index - 1]);

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:airway/core/network/response_body.dart';
 
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
@@ -51,7 +52,7 @@ class BookingApi {
         final response = await request.close().timeout(
           const Duration(seconds: 15),
         );
-        final text = await utf8.decoder.bind(response).join();
+        final text = await readAirwayBody(response);
 
         dynamic result;
         if (text.isNotEmpty) {
@@ -169,7 +170,7 @@ class BookingApi {
         request.add(photoBytes);
         request.add(footerBytes);
         final response = await request.close().timeout(const Duration(seconds: 30));
-        final bodyText = await utf8.decoder.bind(response).join();
+        final bodyText = await readAirwayBody(response);
         return (
           status: response.statusCode,
           body: bodyText.isEmpty ? null : jsonDecode(bodyText),
@@ -241,7 +242,7 @@ class BookingApi {
         request.add(photoBytes);
         request.add(footerBytes);
         final response = await request.close().timeout(const Duration(seconds: 30));
-        final bodyText = await utf8.decoder.bind(response).join();
+        final bodyText = await readAirwayBody(response);
         return (
           status: response.statusCode,
           body: bodyText.isEmpty ? null : jsonDecode(bodyText),
@@ -595,7 +596,7 @@ class BookingApi {
         request.add(noteBytes);
         request.add(footerBytes);
         final response = await request.close().timeout(const Duration(seconds: 30));
-        final bodyText = await utf8.decoder.bind(response).join();
+        final bodyText = await readAirwayBody(response);
         return (
           status: response.statusCode,
           body: bodyText.isEmpty ? null : jsonDecode(bodyText),

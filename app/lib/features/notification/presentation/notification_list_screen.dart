@@ -221,7 +221,9 @@ class _NotificationListScreenState extends State<NotificationListScreen> {
         if (order != null) {
           screen = CustomerOrderScreen(orderId: order, openPayments: _payment(item));
         } else if (booking != null) {
-          screen = _payment(item) ? PaymentResultScreen(bookingId: booking)
+          screen = _payment(item) ? PaymentResultScreen(
+            bookingId: booking, paymentId: int.tryParse('${item.data?['payment_id']}'),
+          )
               : BookingTrackingScreen(bookingId: booking,
                   serviceTitle: item.data?['service_title']?.toString() ?? AirwayText.tr('Your service', 'आपकी सेवा'));
         }

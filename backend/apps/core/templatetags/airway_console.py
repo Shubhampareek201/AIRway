@@ -115,6 +115,19 @@ def console_home(context):
         if key == "workers.workerprofile" and request.user.is_superuser:
             url = reverse("admin_dashboard:applications") + "?status=pending"
         queue.append({"title": title, "url": url, "icon": icon, "count": count})
+    payments = links.get("payments.payment", {}).get("item")
+    if (payments and payments.get("admin_url")
+            and (payments["perms"].get("view") or payments["perms"].get("change"))):
+        from apps.payments.recovery import gateway_queue
+        rows = admin.site.get_model_admin(payments["model"]).get_queryset(request)
+        for mode, title, icon in (
+            ("review", "Payments needing review", "fact_check"),
+            ("waiting", "Awaiting gateway confirmation", "hourglass_top"),
+        ):
+            queue.append({
+                "title": title, "icon": icon, "count": gateway_queue(rows, mode).count(),
+                "url": payments["admin_url"] + "?" + urlencode({"gateway_check": mode}),
+            })
     queue.sort(key=lambda row: -row["count"])
     return {"queue": queue, "shortcuts": shortcuts, "total": sum(row["count"] for row in queue)}
 

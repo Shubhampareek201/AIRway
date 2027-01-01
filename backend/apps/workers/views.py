@@ -2669,9 +2669,8 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
             "booking__booking_addons__addon",
             "order__items__booking__service",
             "order__items__booking__variant",
-            "appointment_group__bookings__service",
-            "appointment_group__bookings__variant",
-            "appointment_group__bookings__order_item",
+            Prefetch("appointment_group__bookings", to_attr="offer_lines",
+                     queryset=Booking.objects.select_related("service", "variant", "order_item")),
         ).order_by(
             Case(When(status=WorkerOffer.Status.PENDING, then=0), default=1),
             Coalesce("last_alert_at", "offered_at").desc(), "-pk",

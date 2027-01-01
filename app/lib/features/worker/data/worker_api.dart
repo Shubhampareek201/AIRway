@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:airway/features/notification/data/job_alerts.dart';
 import 'dart:io';
+import 'package:airway/core/network/response_body.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/worker/data/worker_models.dart';
@@ -47,7 +48,7 @@ class WorkerApi {
         final response = await request.close().timeout(
           const Duration(seconds: 15),
         );
-        final text = await utf8.decoder.bind(response).join();
+        final text = await readAirwayBody(response);
         dynamic result;
         if (text.isNotEmpty) {
           result = jsonDecode(text);
@@ -146,7 +147,13 @@ class WorkerApi {
   }
 
   static Future<List<WorkerOffer>> getJobOffers({int? focusOfferId}) async {
-    final result = await _request('/api/v1/workers/offers/');
+    return (await getJobOfferPage(focusOfferId: focusOfferId)).offers;
+  }
+
+  static Future<({List<WorkerOffer> offers, bool hasMore})> getJobOfferPage({
+    int page = 1, int? focusOfferId,
+  }) async {
+    final result = await _request('/api/v1/workers/offers/${page == 1 ? '' : '?page=$page'}');
     final list = (result as Map)['results'] as List;
 
     final offers = list
@@ -164,7 +171,7 @@ class WorkerApi {
         // The invite may have expired or been withdrawn. Keep the live list usable.
       }
     }
-    return offers;
+    return (offers: offers, hasMore: result['next'] != null);
   }
 
   static Future<int> acceptOffer(int offerId) async {
@@ -355,7 +362,7 @@ class WorkerApi {
         request.add(photoBytes);
         request.add(footerBytes);
         final response = await request.close().timeout(const Duration(seconds: 30));
-        final bodyText = await utf8.decoder.bind(response).join();
+        final bodyText = await readAirwayBody(response);
         return (
           status: response.statusCode,
           body: bodyText.isEmpty ? null : jsonDecode(bodyText),

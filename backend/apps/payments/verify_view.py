@@ -879,7 +879,10 @@ class VerifyPaymentView(APIView):
         razorpay_payment_id = request.data.get("razorpay_payment_id")
         razorpay_signature = request.data.get("razorpay_signature")
 
-        if not all([razorpay_order_id, razorpay_payment_id, razorpay_signature]):
+        if not all(
+            isinstance(value, str) and value.isascii() and 0 < len(value) <= limit
+            for value, limit in ((razorpay_order_id, 100), (razorpay_payment_id, 100), (razorpay_signature, 255))
+        ):
             return Response(
                 {"detail": "Missing required payment verification fields."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -911,10 +914,7 @@ class VerifyPaymentView(APIView):
                     "error": "Signature verification failed",
                 }
                 payment.save(update_fields=["raw_response", "updated_at"])
-            logger.warning(
-                f"Payment verification failed for booking {payment.booking_id}: "
-                f"order_id={razorpay_order_id}"
-            )
+            logger.warning("Payment verification failed for local payment %s", payment.pk)
             return Response(
                 {"detail": "Payment signature verification failed."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -929,7 +929,22 @@ class VerifyPaymentView(APIView):
                 gateway = razorpay.Client(
                     auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
                 )
-                gateway_payment = gateway.payment.fetch(razorpay_payment_id)
+                gateway_payment = gateway.payment.fetch(razorpay_payment_id, timeout=8)
+                # A reference mismatch cannot authorize a capture or an automatic
+                # reversal. Leave the local attempt intact for reconciliation.
+                if (not isinstance(gateway_payment, dict)
+                        or gateway_payment.get("id") != razorpay_payment_id
+                        or type(gateway_payment.get("amount")) is not int
+                        or gateway_payment["amount"] <= 0
+                        or gateway_payment.get("captured", True) is not True
+                        or gateway_payment.get("amount_refunded", 0) != 0
+                        or gateway_payment.get("refund_status")
+                        or (payment.razorpay_payment_id and payment.razorpay_payment_id != razorpay_payment_id)):
+                    from .recovery import flag_gateway_conflict
+                    flag_gateway_conflict(payment)
+                    logger.warning("Conflicting gateway record for local payment %s", payment.pk)
+                    return Response({"detail": "Payment needs review. Check the order before paying again."},
+                                    status=status.HTTP_409_CONFLICT)
                 gateway_order_matches = gateway_payment.get("order_id") == razorpay_order_id
                 gateway_amount_matches = int(gateway_payment.get("amount", -1)) == int(payment.amount * 100)
                 expected_currency = payment.order.currency if payment.order_id else "INR"
@@ -937,9 +952,10 @@ class VerifyPaymentView(APIView):
                 gateway_is_captured = gateway_payment.get("status") == "captured"
                 if not (gateway_order_matches and gateway_amount_matches and gateway_currency_matches and gateway_is_captured):
                     logger.warning(
-                        "Razorpay payment %s does not match payment attempt %s",
-                        razorpay_payment_id, payment.pk,
+                        "Gateway details do not match local payment %s", payment.pk,
                     )
+                    if payment.status in (Payment.Status.PAID, Payment.Status.REFUNDED):
+                        return Response({"detail": "Payment already settled. Review payment history."}, status=409)
                     if gateway_order_matches and gateway_is_captured and (
                         not gateway_amount_matches or not gateway_currency_matches
                     ):
@@ -987,7 +1003,7 @@ class VerifyPaymentView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
             except Exception:
-                logger.exception("Could not confirm Razorpay payment details for %s", payment.pk)
+                logger.warning("Could not confirm gateway details for payment %s", payment.pk)
                 return Response(
                     {"detail": "Could not confirm payment with Razorpay. Please retry shortly."},
                     status=status.HTTP_502_BAD_GATEWAY,
@@ -1200,7 +1216,7 @@ class PaymentWebhookView(APIView):
             with transaction.atomic():
                 locked_event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
                 locked_event.status = PaymentWebhookEvent.Status.FAILED
-                locked_event.last_error = str(exc)[:2000]
+                locked_event.last_error = f"Unexpected webhook processing error ({type(exc).__name__})."
                 locked_event.save(update_fields=["status", "last_error", "updated_at"])
             raise
 
@@ -1262,10 +1278,7 @@ class PaymentWebhookView(APIView):
         ).hexdigest()
 
         if not hmac.compare_digest(expected_signature, signature):
-            logger.warning(
-                f"Webhook signature verification failed. "
-                f"Expected: {expected_signature[:16]}..., Got: {signature[:16]}..."
-            )
+            logger.warning("Webhook signature verification failed.")
             return Response(
                 {"detail": "Invalid webhook signature"},
                 status=status.HTTP_400_BAD_REQUEST
@@ -1283,20 +1296,31 @@ class PaymentWebhookView(APIView):
 
         # Extract event details
         event_type = payload.get('event')
-        payment_id = payload.get('payload', {}).get('payment', {}).get('entity', {}).get('id')
-        order_id = payload.get('payload', {}).get('payment', {}).get('entity', {}).get('order_id')
+        event_data = payload.get("payload")
+        if not isinstance(event_data, dict):
+            return Response({"detail": "Invalid event data."}, status=status.HTTP_400_BAD_REQUEST)
+        container = event_data.get("payment")
+        entity = container.get("entity") if isinstance(container, dict) else None
+        payment_entity = entity if isinstance(entity, dict) else {}
+        payment_id = payment_entity.get("id")
+        order_id = payment_entity.get("order_id")
 
-        logger.info(f"Webhook received: event={event_type}, payment_id={payment_id}, order_id={order_id}")
-
-        # Handle payment.captured event (Razorpay uses 'payment.captured' for successful payments)
-        if event_type == 'payment.captured':
-            # Get the payment record by order_id or payment_id
+        if event_type == "payment.captured":
+            # The event name alone cannot establish the payment identity or funding.
+            # Reject incomplete evidence before any capture, refund or wallet change.
+            currency = payment_entity.get("currency")
+            if (not all(isinstance(ref, str) and 0 < len(ref) <= 100 and ref.strip() == ref
+                        for ref in (payment_id, order_id))
+                    or type(payment_entity.get("amount")) is not int or payment_entity["amount"] <= 0
+                    or not isinstance(currency, str) or len(currency) != 3 or not currency.isascii()
+                    or not currency.isalpha() or payment_entity.get("status") != "captured"
+                    or payment_entity.get("captured", True) is not True
+                    or payment_entity.get("amount_refunded", 0) != 0 or payment_entity.get("refund_status")):
+                logger.warning("Incomplete or conflicting capture event.")
+                return Response({"detail": "Unconfirmed gateway capture."}, status=status.HTTP_400_BAD_REQUEST)
             payment = None
             try:
-                if order_id:
-                    payment = Payment.objects.get(razorpay_order_id=order_id)
-                elif payment_id:
-                    payment = Payment.objects.get(razorpay_payment_id=payment_id)
+                payment = Payment.objects.get(razorpay_order_id=order_id)
             except Payment.DoesNotExist:
                 # Wallet top-ups use their own ledger rather than a Booking
                 # Payment row. Only captured events may settle wallet funds.
@@ -1350,13 +1374,19 @@ class PaymentWebhookView(APIView):
                             )
                         return Response({"status": "ok"})
 
-                logger.warning(f"Payment not found for webhook: payment_id={payment_id}, order_id={order_id}")
+                logger.warning("No matching local payment for the signed event.")
                 return Response({"status": "ok"})  # Idempotent: don't fail on unknown payment
 
-            # Extract payment entity before the idempotency check so a later
-            # captured webhook can fill fee data that Razorpay omitted initially.
-            payment_entity = payload.get('payload', {}).get('payment', {}).get('entity', {})
+            if payment.razorpay_payment_id and payment.razorpay_payment_id != payment_id:
+                logger.warning("Conflicting capture reference for payment %s", payment.pk)
+                return Response({"detail": "Conflicting payment reference. Review the event."}, status=409)
+
+            # Only an identical replay can supplement a missing fee snapshot.
+            expected_currency = payment.order.currency if payment.order_id else "INR"
             if payment.status == Payment.Status.PAID:
+                if (payment_entity["amount"] != int(payment.amount * 100)
+                        or currency.upper() != expected_currency):
+                    return Response({"detail": "Conflicting replay. Review the event."}, status=409)
                 if _record_gateway_fee_snapshot(
                     payment, payment_entity.get("fee"), payment_entity.get("tax")
                 ):
@@ -1378,7 +1408,7 @@ class PaymentWebhookView(APIView):
             expected_amount_paise = int(payment.amount * 100)
             expected_currency = payment.order.currency if payment.order_id else "INR"
             amount_matches = razorpay_amount == expected_amount_paise
-            currency_matches = not razorpay_currency or razorpay_currency == expected_currency
+            currency_matches = razorpay_currency == expected_currency
             if not amount_matches or not currency_matches:
                 logger.warning(
                     "Webhook mismatch for payment %s: expected %s %s, received %s %s",
@@ -1493,5 +1523,5 @@ class PaymentWebhookView(APIView):
             return Response({"status": "ok"})
 
         # Return OK for unrecognized events (idempotency)
-        logger.info(f"Webhook event {event_type} received but not processed")
+        logger.info("Unhandled webhook event recorded.")
         return Response({"status": "ok"})

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:airway/core/network/response_body.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/features/wallet/wallet_policy.dart';
@@ -36,12 +37,16 @@ class PaymentApi {
         final response = await request.close().timeout(
           const Duration(seconds: 15),
         );
-        final text = await utf8.decoder.bind(response).join();
-        dynamic result;
-        if (text.isNotEmpty) {
-          result = jsonDecode(text);
+        final text = await readAirwayBody(response);
+        if (response.statusCode == 401) return (status: 401, body: null);
+        if (response.statusCode >= 500) {
+          throw const AuthApiException('Payment status is unavailable. Check the order before paying again.');
         }
-        return (status: response.statusCode, body: result);
+        try {
+          return (status: response.statusCode, body: jsonDecode(text));
+        } on FormatException {
+          throw const AuthApiException('Unexpected payment response. Check the order before paying again.');
+        }
       } finally {
         client.close(force: true);
       }
@@ -64,12 +69,14 @@ class PaymentApi {
       );
       result = await call(access);
     }
-    if (result.status < 200 || result.status >= 300) {
-      throw Exception(
-        'AIRway request failed (${result.status}): ${result.body}',
-      );
+    final body = result.body;
+    if (result.status < 200 || result.status >= 300 || body is! Map<String, dynamic>) {
+      final message = body is Map ? body['detail'] : null;
+      throw AuthApiException(message is String && message.length <= 200
+          ? message
+          : 'Could not confirm payment. Check the order before paying again.');
     }
-    return Map<String, dynamic>.from(result.body as Map);
+    return body;
   }
 
   static Future<Map<String, dynamic>> checkPayment(int id) =>
@@ -138,8 +145,8 @@ class PaymentApi {
     return Map<String, dynamic>.from(result);
   }
 
-  static Future<Map<String, dynamic>> getPaymentStatus(int bookingId) async {
-    final result = await _request('/api/v1/bookings/$bookingId/');
-    return Map<String, dynamic>.from(result);
+  static Future<Map<String, dynamic>> getPaymentStatus(int bookingId, {int? paymentId}) {
+    final query = paymentId == null ? '' : '?payment_id=$paymentId';
+    return _request('/api/v1/payments/bookings/$bookingId/status/$query');
   }
 }

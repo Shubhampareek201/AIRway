@@ -81,3 +81,18 @@ class AdminWorkspaceTests(TestCase):
         self.assertContains(response, f'name="_selected_action" value="{self.worker.pk}"')
         self.worker.refresh_from_db()
         self.assertEqual(self.worker.status, "pending")
+
+    def test_financial_queues_and_records_follow_assigned_permissions(self):
+        self.client.force_login(self.staff)
+        home = reverse("admin:index")
+        for model in ("payment", "paymentrefund", "refundfinancereview"):
+            url = reverse(f"admin:payments_{model}_changelist")
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.assertNotContains(self.client.get(home), url)
+            self.staff.user_permissions.add(Permission.objects.get(
+                content_type__app_label="payments", codename=f"view_{model}",
+            ))
+            self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertContains(self.client.get(home), "?gateway_check=review")
+        self.assertContains(self.client.get(home), "?gateway_check=waiting")
+        self.assertEqual(self.client.get(reverse("admin:payments_paymentrefund_add")).status_code, 403)

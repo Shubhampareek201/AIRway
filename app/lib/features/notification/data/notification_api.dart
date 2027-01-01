@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:airway/core/network/response_body.dart';
 import 'job_alerts.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
@@ -37,7 +38,7 @@ class NotificationApi {
         final response = await request.close().timeout(
           const Duration(seconds: 15),
         );
-        final text = await utf8.decoder.bind(response).join();
+        final text = await readAirwayBody(response);
         dynamic result;
         if (text.isNotEmpty) {
           result = jsonDecode(text);

@@ -53,11 +53,15 @@ class Command(BaseCommand):
             covered = services_in_zone(Service.objects.filter(pk__in=services), zone)
             ready = 0
             for service in covered:
-                if service.pricing_type == "quote":
-                    if service_booking_ready(service):
-                        ready += 1
-                    else:
+                if service.pricing_type == "quote" or service.booking_mode == "inspection":
+                    if not service_booking_ready(service):
                         problems.append(f"Service {service.pk} needs a valid inspection price.")
+                    elif service.visit_fee_worker_payout <= 0:
+                        # Mixed visits cannot safely substitute a worker's commission
+                        # for a missing component of a fixed appointment payout.
+                        problems.append(f"Service {service.pk} needs an inspection worker payout for mixed visits.")
+                    else:
+                        ready += 1
                     continue
                 for variant in service.variants.filter(pk__in=packages, is_active=True):
                     if service_booking_ready(service, variant):

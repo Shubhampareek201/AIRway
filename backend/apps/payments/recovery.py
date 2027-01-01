@@ -7,6 +7,8 @@ from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -49,6 +51,31 @@ def _save_check(payment, state, token):
     # Never extend the original payment window by polling.
     Payment.objects.filter(pk=payment.pk).update(raw_response=raw)
     payment.raw_response = raw
+
+
+def gateway_queue(queryset, mode):
+    """Use identical review criteria for the operator list and dashboard counts."""
+    if mode not in ("review", "waiting"):
+        return queryset
+    states = ["review"] if mode == "review" else ["unavailable", "checking", "processing"]
+    return queryset.filter(
+        status__in=(Payment.Status.PENDING, Payment.Status.FAILED),
+        raw_response__gateway_check_v1__state__in=states,
+    )
+
+
+def flag_gateway_conflict(payment):
+    """Keep the attempt on hold only if the signed reference is still current."""
+    if not _online(payment):
+        return
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=payment.order_id)
+        current = Payment.objects.select_for_update().filter(
+            pk=payment.pk, order=order, customer_id=order.customer_id,
+            razorpay_order_id=payment.razorpay_order_id,
+        ).first()
+        if current and _online(current) and check_state(current) != "review":
+            _save_check(current, "review", uuid4().hex)
 
 
 def _lookup(payment):
@@ -139,6 +166,12 @@ def check_payment(payment_id):
 class CheckPaymentView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=None,
+        responses=inline_serializer(name="PaymentRecovery", fields={
+            "payment_id": serializers.IntegerField(), "state": serializers.CharField(),
+        }),
+    )
     def post(self, request, payment_id):
         payment = get_object_or_404(
             Payment, pk=payment_id, customer=request.user, order__customer=request.user,
@@ -146,3 +179,62 @@ class CheckPaymentView(APIView):
         )
         state, _ = check_payment(payment.pk)
         return Response({"payment_id": payment.pk, "state": state})
+
+
+class BookingPaymentStatusView(APIView):
+    """Read the owner's receipt without contacting the provider or retrying a charge."""
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        parameters=[OpenApiParameter("payment_id", int, description="Local payment reference")],
+        responses=inline_serializer(name="BookingPaymentReceipt", fields={
+            "booking_id": serializers.IntegerField(),
+            "airway_order_id": serializers.IntegerField(allow_null=True),
+            "booking_created_at": serializers.DateTimeField(),
+            "status": serializers.ChoiceField(choices=[*Payment.Status.values, "multiple", "unpaid"]),
+            "payment_id": serializers.IntegerField(required=False),
+            "payment_stage": serializers.CharField(required=False),
+            "amount": serializers.CharField(required=False),
+            "paid_at": serializers.DateTimeField(allow_null=True, required=False),
+            "method": serializers.CharField(required=False),
+            "check_state": serializers.CharField(allow_null=True, required=False),
+        }),
+    )
+    def get(self, request, booking_id):
+        from django.db.models import Q
+        from apps.bookings.models import Booking
+
+        booking = get_object_or_404(
+            Booking.objects.select_related("order_item"), customer=request.user, pk=booking_id,
+        )
+        item = getattr(booking, "order_item", None)
+        order_id = item.order_id if item else None
+        scope = Q(booking_id=booking_id)
+        if item:
+            scope |= (Q(order_id=order_id, order__customer=request.user)
+                      & (Q(appointment_group__isnull=True) | Q(appointment_group_id=booking.appointment_group_id))
+                      & (Q(extra_work__isnull=True) | Q(extra_work__booking_id=booking_id)))
+        rows = Payment.objects.filter(scope, customer=request.user)
+        reference = request.query_params.get("payment_id")
+        if reference is not None:
+            if not reference.isascii() or not reference.isdigit() or len(reference) > 18:
+                return Response({"detail": "Invalid payment reference."}, status=400)
+            payment = get_object_or_404(rows, pk=int(reference))
+        else:
+            entries = list(rows[:2])
+            payment = entries[0] if len(entries) == 1 else None
+        data = {"booking_id": booking_id, "airway_order_id": order_id,
+                "booking_created_at": booking.created_at}
+        if payment:
+            from .customer_money import reversal_amount
+            amount = (reversal_amount(payment) if payment.status == Payment.Status.REFUNDED
+                      else payment.amount + payment.wallet_amount)
+            data.update(
+                payment_id=payment.pk, status=payment.status, payment_stage=payment.stage,
+                amount=str(amount), paid_at=payment.paid_at,
+                method=payment.method, check_state=check_state(payment),
+            )
+        else:
+            # An order with different stages cannot be summarized by its latest charge.
+            data["status"] = "multiple" if entries else "unpaid"
+        return Response(data, headers={"Cache-Control": "private, no-store"})

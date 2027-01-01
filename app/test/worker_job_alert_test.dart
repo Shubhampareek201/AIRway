@@ -34,6 +34,9 @@ class _Request extends Fake implements HttpClientRequest {
 
 class _Client extends Fake implements HttpClient {
   int accepts = 0;
+  bool paged = false;
+  bool unavailable = false;
+  final pages = <int>[];
   @override
   Duration? connectionTimeout;
 
@@ -79,6 +82,12 @@ class _Client extends Fake implements HttpClient {
       });
     }
     expect(uri.path, '/api/v1/workers/offers/');
+    if (unavailable) throw const SocketException('private diagnostic');
+    final page = int.parse(uri.queryParameters['page'] ?? '1');
+    pages.add(page);
+    if (paged && page == 1) {
+      return _Request({'next': 'page2', 'results': []});
+    }
     final now = DateTime.now();
     return _Request({
       'results': [
@@ -103,6 +112,53 @@ class _Client extends Fake implements HttpClient {
 }
 
 void main() {
+  testWidgets('requests page through empty tabs and return to the first page', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'airway_access_token': 'demo',
+      'airway_refresh_token': 'demo',
+    });
+    final client = _Client()..paged = true;
+    await HttpOverrides.runZoned(() async {
+      await tester.pumpWidget(const MaterialApp(home: JobOffersScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('No matches on this page'), findsOneWidget);
+      await tester.tap(find.byTooltip('Next page'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bridal Facial'), findsOneWidget);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Previous page'));
+      await tester.pumpAndSettle();
+      expect(client.pages, [1, 2, 1]);
+      expect(find.text('Page 1'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, createHttpClient: (_) => client);
+  });
+
+  testWidgets(
+    'worker can retry after a transport error without technical details',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'airway_access_token': 'demo',
+        'airway_refresh_token': 'demo',
+      });
+      final client = _Client()..unavailable = true;
+      await HttpOverrides.runZoned(() async {
+        await tester.pumpWidget(const MaterialApp(home: JobOffersScreen()));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('diagnostic'), findsNothing);
+        expect(find.text('Accept request'), findsNothing);
+        client.unavailable = false;
+        await tester.tap(find.text('Retry'));
+        await tester.pumpAndSettle();
+        expect(find.text('Bridal Facial'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }, createHttpClient: (_) => client);
+    },
+  );
+
   for (final inbox in [false, true]) {
     testWidgets(
       'accept returns the assignment ID once without a null cast (inbox $inbox)',
@@ -236,7 +292,7 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(home: Scaffold(body: JobPay(null, rewards: 1))),
     );
-    expect(find.text('Payout pending'), findsOneWidget);
+    expect(find.text('Service pay unavailable'), findsOneWidget);
     expect(find.textContaining('+1'), findsNothing);
   });
 }

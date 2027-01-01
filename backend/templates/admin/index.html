@@ -14,16 +14,19 @@
     </div>
     <div class="aw-home">
         {% if home.queue %}
-            <section class="aw-panel aw-attention">
+            <section class="aw-panel aw-attention" aria-labelledby="attention-title">
                 <div class="aw-panel-head">
-                    <h3>Needs attention</h3>
+                    <h3 id="attention-title">{% if home.total %}Needs attention{% else %}Work queues{% endif %}</h3>
                     <span class="material-symbols-outlined" aria-hidden="true">inbox</span>
                 </div>
+                {% if not home.total %}
+                    <p class="aw-muted aw-pad">No open items in your queues. Choose a queue to review its records.</p>
+                {% endif %}
                 {% for task in home.queue %}
                     <a class="aw-task {% if task.count %}aw-waiting{% endif %}" href="{{ task.url }}">
                         <span class="material-symbols-outlined" aria-hidden="true">{{ task.icon }}</span>
                         <span>{{ task.title }}</span>
-                        <strong>{{ task.count }}</strong>
+                        <strong aria-label="{{ task.count }} pending">{{ task.count }}</strong>
                         <span class="material-symbols-outlined aw-arrow" aria-hidden="true">chevron_right</span>
                     </a>
                 {% endfor %}

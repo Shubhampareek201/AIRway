@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:airway/core/network/response_body.dart';
 
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
@@ -168,7 +169,7 @@ class AccountApi {
         final response = await request.close().timeout(
           const Duration(seconds: 25),
         );
-        final responseText = await utf8.decoder.bind(response).join();
+        final responseText = await readAirwayBody(response);
         dynamic body;
         if (responseText.isNotEmpty) {
           try {

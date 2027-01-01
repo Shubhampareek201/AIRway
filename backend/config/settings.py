@@ -222,11 +222,20 @@ SPECTACULAR_SETTINGS = {
 }
 
 # Razorpay (set via environment variables in production)
-RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "rzp_test_dummy")
+RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "" if AIRWAY_PRODUCTION else "rzp_test_dummy")
 # Only synthetic bank records are available in the local payment sandbox.
 WORKER_BANK_DEMO = os.environ.get("AIRWAY_DEMO_BANKS", str(DEBUG)).lower() == "true"
-RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "dummy_secret")
-RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "dummy_webhook_secret")
+RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "" if AIRWAY_PRODUCTION else "dummy_secret")
+RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "" if AIRWAY_PRODUCTION else "dummy_webhook_secret")
+
+if AIRWAY_PRODUCTION:
+    from .release_guard import check_production_settings
+    check_production_settings(
+        debug=DEBUG, demo_banks=WORKER_BANK_DEMO,
+        key_id=RAZORPAY_KEY_ID, key_secret=RAZORPAY_KEY_SECRET,
+        webhook_secret=RAZORPAY_WEBHOOK_SECRET, private_root=PRIVATE_UPLOAD_ROOT,
+        public_roots=(MEDIA_ROOT, STATIC_ROOT),
+    )
 
 # Celery (background task processing)
 CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', 'redis://localhost:6379/0')
