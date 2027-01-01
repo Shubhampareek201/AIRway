@@ -953,63 +953,69 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
       },
       child: Scaffold(
         backgroundColor: _Ui.bg,
-        bottomNavigationBar: !ready || _searching ? null : NavigationBarTheme(
-          data: NavigationBarTheme.of(context).copyWith(
-            labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
-              final selected = states.contains(WidgetState.selected);
-              return TextStyle(
-                fontSize: narrow ? 11 : 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? _Ui.green : _Ui.sub,
-              );
-            }),
-            iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((states) =>
-                IconThemeData(
-                  size: 21,
-                  color: states.contains(WidgetState.selected) ? _Ui.green : _Ui.sub,
-                )),
-          ),
-          child: NavigationBar(
-          animationDuration: AirMotion.time(context, 235),
-            height: 68,
-            elevation: 0,
-            backgroundColor: Colors.white,
-            surfaceTintColor: Colors.transparent,
-            indicatorColor: _Ui.pale,
-            selectedIndex: _tab,
-            labelBehavior: narrow ? NavigationDestinationLabelBehavior.onlyShowSelected
-                : NavigationDestinationLabelBehavior.alwaysShow,
-            onDestinationSelected: (index) {
-            if (index != _tab) AirMotion.selection(context);
-            _selectTab(index);
-          },
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.home_outlined),
-                selectedIcon: const Icon(Icons.home_rounded, color: LocationLook.forest),
-                label: t('Home', 'होम'),
+        bottomNavigationBar: !ready || _searching ? null : Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_tab == 0 || _tab == 1) CustomerMiniCart(onTap: _openCart),
+            NavigationBarTheme(
+              data: NavigationBarTheme.of(context).copyWith(
+                labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
+                  final selected = states.contains(WidgetState.selected);
+                  return TextStyle(
+                    fontSize: narrow ? 11 : 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? _Ui.green : _Ui.sub,
+                  );
+                }),
+                iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((states) =>
+                    IconThemeData(
+                      size: 21,
+                      color: states.contains(WidgetState.selected) ? _Ui.green : _Ui.sub,
+                    )),
               ),
-              NavigationDestination(
-                icon: const Icon(Icons.grid_view_outlined),
-                selectedIcon: const Icon(Icons.grid_view_rounded, color: LocationLook.forest),
-                label: t('Services', 'सेवाएँ'),
+              child: NavigationBar(
+              animationDuration: AirMotion.time(context, 235),
+                height: 68,
+                elevation: 0,
+                backgroundColor: Colors.white,
+                surfaceTintColor: Colors.transparent,
+                indicatorColor: _Ui.pale,
+                selectedIndex: _tab,
+                labelBehavior: narrow ? NavigationDestinationLabelBehavior.onlyShowSelected
+                    : NavigationDestinationLabelBehavior.alwaysShow,
+                onDestinationSelected: (index) {
+                if (index != _tab) AirMotion.selection(context);
+                _selectTab(index);
+              },
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.home_outlined),
+                    selectedIcon: const Icon(Icons.home_rounded, color: LocationLook.forest),
+                    label: t('Home', 'होम'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.grid_view_outlined),
+                    selectedIcon: const Icon(Icons.grid_view_rounded, color: LocationLook.forest),
+                    label: t('Services', 'सेवाएँ'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    selectedIcon: const Icon(Icons.calendar_month_rounded, color: LocationLook.forest),
+                    label: t('Bookings', 'बुकिंग'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.account_balance_wallet_outlined),
+                    selectedIcon: const Icon(Icons.account_balance_wallet_rounded, color: LocationLook.forest),
+                    label: t('Wallet', 'वॉलेट'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.person_outline_rounded),
+                    selectedIcon: const Icon(Icons.person_rounded, color: LocationLook.forest),
+                    label: t('Profile', 'प्रोफ़ाइल'),
+                  ),
+                ],
               ),
-              NavigationDestination(
-                icon: const Icon(Icons.calendar_month_outlined),
-                selectedIcon: const Icon(Icons.calendar_month_rounded, color: LocationLook.forest),
-                label: t('Bookings', 'बुकिंग'),
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.account_balance_wallet_outlined),
-                selectedIcon: const Icon(Icons.account_balance_wallet_rounded, color: LocationLook.forest),
-                label: t('Wallet', 'वॉलेट'),
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.person_outline_rounded),
-                selectedIcon: const Icon(Icons.person_rounded, color: LocationLook.forest),
-                label: t('Profile', 'प्रोफ़ाइल'),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
         body: SafeArea(
           child: _loading
@@ -1042,6 +1048,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                     title: t('Services', 'सेवाएँ'),
                     initialCategories: _catalogCategories.isEmpty ? null : _catalogCategories,
                     addressId: _addressId,
+                    embedded: true,
                   ),
                   if (_tab == 2) _bookings(),
                   if (_tab == 3) const WalletScreen(),

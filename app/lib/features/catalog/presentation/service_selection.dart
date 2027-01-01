@@ -664,8 +664,17 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                     fontSize: 14, fontWeight: FontWeight.w900, color: AirwayColors.text,
                   )),
                   const SizedBox(height: 4),
-                  Text(variant.price > 0 ? '₹${variant.price.toStringAsFixed(variant.price % 1 == 0 ? 0 : 2)}'
-                      : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'), style: CustomerUi.action),
+                  Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    Text(variant.price > 0 ? '₹${variant.price.toStringAsFixed(variant.price % 1 == 0 ? 0 : 2)}'
+                        : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'),
+                        style: CustomerUi.heading.copyWith(color: CustomerUi.accent)),
+                    if (variant.mrp > variant.price && variant.price > 0)
+                      Text('₹${variant.mrp.toStringAsFixed(variant.mrp % 1 == 0 ? 0 : 2)}',
+                          style: CustomerUi.detail.copyWith(decoration: TextDecoration.lineThrough)),
+                    if (variant.durationMinutes != null && variant.durationMinutes! > 0)
+                      Text(AirwayText.tr('${variant.durationMinutes} min', '${variant.durationMinutes} मिनट'),
+                          style: CustomerUi.detail),
+                  ]),
                   if (description.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(description, style: CustomerUi.detail),
@@ -678,18 +687,11 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           const Icon(Icons.check_rounded, size: 14, color: AirwayColors.primary),
                           const SizedBox(width: 5),
-                          Expanded(child: Text(task, style: const TextStyle(
-                            fontSize: 11, color: AirwayColors.text,
-                          ))),
+                          Expanded(child: Text(task, style: CustomerUi.detail)),
                         ]),
                       ),
                   ],
-                  if (variant.durationMinutes != null && variant.durationMinutes! > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text('${variant.durationMinutes} min',
-                        style: const TextStyle(fontSize: 10.5, color: AirwayColors.textSecondary)),
-                    ),
+
                 ],
               )),
             ],

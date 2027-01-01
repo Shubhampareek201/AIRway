@@ -77,7 +77,9 @@ class OfferHighlights extends StatelessWidget {
               children: [
                 JobPay(
                   payout?.toStringAsFixed(2),
-                  label: t('Your total service pay', 'आपकी कुल कमाई'),
+                  label: offer.currentStatus == WorkerOffer.pending
+                      ? t('Estimated service earnings', 'सेवा की अनुमानित कमाई')
+                      : t('Service earnings', 'सेवा की कमाई'),
                   rewards: offer.currentStatus == WorkerOffer.pending
                       ? jobs
                       : 0,
@@ -138,7 +140,7 @@ class JobPay extends StatelessWidget {
                 fontWeight: FontWeight.w900,
               ),
             ),
-            Text(label ?? t('Your pay', 'आपकी कमाई'), style: WorkerLook.small),
+            Text(label ?? t('Service earnings', 'सेवा की कमाई'), style: WorkerLook.small),
           ],
         ),
         if (rewards > 0)

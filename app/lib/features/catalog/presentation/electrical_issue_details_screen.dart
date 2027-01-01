@@ -129,11 +129,11 @@ class _ElectricalIssueDetailsScreenState
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Text(widget.service.title,
+          Text(widget.service.displayTitle,
               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: ink)),
           const SizedBox(height: 5),
           if (widget.variant?.title.isNotEmpty == true)
-            Text(widget.variant!.title,
+            Text(widget.variant!.displayTitle,
                 style: const TextStyle(fontSize: 14, color: muted)),
           const SizedBox(height: 18),
           Container(
@@ -145,22 +145,22 @@ class _ElectricalIssueDetailsScreenState
             ),
             child: Column(
               children: [
-                _priceRow('Service price', widget.variant == null ? 'Quote after assessment' : '₹${widget.variant!.price.toStringAsFixed(0)}'),
+                _priceRow(AirwayText.tr('Service price', 'सेवा की कीमत'), widget.variant == null ? AirwayText.tr('Quote after assessment', 'जाँच के बाद अनुमान') : '₹${widget.variant!.price.toStringAsFixed(0)}'),
                 if (visitFee > 0) ...[
                   const SizedBox(height: 8),
-                  _priceRow('Inspection / visit charge', '₹${visitFee.toStringAsFixed(0)}'),
+                  _priceRow(AirwayText.tr('Inspection / visit charge', 'जाँच / विज़िट शुल्क'), '₹${visitFee.toStringAsFixed(0)}'),
                 ],
                 const Divider(height: 20),
                 _priceRow(
-                  'Before applicable taxes',
-                  widget.variant == null ? 'Quote after assessment' : '₹${(widget.variant!.price + visitFee).toStringAsFixed(0)}',
+                  AirwayText.tr('Before applicable taxes', 'लागू कर से पहले'),
+                  widget.variant == null ? AirwayText.tr('Quote after assessment', 'जाँच के बाद अनुमान') : '₹${(widget.variant!.price + visitFee).toStringAsFixed(0)}',
                   bold: true,
                 ),
                 if (visitFee > 0)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      'The visit charge is set by AIRway and is charged once for this inspection. Any repair cost will be confirmed after assessment.',
+                      AirwayText.tr('The visit charge is set by AIRway and is charged once for this inspection. Any repair cost will be confirmed after assessment.', 'विज़िट शुल्क AIRway तय करता है और इस जाँच के लिए एक बार लिया जाता है। मरम्मत का खर्च जाँच के बाद तय होगा।'),
                       style: TextStyle(fontSize: 11, height: 1.4, color: muted),
                     ),
                   ),
@@ -171,7 +171,7 @@ class _ElectricalIssueDetailsScreenState
           Text(AirwayText.tr('Add a photo (optional)', 'फ़ोटो जोड़ें (वैकल्पिक)'),
               style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ink)),
           const SizedBox(height: 6),
-          const Text('A photo helps the professional understand the problem before visiting.',
+          Text(AirwayText.tr('A photo helps the professional understand the problem before visiting.', 'फ़ोटो से प्रोफ़ेशनल को आने से पहले समस्या समझने में मदद मिलती है।'),
               style: TextStyle(fontSize: 12, color: muted)),
           const SizedBox(height: 12),
           if (_photo != null) ...[

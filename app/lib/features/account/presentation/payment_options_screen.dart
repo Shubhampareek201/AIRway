@@ -153,7 +153,7 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.account_balance_wallet_outlined, color: green),
-              title: const Text('AIRway wallet', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              title: Text(AirwayText.tr('AIRway wallet', 'AIRway वॉलेट'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
               subtitle: Text(AirwayText.tr('Final balances only · No cash withdrawals', 'सिर्फ़ अंतिम भुगतान के लिए · नकद निकासी नहीं'), style: detail),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => open(const WalletScreen()),
@@ -187,7 +187,7 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
             ),
           ]);
           if (loading) return const Center(child: CircularProgressIndicator());
-          if (failed) return Center(child: TextButton(onPressed: refresh, child: const Text('Could not load payments. Retry')));
+          if (failed) return Center(child: TextButton(onPressed: refresh, child: Text(AirwayText.tr('Could not load payments. Retry', 'भुगतान जानकारी नहीं मिली। फिर कोशिश करें'))));
           if (shown.isEmpty) return Padding(padding: const EdgeInsets.symmetric(vertical: 24),
             child: Text(query.isNotEmpty
                 ? AirwayText.tr('No matching orders in this filter.', 'इस फ़िल्टर में कोई ऑर्डर नहीं मिला।')

@@ -272,7 +272,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
         service.variants.isNotEmpty &&
         _selectedVariantId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please choose a package to continue.')),
+        SnackBar(content: Text(AirwayText.tr('Please choose a package to continue.', 'आगे बढ़ने के लिए पैकेज चुनें।'))),
       );
       return;
     }
@@ -290,7 +290,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
     }
     if (current == 'Address' && _selectedAddressId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a service address.')),
+        SnackBar(content: Text(AirwayText.tr('Please select a service address.', 'सेवा का पता चुनें।'))),
       );
       return;
     }
@@ -458,7 +458,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
                   Expanded(
                     child: OutlinedButton(
                       onPressed: _addressCheckBusy ? null : () => setState(() => _flowStep--),
-                      child: const Text('Back'),
+                      child: Text(AirwayText.tr('Back', 'वापस')),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -591,7 +591,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: _availableVariants(service).isEmpty
-            ? const Text('No package is configured for the selected vehicle type. Please contact support.')
+            ? Text(AirwayText.tr('No package is configured for the selected vehicle type. Please contact support.', 'चुने वाहन के लिए पैकेज नहीं है। सहायता से संपर्क करें।'))
             : Wrap(
           spacing: 12,
           runSpacing: 12,
@@ -969,7 +969,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
               else ...[
                 Row(
                   children: [
-                    const Text('Subtotal', style: TextStyle(color: _Ui.sub)),
+                    Text(AirwayText.tr('Subtotal', 'उप-योग'), style: const TextStyle(color: _Ui.sub)),
                     const Spacer(),
                     Text(
                       '₹${(_subtotal * _quantity).toStringAsFixed(0)}',
@@ -980,7 +980,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    const Text('Est. total (incl. tax)', style: TextStyle(fontWeight: FontWeight.w700, color: _Ui.ink)),
+                    Text(AirwayText.tr('Est. total (incl. tax)', 'अनुमानित कुल (कर सहित)'), style: const TextStyle(fontWeight: FontWeight.w700, color: _Ui.ink)),
                     const Spacer(),
                     Text(
                       '₹${(_estimatedTotal * _quantity).toStringAsFixed(0)}',
@@ -1127,7 +1127,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
     if (_selectedAddressId == null) return;
     if (_service!.variants.isNotEmpty && _selectedVariantId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please choose a package.')),
+        SnackBar(content: Text(AirwayText.tr('Please choose a package.', 'पैकेज चुनें।'))),
       );
       return;
     }
@@ -1188,7 +1188,7 @@ class _BookingScheduledScreenState extends State<BookingScheduledScreen> {
               const SizedBox(height: 20),
               FilledButton(
                 onPressed: _loadData,
-                child: const Text('Retry'),
+                child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें')),
               ),
             ],
           ),

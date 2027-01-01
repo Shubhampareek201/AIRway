@@ -271,7 +271,7 @@ class _ReviewState extends State<_Review> {
               style: _detail),
           if (paise(pending['wallet_held']) > 0) _Line('Wallet on hold', rupees(pending['wallet_held'])),
         ] else if (eligible && widget.available == null)
-          const Text('Wallet unavailable. Continue online or reopen to check your balance.', style: _detail)
+          Text(AirwayText.tr('Wallet unavailable. Continue online or reopen to check your balance.', 'वॉलेट उपलब्ध नहीं है। ऑनलाइन जारी रखें या बैलेंस देखने के लिए फिर खोलें।'), style: _detail)
         else if (eligible) ...[
           _Line(AirwayText.tr('Available wallet balance', 'उपलब्ध वॉलेट बैलेंस'), '₹${decimalAmount(widget.available!)}'),
           if (limit > 0) ...[

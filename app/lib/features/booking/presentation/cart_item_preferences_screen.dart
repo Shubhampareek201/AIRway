@@ -261,7 +261,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                       ])),
                       const SizedBox(height: 18),
                       if (service?.categoryRootSlug.toLowerCase() == 'electrical') ...[
-                      const Text('Issue photo (optional)', style: TextStyle(
+                      Text(AirwayText.tr('Issue photo (optional)', 'समस्या की फ़ोटो (वैकल्पिक)'), style: TextStyle(
                         fontSize: 14, fontWeight: FontWeight.w800, color: ink,
                       )),
                       const SizedBox(height: 8),
@@ -277,10 +277,10 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                             color: const Color(0xFFF4F6F3),
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          child: const Row(children: [
+                          child: Row(children: [
                             Icon(Icons.check_circle, color: green),
                             SizedBox(width: 8),
-                            Expanded(child: Text('A photo is attached to this service')),
+                            Expanded(child: Text(AirwayText.tr('A photo is attached to this service', 'सेवा के साथ फ़ोटो जुड़ी है'))),
                           ]),
                         ),
                       Wrap(
@@ -289,12 +289,12 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                           OutlinedButton.icon(
                             onPressed: saving ? null : () => _pickIssuePhoto(ImageSource.camera),
                             icon: const Icon(Icons.camera_alt_outlined),
-                            label: const Text('Camera'),
+                            label: Text(AirwayText.tr('Camera', 'कैमरा')),
                           ),
                           OutlinedButton.icon(
                             onPressed: saving ? null : () => _pickIssuePhoto(ImageSource.gallery),
                             icon: const Icon(Icons.photo_library_outlined),
-                            label: const Text('Gallery'),
+                            label: Text(AirwayText.tr('Gallery', 'गैलरी')),
                           ),
                           if ((widget.hasIssuePhoto && !removeExistingPhoto) || selectedPhoto != null)
                             TextButton.icon(
@@ -303,12 +303,12 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                                 removeExistingPhoto = true;
                               }),
                               icon: const Icon(Icons.delete_outline),
-                              label: const Text('Remove'),
+                              label: Text(AirwayText.tr('Remove', 'हटाएँ')),
                             ),
                         ],
                       ),
                       const SizedBox(height: 16),
-                      const Text('Issue description (optional)', style: TextStyle(
+                      Text(AirwayText.tr('Issue description (optional)', 'समस्या का विवरण (वैकल्पिक)'), style: TextStyle(
                         fontSize: 14, fontWeight: FontWeight.w800, color: ink,
                       )),
                       const SizedBox(height: 8),
@@ -317,32 +317,32 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                         minLines: 2,
                         maxLines: 4,
                         maxLength: 1000,
-                        decoration: const InputDecoration(
-                          hintText: 'Describe the problem or add instructions',
+                        decoration: InputDecoration(
+                          hintText: AirwayText.tr('Describe the problem or add instructions', 'समस्या बताएँ या निर्देश दें'),
                           border: OutlineInputBorder(),
                         ),
                       ),
                       ],
                       const SizedBox(height: 22),
                       if (service?.supportsProfessionalPreference == true) ...[
-                        const Text('Professional preference', style: TextStyle(
+                        Text(AirwayText.tr('Professional preference', 'प्रोफ़ेशनल की पसंद'), style: TextStyle(
                           fontSize: 14, fontWeight: FontWeight.w800, color: ink,
                         )),
                         const SizedBox(height: 8),
                         if (service?.requiresFemaleWorker == true)
-                          const Text('This service requires a female professional.',
+                          Text(AirwayText.tr('This service requires a female professional.', 'इस सेवा के लिए महिला प्रोफ़ेशनल आवश्यक हैं।'),
                             style: TextStyle(color: muted, fontSize: 13))
                         else ...[
                           RadioListTile<String>(
                             contentPadding: EdgeInsets.zero,
-                            title: const Text('No preference'),
+                            title: Text(AirwayText.tr('No preference', 'कोई विशेष पसंद नहीं')),
                             value: 'any',
                             groupValue: categoryAnswers['professional_preference']?.toString() ?? 'any',
                             onChanged: (value) => setState(() => categoryAnswers['professional_preference'] = value),
                           ),
                           RadioListTile<String>(
                             contentPadding: EdgeInsets.zero,
-                            title: const Text('Female professional'),
+                            title: Text(AirwayText.tr('Female professional', 'महिला प्रोफ़ेशनल')),
                             value: 'female',
                             groupValue: categoryAnswers['professional_preference']?.toString() ?? 'any',
                             onChanged: (value) => setState(() => categoryAnswers['professional_preference'] = value),
@@ -355,7 +355,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                         const SizedBox(height: 14),
                       ],
                       if (visibleFields.isEmpty)
-                        const Text('No additional preferences are required for this service.',
+                        Text(AirwayText.tr('No additional preferences are required for this service.', 'इस सेवा के लिए अतिरिक्त पसंद की ज़रूरत नहीं है।'),
                           style: TextStyle(color: muted)),
                     ],
                   ))),
@@ -426,7 +426,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                 color: const Color(0xFFF3F6F3),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: const Row(children: [
+              child: Row(children: [
                 Icon(Icons.check_circle_outline, color: green),
                 SizedBox(width: 8),
                 Expanded(child: Text('Photo attached securely')),
@@ -444,7 +444,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                   });
                 },
                 icon: const Icon(Icons.delete_outline),
-                label: const Text('Remove photo'),
+                label: Text(AirwayText.tr('Remove photo', 'फ़ोटो हटाएँ')),
               ),
             )
           else
@@ -452,13 +452,13 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
               Expanded(child: OutlinedButton.icon(
                 onPressed: saving ? null : () => _pickFormPhoto(field.key, ImageSource.camera),
                 icon: const Icon(Icons.camera_alt_outlined),
-                label: const Text('Camera'),
+                label: Text(AirwayText.tr('Camera', 'कैमरा')),
               )),
               const SizedBox(width: 8),
               Expanded(child: OutlinedButton.icon(
                 onPressed: saving ? null : () => _pickFormPhoto(field.key, ImageSource.gallery),
                 icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('Gallery'),
+                label: Text(AirwayText.tr('Gallery', 'गैलरी')),
               )),
             ]),
         ],

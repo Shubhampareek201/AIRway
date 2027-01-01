@@ -1,6 +1,9 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:airway/core/network/auth_api.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:airway/features/location/presentation/location_selection_screen.dart';
 import 'package:airway/features/location/presentation/location_widgets.dart' show ServicePin;
@@ -67,10 +70,15 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   bool _prefilled = false;
   bool _catalogueReady = false;
   bool _backDialog = false;
+  static const _draftStorage = FlutterSecureStorage();
+  String? _draftKey;
+  bool _draftRead = false;
+  bool _draftSaving = false;
+  bool _draftRestored = false;
 
   String _value(String key) => _inputs[key]!.text.trim();
   GlobalKey _anchor(String key) => _anchors.putIfAbsent(key, () => GlobalKey());
-  bool get _busy => _saving || _picking || _locating;
+  bool get _busy => _saving || _picking || _locating || _draftSaving;
   bool get _existing => _info.status != null;
   bool get _documentOnly => _existing && (_info.incomplete || _replacing);
   bool get _statusOnly => _existing && !_documentOnly;
@@ -120,12 +128,18 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       final account = await WorkerAppApi.getUserInfo();
       final info = await WorkerApplicationInfo.read(account);
       if (!mounted) return;
+      final accountId = int.tryParse('${account['id']}');
+      _draftKey = accountId != null && accountId > 0
+          ? 'airway_worker_draft_v1_${Uri.encodeComponent(AuthApi.baseUrl)}_$accountId'
+          : null;
       if (!info.documentsKnown) {
         setState(() => _fatal = t('Could not check your uploads. Retry to see the latest status.',
             'अपलोड की स्थिति नहीं मिली। फिर कोशिश करें।'));
         return;
       }
       if (info.status != null) {
+        await _clearDraft();
+        if (!mounted) return;
         setState(() {
           _info = info;
           _editing = false;
@@ -169,11 +183,129 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
               'अभी सक्रिय सेवाएँ उपलब्ध नहीं हैं। फिर कोशिश करें या AIRway से संपर्क करें।');
         }
       }
+      if (_catalogueReady && !_draftRead) await _restoreDraft();
     } catch (_) {
       if (mounted) setState(() => _fatal = t('Check your connection and try again. Your entries on this page are kept.',
           'कनेक्शन जाँचकर फिर कोशिश करें। इस पेज पर भरी जानकारी बनी रहेगी।'));
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  // Drafts are explicitly saved on this device, encrypted and scoped to the
+  // authenticated account + API origin. They are never submitted automatically.
+  // Do not retain ID/profile photos, bank verification tokens or file paths.
+  Future<void> _restoreDraft() async {
+    _draftRead = true;
+    final key = _draftKey;
+    if (key == null || _existing) return;
+    try {
+      final raw = await _draftStorage.read(key: key);
+      if (!mounted || raw == null) return;
+      final draft = jsonDecode(raw);
+      if (draft is! Map || draft['version'] != 1) return;
+      final inputs = draft['inputs'];
+      final validIds = _services.map((service) => service.id).toSet();
+      final ids = (draft['services'] is List ? draft['services'] as List : const [])
+          .whereType<int>().where(validIds.contains).toSet();
+      final skills = <int, Set<String>>{};
+      final rawSkills = draft['skills'];
+      if (rawSkills is Map) {
+        for (final entry in rawSkills.entries) {
+          final id = int.tryParse(entry.key.toString());
+          if (id != null && ids.contains(id) && entry.value is List) {
+            skills[id] = (entry.value as List).whereType<String>().toSet();
+          }
+        }
+      }
+      final hours = <int, Map<String, String>>{};
+      final rawHours = draft['hours'];
+      bool validTime(dynamic value) => value is String &&
+          RegExp(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$').hasMatch(value);
+      if (rawHours is Map) {
+        for (final entry in rawHours.entries) {
+          final day = int.tryParse(entry.key.toString());
+          final slot = entry.value;
+          if (day != null && day >= 0 && day <= 6 && slot is Map &&
+              validTime(slot['start']) && validTime(slot['end'])) {
+            hours[day] = {'start': slot['start'] as String, 'end': slot['end'] as String};
+          }
+        }
+      }
+      final latitude = double.tryParse('${draft['latitude']}');
+      final longitude = double.tryParse('${draft['longitude']}');
+      final gender = draft['gender'];
+      setState(() {
+        if (inputs is Map) {
+          for (final key in _inputs.keys) {
+            if (inputs[key] is String) _inputs[key]!.text = inputs[key] as String;
+          }
+        }
+        _selected..clear()..addAll(ids);
+        _skills..clear()..addAll(skills);
+        _hours..clear()..addAll(hours);
+        if (gender is String && const ['male', 'female', 'other'].contains(gender)) {
+          _gender = gender;
+        }
+        if (latitude != null && latitude.isFinite && latitude >= -90 && latitude <= 90 &&
+            longitude != null && longitude.isFinite && longitude >= -180 && longitude <= 180) {
+          _latitude = latitude;
+          _longitude = longitude;
+        }
+        _idType = draft['id_type'] == 'id' ? 'id' : 'aadhaar';
+        // Resume with existing required-photo validation; all saved form fields
+        // are prefilled and the user can review them normally.
+        _step = WorkerApplicationStep.photo;
+        _dirty = true;
+        _draftRestored = true;
+      });
+    } catch (_) {
+      // A storage failure must not prevent a fresh application.
+      if (mounted) setState(() => _message = AirwayText.tr(
+        'Could not restore the draft. You can continue with a new application.',
+        'ड्राफ़्ट नहीं खुला। नया आवेदन जारी रख सकते हैं।'));
+    }
+  }
+
+  Future<void> _clearDraft() async {
+    final key = _draftKey;
+    if (key == null) return;
+    try {
+      await _draftStorage.delete(key: key);
+    } catch (_) {
+      // Server status always takes precedence over an older local draft.
+    }
+  }
+
+  Future<void> _saveDraftAndExit() async {
+    final key = _draftKey;
+    if (_busy || _existing || _loading || key == null) return;
+    final t = AirwayText.tr;
+    FocusScope.of(context).unfocus();
+    setState(() => _draftSaving = true);
+    try {
+      await _draftStorage.write(key: key, value: jsonEncode({
+        'version': 1,
+        'inputs': {for (final entry in _inputs.entries) entry.key: entry.value.text},
+        'gender': _gender,
+        'services': _selected.toList(),
+        'skills': {for (final entry in _skills.entries) '${entry.key}': entry.value.toList()},
+        'hours': {for (final entry in _hours.entries) '${entry.key}': entry.value},
+        'latitude': _latitude,
+        'longitude': _longitude,
+        'id_type': _idType,
+      }));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(
+        'Draft saved on this device. Open your application to resume.',
+        'ड्राफ़्ट इस डिवाइस पर सेव है। जारी रखने के लिए आवेदन खोलें।'))));
+      Navigator.of(context).pop(_submitted);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(
+        'Could not save your draft. Your entries are still here.',
+        'ड्राफ़्ट सेव नहीं हुआ। आपकी भरी जानकारी अभी यहीं है।'))));
+    } finally {
+      if (mounted) setState(() => _draftSaving = false);
     }
   }
 
@@ -189,7 +321,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
   }
 
   Future<void> _back() async {
-    if (_saving || _picking || _backDialog) return;
+    if (_saving || _picking || _backDialog || _draftSaving) return;
     if (_locating) {
       _locationVersion++;
       setState(() => _locating = false);
@@ -211,20 +343,31 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     }
     if (_dirty && !_statusOnly) {
       _backDialog = true;
-      final leave = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+      final choice = await showDialog<String>(context: context, builder: (dialog) => AlertDialog(
         scrollable: true,
         title: Text(t('Leave this application?', 'आवेदन से बाहर जाएँ?')),
         content: Text(_existing
             ? t('Your profile is saved. You will need to choose the photo again.',
                 'प्रोफ़ाइल सेव है। फ़ोटो फिर से चुननी होगी।')
-            : t('Details you have not submitted will be lost.', 'जो जानकारी जमा नहीं हुई है वह हट जाएगी।')),
+            : _draftKey != null
+                ? t('Save your form on this device and finish later. Photos and bank verification must be added again.',
+                    'फ़ॉर्म इस डिवाइस पर सेव करें और बाद में पूरा करें। फ़ोटो और बैंक सत्यापन फिर जोड़ना होगा।')
+                : t('Details you have not submitted will be lost.', 'जो जानकारी जमा नहीं हुई है वह हट जाएगी।')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, true), child: Text(t('Leave', 'बाहर जाएँ'))),
-          FilledButton(onPressed: () => Navigator.pop(dialog, false), child: Text(t('Keep editing', 'जारी रखें'))),
+          TextButton(onPressed: () => Navigator.pop(dialog, 'keep'), child: Text(t('Keep editing', 'जारी रखें'))),
+          TextButton(onPressed: () => Navigator.pop(dialog, 'discard'),
+              child: Text(_existing ? t('Leave', 'बाहर जाएँ') : t('Discard', 'हटाएँ'))),
+          if (!_existing && _draftKey != null)
+            FilledButton(onPressed: () => Navigator.pop(dialog, 'save'), child: Text(t('Save & exit', 'सेव करके बाहर जाएँ'))),
         ],
       ));
       _backDialog = false;
-      if (!mounted || leave != true) return;
+      if (!mounted || choice == null || choice == 'keep') return;
+      if (choice == 'save') {
+        await _saveDraftAndExit();
+        return;
+      }
+      if (!_existing) await _clearDraft();
     }
     if (mounted) Navigator.of(context).pop(_submitted);
   }
@@ -412,6 +555,7 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
           equipmentDetails: _value('equipment'), bio: _value('bio'), bankVerification: _bank?.verification,
           schedule: _hours, profilePhoto: _photo, referralCode: _value('referral'),
         );
+        await _clearDraft();
         if (!mounted) return;
         // The first write has committed. Never resend an application to retry its ID.
         setState(() {
@@ -501,9 +645,10 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
     final inline = MediaQuery.sizeOf(context).height < 490 ||
         MediaQuery.viewInsetsOf(context).bottom > 0 ||
         MediaQuery.textScalerOf(context).scale(14) > 21;
-    final content = _loading || _saving
+    final content = _loading || _saving || _draftSaving
         ? ApplicationWait(
-            label: _loading ? t('Checking your application…', 'आवेदन की जाँच हो रही है…')
+            label: _draftSaving ? t('Saving draft on this device…', 'इस डिवाइस पर ड्राफ़्ट सेव हो रहा है…')
+                : _loading ? t('Checking your application…', 'आवेदन की जाँच हो रही है…')
                 : _uploading ? t('Uploading your photo…', 'फ़ोटो अपलोड हो रही है…')
                     : t('Saving your application…', 'आवेदन सेव हो रहा है…'))
         : _fatal != null
@@ -581,6 +726,18 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
                   child: Transform.translate(offset: Offset(0, 10 * (1 - value)), child: child)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 if (_message != null) ApplicationNote(_message!, warning: true),
+                if (!_existing && _draftRestored) ...[
+                  ApplicationNote(t('Draft restored. Review your details and take your photos again. Bank verification was not stored.',
+                      'ड्राफ़्ट वापस मिल गया। जानकारी जाँचें और फिर फ़ोटो लें। बैंक सत्यापन सेव नहीं किया गया था।')),
+                  const SizedBox(height: 8),
+                ],
+                if (!_existing && _draftKey != null)
+                  Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                    onPressed: _busy ? null : _saveDraftAndExit,
+                    icon: const Icon(Icons.save_outlined, size: 18),
+                    label: Text(_draftSaving ? t('Saving draft…', 'ड्राफ़्ट सेव हो रहा है…')
+                        : t('Save & exit', 'सेव करके बाहर जाएँ')),
+                  )),
                 ...(switch (_step) {
                   WorkerApplicationStep.photo => this._profileFields(),
                   WorkerApplicationStep.services => this._serviceFields(),

@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:airway/core/theme/airway_colors.dart';
+import 'package:airway/core/localization/airway_text.dart';
+import 'package:airway/core/localization/airway_locale.dart';
+import 'guest_service_preview.dart';
 import 'package:airway/features/auth/presentation/login_screen.dart';
 
 const _forest = Color(0xFF163E32);
@@ -24,6 +27,7 @@ class AirwayEntrance extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final t = AirwayText.tr;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
@@ -74,20 +78,20 @@ class AirwayEntrance extends StatelessWidget {
                                       ),
                                       if (welcome) ...[
                                         const SizedBox(height: 12),
-                                        const Text('Home services, made simple.',
+                                        Text(t('Home services, made simple.', 'घर की सेवाएँ, आसान तरीके से।'),
                                           textAlign: TextAlign.center,
-                                          style: TextStyle(fontSize: 19, height: 1.4, color: _ivory)),
+                                          style: const TextStyle(fontSize: 19, height: 1.4, color: _ivory)),
                                         const SizedBox(height: 8),
-                                        const Text('Trusted professionals at your doorstep.',
+                                        Text(t('Trusted professionals at your doorstep.', 'आपके घर पर भरोसेमंद प्रोफ़ेशनल।'),
                                           textAlign: TextAlign.center,
-                                          style: TextStyle(fontSize: 15, height: 1.4, color: Color(0xFFC5D9CC))),
+                                          style: const TextStyle(fontSize: 15, height: 1.4, color: Color(0xFFC5D9CC))),
                                         SizedBox(height: bounds.maxHeight < 680 ? 26 : 46),
                                         SizedBox(
                                           width: double.infinity,
                                           child: FilledButton.icon(
                                             iconAlignment: IconAlignment.end,
                                             icon: const Icon(Icons.arrow_forward_rounded),
-                                            label: const Text('Get Started'),
+                                            label: Text(t('Get started', 'शुरू करें')),
                                             style: FilledButton.styleFrom(
                                               backgroundColor: _ivory, foregroundColor: _forest,
                                               minimumSize: const Size(0, 58),
@@ -98,13 +102,35 @@ class AirwayEntrance extends StatelessWidget {
                                               MaterialPageRoute<void>(builder: (_) => const LoginScreen())),
                                           ),
                                         ),
-                                        const SizedBox(height: 18),
-                                        const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                                          Icon(Icons.place_outlined, size: 16, color: _gold),
-                                          SizedBox(width: 5),
-                                          Flexible(child: Text('Starting in Rawatbhata',
-                                            style: TextStyle(color: _ivory, fontSize: 13))),
+                                        const SizedBox(height: 8),
+                                        SizedBox(width: double.infinity, child: OutlinedButton(
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: _ivory, side: const BorderSide(color: _ivory),
+                                            minimumSize: const Size(48, 52),
+                                          ),
+                                          onPressed: () => Navigator.of(context).push(
+                                            MaterialPageRoute<void>(builder: (_) => const GuestServicePreview())),
+                                          child: Text(t('Browse as guest', 'बिना लॉगिन सेवाएँ देखें')),
+                                        )),
+                                        const SizedBox(height: 12),
+                                        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                                          const Icon(Icons.place_outlined, size: 16, color: _gold),
+                                          const SizedBox(width: 5),
+                                          Flexible(child: Text(t('Starting in Rawatbhata', 'रावतभाटा से शुरुआत'),
+                                            style: const TextStyle(color: _ivory, fontSize: 13))),
                                         ]),
+                                        TextButton(
+                                          style: TextButton.styleFrom(foregroundColor: _ivory),
+                                          onPressed: () async {
+                                            try {
+                                              await AirwayLocale.saveLanguage(
+                                                AirwayLocale.current.languageCode == 'hi' ? 'en' : 'hi');
+                                            } catch (_) {
+                                              // Language remains selected for this session.
+                                            }
+                                          },
+                                          child: Text(t('हिन्दी में देखें', 'View in English')),
+                                        ),
                                       ] else ...[
                                         const SizedBox(height: 28),
                                         SizedBox(width: 74, child: LinearProgressIndicator(

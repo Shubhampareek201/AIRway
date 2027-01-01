@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:airway/features/booking/presentation/customer_cart_badge.dart';
+import 'package:airway/features/booking/presentation/customer_cart_screen.dart';
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/catalog/data/catalog_api.dart';
@@ -14,6 +16,7 @@ class ServiceCategoriesScreen extends StatefulWidget {
   final List<Category>? initialCategories;
   final int? addressId;
   final String title;
+  final bool embedded;
   final Map<String, dynamic> initialAnswers;
 
   const ServiceCategoriesScreen({
@@ -21,6 +24,7 @@ class ServiceCategoriesScreen extends StatefulWidget {
     this.initialCategories,
     this.addressId,
     this.title = 'Browse Services',
+    this.embedded = false,
     this.initialAnswers = const {},
   });
 
@@ -339,13 +343,13 @@ class _ServiceCategoriesScreenState extends State<ServiceCategoriesScreen> {
   String get _audienceSubtitle {
     switch (widget.initialAnswers['beauty_audience']?.toString()) {
       case BeautyAudience.men:
-        return "Men's services available in your selected area";
+        return AirwayText.tr("Men's services available in your selected area", "चुने हुए क्षेत्र में पुरुषों की सेवाएँ");
       case BeautyAudience.women:
-        return "Women's services available in your selected area";
+        return AirwayText.tr("Women's services available in your selected area", "चुने हुए क्षेत्र में महिलाओं की सेवाएँ");
       case BeautyAudience.both:
-        return "Unisex services available in your selected area";
+        return AirwayText.tr("Unisex services available in your selected area", "चुने हुए क्षेत्र में सभी के लिए सेवाएँ");
       default:
-        return 'Explore services available in your selected area';
+        return AirwayText.tr('Explore services available in your selected area', 'चुने हुए क्षेत्र में उपलब्ध सेवाएँ देखें');
     }
   }
 
@@ -456,7 +460,18 @@ class _ServiceCategoriesScreenState extends State<ServiceCategoriesScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AirwayColors.background,
-      appBar: AppBar(title: Text(widget.title), backgroundColor: AirwayColors.background),
+      appBar: AppBar(
+        title: Text(widget.title == 'Browse Services' ? AirwayText.tr('Browse services', 'सेवाएँ देखें') : widget.title),
+        backgroundColor: AirwayColors.background,
+        actions: [
+          if (!widget.embedded) CustomerCartBadge(onTap: () => Navigator.push<void>(
+            context, MaterialPageRoute(builder: (_) => const CustomerCartScreen()))),
+        ],
+      ),
+      bottomNavigationBar: widget.embedded ? null : CustomerMiniCart(
+        safeBottom: true, onTap: () => Navigator.push<void>(
+          context, MaterialPageRoute(builder: (_) => const CustomerCartScreen())),
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: AirwayColors.primary))
           : _error != null
@@ -472,7 +487,7 @@ class _ServiceCategoriesScreenState extends State<ServiceCategoriesScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                widget.title == 'Browse Services' ? 'Choose a category' : 'Choose a service',
+                                widget.title == 'Browse Services' ? AirwayText.tr('Choose a category', 'श्रेणी चुनें') : AirwayText.tr('Choose a service', 'सेवा चुनें'),
                                 style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: AirwayColors.text),
                               ),
                               const SizedBox(height: 6),

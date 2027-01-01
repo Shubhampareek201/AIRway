@@ -1408,7 +1408,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 child: Row(children: [
                   Expanded(child: Text(referralCode, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 1.2))),
                   IconButton(
-                    tooltip: 'Copy referral code',
+                    tooltip: t('Copy referral code', 'रेफ़रल कोड कॉपी करें'),
                     onPressed: referralCode.isEmpty ? null : () async {
                       await Clipboard.setData(ClipboardData(text: referralCode));
                       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Code copied.', 'कोड कॉपी हो गया।'))));
@@ -1938,7 +1938,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             reference: '${t('Booking', 'बुकिंग')} #${offer.bookingId}',
           ),
           const SizedBox(height: 10),
-          JobPay(payout?.toStringAsFixed(2), rewards: offer.eligibleRewardJobs),
+          JobPay(payout?.toStringAsFixed(2),
+              label: t('Estimated service earnings', 'सेवा की अनुमानित कमाई'), rewards: offer.eligibleRewardJobs),
           const SizedBox(height: 10),
           WorkerInfo(Icons.schedule_rounded, '$when · ${offer.expectedDurationMinutes} ${t('min', 'मिनट')}'),
           if (offer.expiresAt != null || offer.scheduledAt != null)
@@ -2051,7 +2052,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस'), style: WorkerLook.heading),
                 const SizedBox(height: 5),
                 if (job['worker_payout'] != null && (!isClosedJob(job) || status == 'completed'))
-                  JobPay(job['worker_payout'], rewards: isClosedJob(job) ? 0
+                  JobPay(job['worker_payout'],
+                    label: isClosedJob(job) ? t('Service earnings', 'सेवा की कमाई')
+                        : t('Estimated service earnings', 'सेवा की अनुमानित कमाई'), rewards: isClosedJob(job) ? 0
                       : int.tryParse('${job['eligible_reward_jobs']}') ?? 0),
                 WorkerInfo(Icons.calendar_month_outlined, _dateLabel(job['scheduled_at'])),
                 if (start != null && awaitingVisit(job))

@@ -1,3 +1,4 @@
+import 'package:airway/core/localization/airway_text.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/catalog/data/catalog_api.dart';
 import 'package:airway/features/catalog/data/vehicle_models.dart';
@@ -154,13 +155,13 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
     final bodyType = _vehicleClass;
     if (type == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select Car or Bike first.')),
+        SnackBar(content: Text(AirwayText.tr('Please select Car or Bike first.', 'पहले कार या बाइक चुनें।'))),
       );
       return;
     }
     if (bodyType == null || bodyType.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select your vehicle body type to see the correct packages.')),
+        SnackBar(content: Text(AirwayText.tr('Please select your vehicle body type to see the correct packages.', 'सही पैकेज देखने के लिए वाहन का प्रकार चुनें।'))),
       );
       return;
     }
@@ -184,7 +185,7 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
         if (!mounted) return;
         setState(() => _saving = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save this vehicle. Please try again.')),
+          SnackBar(content: Text(AirwayText.tr('Could not save this vehicle. Please try again.', 'वाहन सेव नहीं हुआ। फिर से कोशिश करें।'))),
         );
         return;
       }
@@ -283,13 +284,13 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFFAFAF8),
-      appBar: AppBar(title: const Text('Your vehicle'), backgroundColor: Colors.white),
+      appBar: AppBar(title: Text(AirwayText.tr('Your vehicle', 'आपका वाहन')), backgroundColor: Colors.white),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
         children: [
-          const Text('Which vehicle needs cleaning?', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _ink)),
+          Text(AirwayText.tr('Which vehicle needs cleaning?', 'किस वाहन की सफ़ाई चाहिए?'), style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _ink)),
           const SizedBox(height: 6),
-          const Text('Choose your car body type or two-wheeler type to see matching services.', style: TextStyle(color: _muted, fontSize: 13)),
+          Text(AirwayText.tr('Choose your car body type or two-wheeler type to see matching services.', 'सही सेवाएँ देखने के लिए कार या दोपहिया वाहन का प्रकार चुनें।'), style: TextStyle(color: _muted, fontSize: 13)),
           if (_loadingSaved) const LinearProgressIndicator(minHeight: 2),
           if (_savedVehicles.any((vehicle) => _lastCompletedWashByVehicle.containsKey(
                 _vehicleHistoryKey(vehicle.vehicleType, vehicle.vehicleClass)))) ...[
@@ -316,7 +317,7 @@ class _CarWashVehicleScreenState extends State<CarWashVehicleScreen> {
                       : vehicle.vehicleClass,
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
-                  subtitle: Text('Last wash: ${_formatWashDate(lastWash)}'),
+                  subtitle: Text(AirwayText.tr('Last wash: ${_formatWashDate(lastWash)}', 'पिछली सफ़ाई: ${_formatWashDate(lastWash)}')),
                   onTap: () => _selectSavedVehicle(vehicle),
                 ),
               );

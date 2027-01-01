@@ -1,3 +1,4 @@
+import 'package:airway/core/localization/airway_text.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -126,7 +127,7 @@ class _StartupGateState extends State<StartupGate> {
   Widget _buildWorkerRejectedScreen(Map<String, dynamic> workerProfile) {
     final rejectionReason = workerProfile['rejection_reason'] as String?;
     return Scaffold(
-      appBar: AppBar(title: const Text('Application Not Approved')),
+      appBar: AppBar(title: Text(AirwayText.tr('Application Not Approved', 'आवेदन मंज़ूर नहीं हुआ'))),
       body: SafeArea(
         child: Center(
           child: Padding(
@@ -136,28 +137,28 @@ class _StartupGateState extends State<StartupGate> {
               children: [
                 const Icon(Icons.cancel, size: 64, color: Colors.red),
                 const SizedBox(height: 20),
-                const Text(
-                  'Application Rejected',
+                Text(
+                  AirwayText.tr('Application Rejected', 'आवेदन अस्वीकार हुआ'),
                   style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 12),
                 if (rejectionReason != null && rejectionReason.isNotEmpty) ...[
                   Text(
-                    'Reason: $rejectionReason',
+                    AirwayText.tr('Reason: $rejectionReason', 'कारण: $rejectionReason'),
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.grey),
                   ),
                   const SizedBox(height: 16),
                 ] else ...[
-                  const Text(
-                    'Your worker application was not approved.',
+                  Text(
+                    AirwayText.tr('Your worker application was not approved.', 'आपका वर्कर आवेदन मंज़ूर नहीं हुआ।'),
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.grey),
                   ),
                   const SizedBox(height: 16),
                 ],
-                const Text(
-                  'View your application for details or continue using AIRway as a customer.',
+                Text(
+                  AirwayText.tr('View your application for details or continue using AIRway as a customer.', 'जानकारी के लिए आवेदन देखें या ग्राहक के रूप में AIRway इस्तेमाल करें।'),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.grey),
                 ),
@@ -169,7 +170,7 @@ class _StartupGateState extends State<StartupGate> {
                     );
                   },
                   icon: const Icon(Icons.assignment_outlined),
-                  label: const Text('View application'),
+                  label: Text(AirwayText.tr('View application', 'आवेदन देखें')),
                 ),
                 const SizedBox(height: 12),
                 TextButton(
@@ -179,7 +180,7 @@ class _StartupGateState extends State<StartupGate> {
                       (route) => false,
                     );
                   },
-                  child: const Text('Switch to Customer Mode'),
+                  child: Text(AirwayText.tr('Switch to Customer Mode', 'ग्राहक मोड पर जाएँ')),
                 ),
               ],
             ),
@@ -245,7 +246,7 @@ class _StartupGateState extends State<StartupGate> {
                 children: [
                   const Icon(Icons.wifi_off_outlined, size: 40),
                   const SizedBox(height: 14),
-                  const Text('Unable to connect to AIRway.'),
+                  Text(AirwayText.tr('Unable to connect to AIRway.', 'AIRway से कनेक्ट नहीं हो पाया।')),
                   if (kDebugMode) ...[
                     const SizedBox(height: 10),
                     Text(
@@ -261,7 +262,7 @@ class _StartupGateState extends State<StartupGate> {
                         _startup = _decide();
                       });
                     },
-                    child: const Text('Retry'),
+                    child: Text(AirwayText.tr('Retry', 'फिर कोशिश करें')),
                   ),
                 ],
               ),
@@ -286,7 +287,7 @@ class _StartupGateState extends State<StartupGate> {
       case routeWorkerRejected:
         return _buildWorkerRejectedScreen(route.workerProfile!);
       default:
-        return const Scaffold(body: Center(child: Text('Unable to start AIRway.')));
+        return Scaffold(body: Center(child: Text(AirwayText.tr('Unable to start AIRway.', 'AIRway शुरू नहीं हो पाया।'))));
     }
   }
 }

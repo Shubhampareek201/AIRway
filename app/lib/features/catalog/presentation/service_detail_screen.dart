@@ -206,7 +206,8 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
         backgroundColor: _Ui.bg,
         actions: [
           IconButton(
-            tooltip: _favoriteId == null ? 'Add to favorites' : 'Remove from favorites',
+            tooltip: _favoriteId == null ? AirwayText.tr('Add to favorites', 'पसंदीदा में जोड़ें')
+                : AirwayText.tr('Remove from favorites', 'पसंदीदा से हटाएँ'),
             onPressed: _favoriteSaving || _service == null ? null : _toggleFavorite,
             icon: _favoriteSaving
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
@@ -224,7 +225,15 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
           ),
         ],
       ),
-      bottomNavigationBar: _loading || _error != null || _service == null ? null : _bookingBar(_service!),
+      bottomNavigationBar: _loading || _error != null || _service == null ? null : Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CustomerMiniCart(onTap: () => Navigator.push<void>(
+            context, MaterialPageRoute(builder: (_) => const CustomerCartScreen())),
+          ),
+          _bookingBar(_service!),
+        ],
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: _Ui.violet))
           : _error != null || _service == null
@@ -311,10 +320,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
                     ),
                   ),
                 if (service.requiresFemaleWorker)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
                     child: Text(
-                      'Female worker available on request',
+                      AirwayText.tr('Female worker available on request', 'अनुरोध पर महिला प्रोफ़ेशनल उपलब्ध हैं'),
                       style: TextStyle(fontSize: 12, color: _Ui.sub),
                     ),
                   ),
@@ -469,7 +478,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
       children: [
         Icon(icon, size: 18, color: _Ui.violet),
         const SizedBox(width: 8),
-        Text(label, style: const TextStyle(fontSize: 14, color: _Ui.ink)),
+        Expanded(child: Text(label, style: const TextStyle(fontSize: 14, color: _Ui.ink))),
       ],
     ),
   );
@@ -565,7 +574,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
       _thumbnail(addonImage, 54),
       const SizedBox(width: 11),
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(a.title, style: CustomerUi.title),
+        Text(a.displayTitle, style: CustomerUi.title),
         if (a.description?.trim().isNotEmpty == true) Text(a.description!.trim(), style: CustomerUi.detail),
         const SizedBox(height: 4),
         Text(a.price > 0 ? _price(a.price) : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'),
