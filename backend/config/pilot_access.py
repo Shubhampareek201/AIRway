@@ -20,7 +20,7 @@ class PilotAccess(MiddlewareMixin):
                     return JsonResponse({"error": "Try again in a minute."}, status=429)
         if not path.startswith("/api/"):
             return None
-        if path in ("/api/v1/auth/login/", "/api/v1/auth/refresh/"):
+        if path in ("/api/v1/auth/login/", "/api/v1/auth/refresh/") or (path == "/api/v1/auth/phone-config/" and request.method in ("GET", "HEAD")):
             return None
         if path in ("/api/v1/auth/register/", "/api/v1/auth/reset-password/",
                     "/api/v1/auth/firebase-login/"):

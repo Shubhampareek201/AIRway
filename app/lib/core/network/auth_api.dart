@@ -20,7 +20,9 @@ class AuthApi {
 
   static final String baseUrl = kIsWeb ? Uri.base.origin : const String.fromEnvironment(
     'AIRWAY_API_BASE_URL',
-    defaultValue: kReleaseMode ? '' : 'http://192.168.1.4:8000',
+    defaultValue: bool.fromEnvironment('AIRWAY_CLOUD_TEST')
+        ? 'https://airway-pilot-vnnh.onrender.com'
+        : (kReleaseMode ? '' : 'http://192.168.1.4:8000'),
   );
 
   static Future<Map<String, dynamic>> register({

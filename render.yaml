@@ -16,9 +16,9 @@ services:
     region: singapore
     branch: feat/airway-30-70-payment-lifecycle
     autoDeployTrigger: "off"
-    rootDir: backend
-    buildCommand: pip install -r requirements-pilot.txt
-    startCommand: bash start-pilot.sh
+    rootDir: .
+    buildCommand: bash backend/build-pilot.sh
+    startCommand: cd backend && bash start-pilot.sh
     healthCheckPath: /healthz/
     envVars:
       - key: PYTHON_VERSION
@@ -39,6 +39,10 @@ services:
         generateValue: true
       - key: FIREBASE_CREDENTIALS_PATH
         value: /etc/secrets/firebase-admin.json
+      # Firebase browser SDK settings are public; the Admin key stays in Render Secret Files.
+      - key: AIRWAY_FIREBASE_WEB_CONFIG
+        value: >-
+          {"apiKey":"AIzaSyD1FcYyQKLo_7a8yc12OtuBgHpPYlLaqLs","authDomain":"airway-acdaf.firebaseapp.com","projectId":"airway-acdaf","storageBucket":"airway-acdaf.firebasestorage.app","messagingSenderId":"480345435150","appId":"1:480345435150:web:ba0d170eb2cec11685a05f"}
       - key: POSTGRES_DB
         fromDatabase: {name: airway-pilot-db, property: database}
       - key: POSTGRES_USER

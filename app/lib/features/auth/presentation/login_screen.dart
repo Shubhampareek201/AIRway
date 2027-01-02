@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/network/auth_api.dart';
+import 'package:airway/core/network/web_phone_auth.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/auth/data/google_sign_in_service.dart';
@@ -163,12 +164,13 @@ class _LoginScreenState extends State<LoginScreen> {
     final t = AirwayText.tr;
     final compact = MediaQuery.sizeOf(context).height < 700;
     final disabled = _busy != null;
+    final phoneAvailable = !kIsWeb || WebPhoneAuth.available;
     final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
 
     return AuthPage(
       title: t('Welcome back', 'फिर से स्वागत है'),
       children: [
-        if (!kIsWeb) ...[
+        if (phoneAvailable) ...[
           FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size(48, 56), backgroundColor: _forest, shape: shape),
             icon: const Icon(Icons.sms_outlined),
@@ -261,7 +263,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ]),
             ),
           ),
-          if (kIsWeb) const SizedBox(height: 20) else
+          if (!phoneAvailable) const SizedBox(height: 20) else
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
@@ -295,12 +297,12 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
             ),
           ),
-        if (kIsWeb)
+        if (kIsWeb && !phoneAvailable)
           Padding(
             padding: const EdgeInsets.only(top: 20),
             child: Text(t(
-              'Use your existing AIRway account. To add AIRway on iPhone, open Safari and choose Share, then Add to Home Screen.',
-              'अपने मौजूदा AIRway खाते से लॉगिन करें। iPhone में Safari खोलें और शेयर और फिर होम स्क्रीन पर जोड़ें चुनें।'),
+              'Phone verification is not configured yet. Sign in with your existing AIRway email or mobile number and password.',
+              'मोबाइल सत्यापन अभी उपलब्ध नहीं है। अपने मौजूदा AIRway ईमेल या मोबाइल नंबर और पासवर्ड से लॉगिन करें।'),
               textAlign: TextAlign.center,
               style: const TextStyle(color: _muted, height: 1.5, fontSize: 13)),
           )
