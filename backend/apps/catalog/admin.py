@@ -16,7 +16,7 @@ from unfold.admin import ModelAdmin, TabularInline
 from .pricing import service_pricing_ready
 from .models import (
     AddOn, Banner, Category, CategoryAudienceOption, CityService, FormField, Service,
-    ServiceImage, ServiceVariant, ServiceInspectionRate, VehicleMake, VehicleModel, ServiceQualityPolicy,
+    ServiceImage, ServiceVariant, ServiceInspectionRate, VehicleMake, VehicleModel,
 )
 
 
@@ -531,9 +531,3 @@ class VehicleModelAdmin(ModelAdmin):
     list_editable = ("vehicle_class", "sort_order", "is_active")
     list_filter = ("make__vehicle_type", "make", "vehicle_class", "is_active")
     search_fields = ("name", "make__name")
-
-
-@admin.register(ServiceQualityPolicy)
-class ServiceQualityPolicyAdmin(ModelAdmin):
-    list_display = ("service", "warranty_days", "requires_verified_capabilities", "requires_training_certificate", "updated_at")
-    autocomplete_fields = ("service",)

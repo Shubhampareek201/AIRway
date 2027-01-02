@@ -359,7 +359,6 @@ class Service {
   final String title;
   final String? titleHi;
   final String? description;
-  final Map<String, dynamic> qualityPolicy;
   final String? image;
   final String bookingMode;
   final String bookingModeDisplay;
@@ -395,7 +394,6 @@ class Service {
     required this.title,
     this.titleHi,
     this.description,
-    this.qualityPolicy = const {},
     this.image,
     required this.bookingMode,
     required this.bookingModeDisplay,
@@ -433,7 +431,6 @@ class Service {
       title: map['title'] ?? '',
       titleHi: map['title_hi'],
       description: map['description'],
-      qualityPolicy: Map<String, dynamic>.from(map['quality_policy'] as Map? ?? const {}),
       image: _resolveMediaUrl(map['image']),
       bookingMode: map['booking_mode'] ?? '',
       bookingModeDisplay: map['booking_mode_display'] ?? '',

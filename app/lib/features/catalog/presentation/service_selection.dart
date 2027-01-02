@@ -1,5 +1,5 @@
 import 'package:airway/core/widgets/customer_ui.dart';
-import 'package:airway/core/network/platform_io.dart';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -199,7 +199,8 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                               width: double.infinity,
                               color: AirwayColors.surfaceVariant,
                               alignment: Alignment.center,
-                              child: Image(image: pickedImage(photo),
+                              child: Image.file(
+                                photo,
                                 height: 150,
                                 width: double.infinity,
                                 fit: BoxFit.contain,
@@ -238,7 +239,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                 maxWidth: 1600, maxHeight: 1600,
                               );
                               if (picked != null && sheetContext.mounted) {
-                                selectedFormPhotos[field.key] = pickedFile(picked);
+                                selectedFormPhotos[field.key] = File(picked.path);
                                 updateFormAnswer(field.key, null, setSheetState);
                               }
                             },
@@ -253,7 +254,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                 maxWidth: 1600, maxHeight: 1600,
                               );
                               if (picked != null && sheetContext.mounted) {
-                                selectedFormPhotos[field.key] = pickedFile(picked);
+                                selectedFormPhotos[field.key] = File(picked.path);
                                 updateFormAnswer(field.key, null, setSheetState);
                               }
                             },
@@ -499,7 +500,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                             if (selectedPhoto != null) ...[
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(12),
-                                child: Image(image: pickedImage(selectedPhoto!), height: 140, width: double.infinity, fit: BoxFit.cover),
+                                child: Image.file(selectedPhoto!, height: 140, width: double.infinity, fit: BoxFit.cover),
                               ),
                               Align(
                                 alignment: Alignment.centerRight,
@@ -517,7 +518,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                       source: ImageSource.camera, imageQuality: 82,
                                       maxWidth: 1600, maxHeight: 1600,
                                     );
-                                    if (picked != null) setSheetState(() => selectedPhoto = pickedFile(picked));
+                                    if (picked != null) setSheetState(() => selectedPhoto = File(picked.path));
                                   },
                                   icon: const Icon(Icons.camera_alt_outlined),
                                   label: Text(AirwayText.tr('Camera', 'कैमरा')),
@@ -529,7 +530,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                       source: ImageSource.gallery, imageQuality: 82,
                                       maxWidth: 1600, maxHeight: 1600,
                                     );
-                                    if (picked != null) setSheetState(() => selectedPhoto = pickedFile(picked));
+                                    if (picked != null) setSheetState(() => selectedPhoto = File(picked.path));
                                   },
                                   icon: const Icon(Icons.photo_library_outlined),
                                   label: Text(AirwayText.tr('Gallery', 'गैलरी')),
@@ -663,17 +664,8 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                     fontSize: 14, fontWeight: FontWeight.w900, color: AirwayColors.text,
                   )),
                   const SizedBox(height: 4),
-                  Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    Text(variant.price > 0 ? '₹${variant.price.toStringAsFixed(variant.price % 1 == 0 ? 0 : 2)}'
-                        : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'),
-                        style: CustomerUi.heading.copyWith(color: CustomerUi.accent)),
-                    if (variant.mrp > variant.price && variant.price > 0)
-                      Text('₹${variant.mrp.toStringAsFixed(variant.mrp % 1 == 0 ? 0 : 2)}',
-                          style: CustomerUi.detail.copyWith(decoration: TextDecoration.lineThrough)),
-                    if (variant.durationMinutes != null && variant.durationMinutes! > 0)
-                      Text(AirwayText.tr('${variant.durationMinutes} min', '${variant.durationMinutes} मिनट'),
-                          style: CustomerUi.detail),
-                  ]),
+                  Text(variant.price > 0 ? '₹${variant.price.toStringAsFixed(variant.price % 1 == 0 ? 0 : 2)}'
+                      : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'), style: CustomerUi.action),
                   if (description.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(description, style: CustomerUi.detail),
@@ -686,11 +678,18 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           const Icon(Icons.check_rounded, size: 14, color: AirwayColors.primary),
                           const SizedBox(width: 5),
-                          Expanded(child: Text(task, style: CustomerUi.detail)),
+                          Expanded(child: Text(task, style: const TextStyle(
+                            fontSize: 11, color: AirwayColors.text,
+                          ))),
                         ]),
                       ),
                   ],
-
+                  if (variant.durationMinutes != null && variant.durationMinutes! > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text('${variant.durationMinutes} min',
+                        style: const TextStyle(fontSize: 10.5, color: AirwayColors.textSecondary)),
+                    ),
                 ],
               )),
             ],

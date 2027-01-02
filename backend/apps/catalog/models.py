@@ -410,34 +410,3 @@ class VehicleModel(TimeStampedModel):
     def __str__(self):
         return f"{self.make.name} {self.name}"
 
-
-
-class ServiceQualityPolicy(TimeStampedModel):
-    """Optional published, service-specific terms; never promise an unconfigured warranty."""
-
-    service = models.OneToOneField(Service, on_delete=models.CASCADE, related_name="quality_policy")
-    inclusions = models.TextField(blank=True)
-    exclusions = models.TextField(blank=True)
-    warranty_days = models.PositiveSmallIntegerField(default=0)
-    warranty_terms = models.TextField(blank=True)
-    requires_verified_capabilities = models.BooleanField(default=False, help_text="Require admin-verified skills for this service even for task-neutral packages.")
-    requires_training_certificate = models.BooleanField(default=False, help_text="Require a current independently reviewed service training certificate for new matching.")
-
-    def clean(self):
-        super().clean()
-        if self.warranty_days and not self.warranty_terms.strip():
-            raise ValidationError({"warranty_terms": "Publish the coverage and exclusions before promising warranty days."})
-
-    def __str__(self):
-        return str(self.service)
-
-
-def public_quality_policy(service):
-    policy = getattr(service, "quality_policy", None)
-    if policy is None:
-        return {}
-    return {
-        "inclusions": policy.inclusions, "exclusions": policy.exclusions,
-        "warranty_days": policy.warranty_days if policy.warranty_terms.strip() else 0,
-        "warranty_terms": policy.warranty_terms,
-    }

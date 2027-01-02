@@ -45,13 +45,13 @@ class _CategoryDecisionScreenState extends State<CategoryDecisionScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
           children: [
-            Text(
-              AirwayText.tr('Let’s personalise your service', 'सेवा अपनी ज़रूरत के अनुसार चुनें'),
+            const Text(
+              'Let’s personalise your service',
               style: TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: ink),
             ),
             const SizedBox(height: 6),
-            Text(
-              AirwayText.tr('Choose a few details so we can show the right services and options.', 'सही सेवाएँ और विकल्प दिखाने के लिए कुछ जानकारी चुनें।'),
+            const Text(
+              'Choose a few details so we can show the right services and options.',
               style: TextStyle(color: muted, height: 1.45),
             ),
             if (widget.categoryTitle.toLowerCase().contains('electrical')) ...[
@@ -63,14 +63,14 @@ class _CategoryDecisionScreenState extends State<CategoryDecisionScreen> {
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: const Color(0xFFF0D6AC)),
                 ),
-                child: Row(
+                child: const Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(Icons.warning_amber_rounded, color: Color(0xFF9A5B13)),
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        AirwayText.tr('Electrical safety: If you notice sparks, smoke, a burning smell or exposed wires, keep away and do not touch the equipment. Switch off the main supply only if it is safe to do so, and request urgent professional help.', 'बिजली की सुरक्षा: चिंगारी, धुआँ, जलने की गंध या खुले तार दिखाई दें तो दूर रहें और उपकरण न छुएँ। सुरक्षित हो तभी मुख्य बिजली आपूर्ति बंद करें और तुरंत प्रोफ़ेशनल की मदद लें।'),
+                        'Electrical safety: If you notice sparks, smoke, a burning smell or exposed wires, keep away and do not touch the equipment. Switch off the main supply only if it is safe to do so, and request urgent professional help.',
                         style: TextStyle(fontSize: 12, height: 1.45, color: Color(0xFF704515)),
                       ),
                     ),

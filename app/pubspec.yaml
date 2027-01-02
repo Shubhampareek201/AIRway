@@ -46,7 +46,6 @@ dependencies:
   latlong2: ^0.10.1
   maplibre_gl: 0.27.1
   share_plus: ^13.3.1
-  http: ^1.6.0
   cross_file: ^0.3.5+5
   url_launcher: ^6.3.2
 
@@ -79,17 +78,12 @@ dev_dependencies:
 # The following section is specific to Flutter packages.
 flutter:
   uses-material-design: true
-  fonts:
-    - family: AirwayDevanagari
-      fonts:
-        - asset: assets/fonts/NotoSansDevanagari-Regular.ttf
 
   assets:
     - assets/animations/payment_check.json
     - assets/services/
     - assets/images/airway_logo.png
     - assets/images/google_logo.png
-    - assets/fonts/OFL.txt
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

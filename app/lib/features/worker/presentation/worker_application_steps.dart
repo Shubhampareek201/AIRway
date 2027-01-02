@@ -91,7 +91,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
       _panel(key: _anchor('photo'), [
         Row(children: [
           CircleAvatar(radius: 32, backgroundColor: CustomerUi.wash,
-            foregroundImage: _photo == null ? null : pickedImage(_photo!),
+            foregroundImage: _photo == null ? null : FileImage(_photo!),
             onForegroundImageError: _photo == null ? null : (_, _) {},
             child: const Icon(Icons.person_outline_rounded, size: 30, color: CustomerUi.accent)),
           const SizedBox(width: 14),
@@ -364,7 +364,7 @@ extension _ApplicationSteps on _WorkerApplicationScreenState {
     showDialog<void>(context: context, builder: (dialog) => Dialog.fullscreen(
       backgroundColor: Colors.black,
       child: SafeArea(child: Stack(fit: StackFit.expand, children: [
-        InteractiveViewer(maxScale: 5, child: Image(image: pickedImage(file), fit: BoxFit.contain,
+        InteractiveViewer(maxScale: 5, child: Image.file(file, fit: BoxFit.contain,
           errorBuilder: (_, _, _) => Center(child: Text(
               AirwayText.tr('Choose a different image.', 'दूसरी फ़ोटो चुनें।'),
               style: const TextStyle(color: Colors.white))))),

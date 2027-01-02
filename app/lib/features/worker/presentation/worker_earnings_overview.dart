@@ -81,10 +81,10 @@ class WorkerEarningsTabs extends StatelessWidget {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12), onTap: () => onChange(i),
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 48),
+                      constraints: const BoxConstraints(minHeight: 42),
                       child: Center(child: AnimatedDefaultTextStyle(
                         duration: WorkerLook.motion(context),
-                        style: WorkerLook.title.copyWith(fontSize: 13,
+                        style: WorkerLook.title.copyWith(fontSize: 12.5,
                             color: i == selected ? WorkerLook.forest : WorkerLook.muted),
                         child: Text(labels[i], textAlign: TextAlign.center),
                       )),
@@ -120,6 +120,7 @@ class WorkerEarningsOverview extends StatelessWidget {
       _BalanceCard(payout: p, onRequest: onRequest, busy: busy, onRetry: onRetry),
       const SizedBox(height: 12),
       if (p.latest != null || p.reserved > 0) ...[
+        const SizedBox(height: 12),
         _LatestRequest(payout: p),
       ],
       if (p.weekly > 0) ...[

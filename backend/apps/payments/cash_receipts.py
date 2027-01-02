@@ -81,9 +81,6 @@ def _cash_terms(order, group_id, worker_id):
     amounts = {row["order_item_id"]: Decimal(str(row["amount"])) for row in rows}
     if any(i.pk not in amounts for i in members):
         raise ValueError("Missing service allocation. Contact AIRway support.")
-    from apps.workers.protection import group_has_protection
-    if group_has_protection(order, group_id):
-        raise ValueError("AIRway funded this worker's service pay. Use online balance payment or contact support.")
     ids = [i.booking_id for i in members]
     amount = sum(amounts[i.pk] for i in members)
     extras = BookingExtraWork.objects.filter(

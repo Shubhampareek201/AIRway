@@ -11,7 +11,7 @@ abstract final class WorkerLook {
   static const paper = Color(0xFFF6F8F7);
   static const soft = AirwayColors.primarySoft;
   static const line = Color(0xFFE3E9E5);
-  static const page = TextStyle(fontSize: 21, fontWeight: FontWeight.w800, letterSpacing: -.4, color: ink);
+  static const page = TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -.4, color: ink);
   static Duration motion(BuildContext context, [int ms = 180]) =>
       MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: ms);
   static bool narrow(BuildContext context, double width) =>
@@ -21,9 +21,9 @@ abstract final class WorkerLook {
   static const rewardAccent = Color(0xFF7652D6);
   static const rewardSurface = Color(0xFFF3F0FF);
   static const rewardLine = Color(0xFFDED6FA);
-  static const heading = TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: ink, letterSpacing: -.2);
-  static const title = TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: ink, height: 1.3);
-  static const small = TextStyle(fontSize: 13, height: 1.4, color: muted);
+  static const heading = TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: ink, letterSpacing: -.2);
+  static const title = TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: ink, height: 1.3);
+  static const small = TextStyle(fontSize: 12, height: 1.4, color: muted);
   static const corners = BorderRadius.all(Radius.circular(16));
   static const outline = RoundedRectangleBorder(
     borderRadius: corners, side: BorderSide(color: line),
@@ -72,11 +72,11 @@ class WorkerPage extends StatelessWidget {
           iconColor: WorkerLook.green, textColor: WorkerLook.green,
         ),
         navigationBarTheme: base.navigationBarTheme.copyWith(
-          height: 68, elevation: 0, backgroundColor: Colors.white,
+          height: 62, elevation: 0, backgroundColor: Colors.white,
           surfaceTintColor: Colors.transparent, indicatorColor: WorkerLook.soft,
           labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
             final active = states.contains(WidgetState.selected);
-            return TextStyle(fontSize: 12, color: active ? WorkerLook.green : WorkerLook.muted,
+            return TextStyle(fontSize: 11, color: active ? WorkerLook.green : WorkerLook.muted,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w500);
           }),
           iconTheme: WidgetStateProperty.resolveWith((states) => IconThemeData(
@@ -166,7 +166,7 @@ class WorkerTag extends StatelessWidget {
         child: Padding(padding: const EdgeInsets.only(right: 4), child: Icon(icon, size: 14, color: color)),
       ),
       TextSpan(text: text),
-    ]), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+    ]), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color)),
   );
 }
 

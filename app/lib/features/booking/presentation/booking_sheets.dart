@@ -1,4 +1,4 @@
-import 'package:airway/core/network/platform_io.dart';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -220,7 +220,7 @@ Future<IssueReport?> describeIssue(BuildContext context, Map<String, dynamic> ro
               alignLabelWithHint: true, border: const OutlineInputBorder())),
       if (photo != null)
         Row(children: [
-          ClipRRect(borderRadius: BorderRadius.circular(12), child: Image(image: pickedImage(photo!), width: 58, height: 58,
+          ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(photo!, width: 58, height: 58,
               fit: BoxFit.cover, errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined))),
           const SizedBox(width: 10),
           Expanded(child: Text(t('Photo attached', 'फ़ोटो जुड़ गई'), style: CustomerUi.title)),
@@ -233,7 +233,7 @@ Future<IssueReport?> describeIssue(BuildContext context, Map<String, dynamic> ro
             update(() { choosing = true; failed = false; });
             try {
               final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
-              if (sheet.mounted && picked != null) update(() => photo = pickedFile(picked));
+              if (sheet.mounted && picked != null) update(() => photo = File(picked.path));
             } catch (_) {
               if (sheet.mounted) update(() => failed = true);
             } finally {

@@ -185,8 +185,6 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         try:
             validate_beauty_audience(service, category_answers)
             required_gender = required_worker_gender_for_booking(service, category_answers)
-            from .repeat_preferences import validate_repeat_preference
-            validate_repeat_preference(self.context["request"].user, service, category_answers)
         except ValueError as exc:
             raise serializers.ValidationError({"category_answers": str(exc)})
         if variant and isinstance(category_answers, dict):
@@ -260,9 +258,6 @@ class BookingCreateSerializer(serializers.ModelSerializer):
                 ),
                 booking_mode=booking_mode,
                 drop_scheduled_at=drop_scheduled_at,
-                worker_capacity=True,
-                required_tasks=variant.included_tasks if variant else [],
-                required_gender=required_gender,
             )
         except SlotConflictError as e:
             raise serializers.ValidationError({"detail": str(e)})
@@ -500,8 +495,6 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         if not self.context.get("defer_worker_dispatch"):
             from .cancellation import current_terms
             pricing["cancellation_policy_v1"] = current_terms()
-        from apps.catalog.models import public_quality_policy
-        pricing["quality_policy_v1"] = public_quality_policy(service)
         validated_data["pricing_snapshot"] = pricing
         validated_data["worker_payout_snapshot"] = worker_payout_snapshot
         validated_data["customer_answers"] = category_answers
@@ -1289,10 +1282,6 @@ class CartItemSerializer(serializers.ModelSerializer):
         try:
             validate_beauty_audience(service, category_answers)
             required_worker_gender_for_booking(service, category_answers)
-            from .repeat_preferences import validate_repeat_preference
-            request = self.context.get("request")
-            if request:
-                validate_repeat_preference(request.user, service, category_answers)
         except ValueError as exc:
             raise serializers.ValidationError({"category_answers": str(exc)})
 

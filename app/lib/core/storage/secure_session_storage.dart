@@ -17,12 +17,8 @@ class SecureSessionStorage {
   static const FlutterSecureStorage _storage =
       FlutterSecureStorage();
 
-  // Never send a local session to a cloud test host or vice versa.
-  static const _prefix = bool.fromEnvironment('AIRWAY_CLOUD_TEST')
-      ? '${String.fromEnvironment('AIRWAY_API_BASE_URL')}_'
-      : '';
-  static const String _accessKey = '${_prefix}airway_access_token';
-  static const String _refreshKey = '${_prefix}airway_refresh_token';
+  static const String _accessKey = 'airway_access_token';
+  static const String _refreshKey = 'airway_refresh_token';
   static const String _pushNotificationsKey = 'airway_push_notifications_enabled';
 
   static Future<void> saveSession({

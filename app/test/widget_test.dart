@@ -17,7 +17,7 @@ void main() {
       find.text('Home services, made simple.'),
       findsOneWidget,
     );
-    expect(find.text('Get started'), findsOneWidget);
+    expect(find.text('Get Started'), findsOneWidget);
     expect(
       find.byIcon(Icons.arrow_forward_rounded),
       findsOneWidget,
@@ -31,9 +31,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const MaterialApp(home: WelcomeScreen()));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Get started'));
+    await tester.ensureVisible(find.text('Get Started'));
     await tester.pumpAndSettle();
-    expect(find.text('Get started').hitTestable(), findsOneWidget);
+    expect(find.text('Get Started').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

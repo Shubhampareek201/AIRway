@@ -41,16 +41,11 @@ class PaymentAdmin(ModelAdmin):
         from .recovery import check_state
         return check_state(obj)
 
-    @admin.display(description="Gateway creation receipt")
-    def creation_receipt(self, obj):
-        from .provider_orders import KEY
-        return (obj.raw_response or {}).get(KEY, {}).get("receipt", "")
-
     list_filter = (GatewayCheckFilter, "stage", "status", "created_at")
     search_fields = ("id", "order__id", "appointment_group__id", "extra_work__id", "customer__phone")
     exclude = ("raw_response", "razorpay_signature")
     readonly_fields = tuple(field.name for field in Payment._meta.fields
-                            if field.name not in ("raw_response", "razorpay_signature")) + ("gateway_check", "creation_receipt")
+                            if field.name not in ("raw_response", "razorpay_signature")) + ("gateway_check",)
 
     def has_view_permission(self, request, obj=None):
         return request.user.is_staff and super().has_view_permission(request, obj)

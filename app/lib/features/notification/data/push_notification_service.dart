@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'job_alerts.dart';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -22,16 +21,6 @@ class PushNotificationService {
   static StreamSubscription<String>? _tokenRefreshSubscription;
   static bool _initialized = false;
 
-  // The web pilot uses in-app notifications and the existing offer polling.
-  static Stream<RemoteMessage> get messages =>
-      kIsWeb ? const Stream.empty() : FirebaseMessaging.onMessage;
-
-  static Stream<RemoteMessage> get opened =>
-      kIsWeb ? const Stream.empty() : FirebaseMessaging.onMessageOpenedApp;
-
-  static Future<RemoteMessage?> initialMessage() =>
-      kIsWeb ? Future.value(null) : _messaging.getInitialMessage();
-
   static void registerBackgroundHandler() {
     FirebaseMessaging.onBackgroundMessage(airwayFirebaseBackgroundHandler);
   }
@@ -49,7 +38,6 @@ class PushNotificationService {
   }
 
   static Future<void> unregisterCurrentDevice() async {
-    if (kIsWeb) return;
     await forgetRegistration();
     await JobAlerts.clear();
     try {
@@ -68,14 +56,12 @@ class PushNotificationService {
       settings.authorizationStatus == AuthorizationStatus.provisional;
 
   static Future<bool> notificationsEnabled() async {
-    if (kIsWeb) return false;
     final preferred = await SecureSessionStorage.pushNotificationsEnabled();
     final settings = await _messaging.getNotificationSettings();
     return preferred && _allowed(settings);
   }
 
   static Future<bool> setNotificationsEnabled(bool enabled) async {
-    if (kIsWeb) return false;
     if (!enabled) {
       await unregisterCurrentDevice();
       await SecureSessionStorage.setPushNotificationsEnabled(false);
@@ -110,7 +96,7 @@ class PushNotificationService {
   }
 
   static Future<void> initializeForAuthenticatedUser() {
-    if (kIsWeb || _initialized) return Future.value();
+    if (_initialized) return Future.value();
     final generation = _generation;
     return _initializing ??= _register(generation).whenComplete(() {
       if (generation == _generation) _initializing = null;

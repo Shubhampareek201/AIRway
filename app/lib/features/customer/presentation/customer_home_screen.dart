@@ -64,9 +64,9 @@ class _Ui {
   static const soft = Color(0xFFF6F8F7);
   static const line = Color(0xFFE3E9E5);
   static const section = TextStyle(
-    color: ink, fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -.25,
+    color: ink, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: -.25,
   );
-  static const small = TextStyle(color: sub, fontSize: 13, height: 1.35);
+  static const small = TextStyle(color: sub, fontSize: 12, height: 1.35);
 }
 
 class CustomerHomeScreen extends StatefulWidget {
@@ -127,13 +127,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     super.initState();
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
     _visitSubscription = catalog.ServiceDetailScreen.visits.listen(_rememberVisit);
-    _pushOpenSubscription = PushNotificationService.opened.listen(_handlePushOpen);
-    PushNotificationService.initialMessage().then((message) {
+    _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
+    FirebaseMessaging.instance.getInitialMessage().then((message) {
       if (message != null) _handlePushOpen(message);
     });
     _refresh();
     WidgetsBinding.instance.addObserver(this);
-    _visitMessages = PushNotificationService.messages.listen((message) {
+    _visitMessages = FirebaseMessaging.onMessage.listen((message) {
       if (mounted && _visitEvent(message)) unawaited(_loadHomeOrders());
     });
     _scheduleVisits();
@@ -953,69 +953,63 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
       },
       child: Scaffold(
         backgroundColor: _Ui.bg,
-        bottomNavigationBar: !ready || _searching ? null : Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_tab == 0 || _tab == 1) CustomerMiniCart(onTap: _openCart),
-            NavigationBarTheme(
-              data: NavigationBarTheme.of(context).copyWith(
-                labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
-                  final selected = states.contains(WidgetState.selected);
-                  return TextStyle(
-                    fontSize: narrow ? 11 : 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected ? _Ui.green : _Ui.sub,
-                  );
-                }),
-                iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((states) =>
-                    IconThemeData(
-                      size: 21,
-                      color: states.contains(WidgetState.selected) ? _Ui.green : _Ui.sub,
-                    )),
+        bottomNavigationBar: !ready || _searching ? null : NavigationBarTheme(
+          data: NavigationBarTheme.of(context).copyWith(
+            labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
+              final selected = states.contains(WidgetState.selected);
+              return TextStyle(
+                fontSize: 11, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? _Ui.green : _Ui.sub,
+              );
+            }),
+            iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((states) =>
+                IconThemeData(
+                  size: 21,
+                  color: states.contains(WidgetState.selected) ? _Ui.green : _Ui.sub,
+                )),
+          ),
+          child: NavigationBar(
+          animationDuration: AirMotion.time(context, 235),
+            height: narrow ? 68 : 62,
+            elevation: 0,
+            backgroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            indicatorColor: _Ui.pale,
+            selectedIndex: _tab,
+            labelBehavior: narrow ? NavigationDestinationLabelBehavior.onlyShowSelected
+                : NavigationDestinationLabelBehavior.alwaysShow,
+            onDestinationSelected: (index) {
+            if (index != _tab) AirMotion.selection(context);
+            _selectTab(index);
+          },
+            destinations: [
+              NavigationDestination(
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home_rounded, color: LocationLook.forest),
+                label: t('Home', 'होम'),
               ),
-              child: NavigationBar(
-              animationDuration: AirMotion.time(context, 235),
-                height: 68,
-                elevation: 0,
-                backgroundColor: Colors.white,
-                surfaceTintColor: Colors.transparent,
-                indicatorColor: _Ui.pale,
-                selectedIndex: _tab,
-                labelBehavior: narrow ? NavigationDestinationLabelBehavior.onlyShowSelected
-                    : NavigationDestinationLabelBehavior.alwaysShow,
-                onDestinationSelected: (index) {
-                if (index != _tab) AirMotion.selection(context);
-                _selectTab(index);
-              },
-                destinations: [
-                  NavigationDestination(
-                    icon: const Icon(Icons.home_outlined),
-                    selectedIcon: const Icon(Icons.home_rounded, color: LocationLook.forest),
-                    label: t('Home', 'होम'),
-                  ),
-                  NavigationDestination(
-                    icon: const Icon(Icons.grid_view_outlined),
-                    selectedIcon: const Icon(Icons.grid_view_rounded, color: LocationLook.forest),
-                    label: t('Services', 'सेवाएँ'),
-                  ),
-                  NavigationDestination(
-                    icon: const Icon(Icons.calendar_month_outlined),
-                    selectedIcon: const Icon(Icons.calendar_month_rounded, color: LocationLook.forest),
-                    label: t('Bookings', 'बुकिंग'),
-                  ),
-                  NavigationDestination(
-                    icon: const Icon(Icons.account_balance_wallet_outlined),
-                    selectedIcon: const Icon(Icons.account_balance_wallet_rounded, color: LocationLook.forest),
-                    label: t('Wallet', 'वॉलेट'),
-                  ),
-                  NavigationDestination(
-                    icon: const Icon(Icons.person_outline_rounded),
-                    selectedIcon: const Icon(Icons.person_rounded, color: LocationLook.forest),
-                    label: t('Profile', 'प्रोफ़ाइल'),
-                  ),
-                ],
+              NavigationDestination(
+                icon: const Icon(Icons.grid_view_outlined),
+                selectedIcon: const Icon(Icons.grid_view_rounded, color: LocationLook.forest),
+                label: t('Services', 'सेवाएँ'),
               ),
-            ),
-          ],
+              NavigationDestination(
+                icon: const Icon(Icons.calendar_month_outlined),
+                selectedIcon: const Icon(Icons.calendar_month_rounded, color: LocationLook.forest),
+                label: t('Bookings', 'बुकिंग'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.account_balance_wallet_outlined),
+                selectedIcon: const Icon(Icons.account_balance_wallet_rounded, color: LocationLook.forest),
+                label: t('Wallet', 'वॉलेट'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.person_outline_rounded),
+                selectedIcon: const Icon(Icons.person_rounded, color: LocationLook.forest),
+                label: t('Profile', 'प्रोफ़ाइल'),
+              ),
+            ],
+          ),
         ),
         body: SafeArea(
           child: _loading
@@ -1039,7 +1033,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                         Expanded(child: _home(active)),
                         if (!_searching) ConstrainedBox(
                           constraints: BoxConstraints(maxHeight: box.maxHeight * .50),
-                          child: SingleChildScrollView(primary: false, child: _bookingPopup(pinned: true)),
+                          child: SingleChildScrollView(primary: false, child: _bookingPopup()),
                         ),
                       ])),
                     ),
@@ -1048,7 +1042,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                     title: t('Services', 'सेवाएँ'),
                     initialCategories: _catalogCategories.isEmpty ? null : _catalogCategories,
                     addressId: _addressId,
-                    embedded: true,
                   ),
                   if (_tab == 2) _bookings(),
                   if (_tab == 3) const WalletScreen(),
@@ -1145,7 +1138,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
             padding: const EdgeInsets.only(bottom: 18),
             children: [
               _homeHeader(address, suggestions),
-              if (!_searching) _bookingPopup(pinned: false),
               if (address['is_serviceable'] == false) ...[
                 if (hasWorkerStatus)
                   Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1201,6 +1193,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                   ],
                 ],
               ] else ...[
+                if (hasWorkerStatus)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: _buildWorkerHomeStatusCard(),
+                  ),
+                if (_homeBanners.isNotEmpty || _catalogCategories.isNotEmpty)
+                  _offerCarousel(),
                 _sectionTitle(t('Explore services', 'सेवाएँ देखें'),
                     action: t('View all', 'सभी देखें'), onTap: _openAllServices),
                 if (_catalogCategories.isNotEmpty)
@@ -1217,13 +1216,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                       child: Text(_catalogError != null ? t('Retry', 'फिर कोशिश करें') : t('Change', 'बदलें')),
                     ),
                   ),
-                if (hasWorkerStatus)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: _buildWorkerHomeStatusCard(),
-                  ),
-                if (_homeBanners.isNotEmpty || _catalogCategories.isNotEmpty)
-                  _offerCarousel(),
                 if (_pastServices.isNotEmpty) ...[
                   _sectionTitle(t('Book again', 'फिर से बुक करें')),
                   _repeatStrip(),
@@ -1421,8 +1413,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     padding: const EdgeInsets.symmetric(horizontal: 16),
     child: LayoutBuilder(builder: (context, box) {
       const gap = 10.0;
-      final labelSize = MediaQuery.textScalerOf(context).scale(12);
-      final minWidth = math.max(66.0, labelSize * 5.5);
+      final labelSize = MediaQuery.textScalerOf(context).scale(10.75);
+      final minWidth = math.max(62.0, labelSize * 5.4);
       final maxColumns = box.maxWidth >= 540 ? 6 : 4;
       final columns = ((box.maxWidth + gap) / (minWidth + gap))
           .floor().clamp(1, maxColumns);
@@ -1444,14 +1436,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     }),
   );
 
-  Widget _bookingPopup({required bool pinned}) => ValueListenableBuilder<List<Map<String, dynamic>>>(
+  Widget _bookingPopup() => ValueListenableBuilder<List<Map<String, dynamic>>>(
     valueListenable: _appointmentsOnHome,
     builder: (context, bookings, _) => AnimatedSize(
       duration: LocationLook.motion(context),
       alignment: Alignment.bottomCenter,
       curve: Curves.easeOutCubic,
-      child: bookings.isEmpty ||
-              (bookings.first['can_refresh'] == true || bookings.first['completion'] == true) != pinned
+      child: bookings.isEmpty
           ? const SizedBox.shrink()
           : _BookingPopup(
               booking: bookings.first,

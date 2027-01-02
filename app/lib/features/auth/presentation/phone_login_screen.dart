@@ -1,6 +1,4 @@
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:airway/core/network/web_phone_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/auth/presentation/startup_gate.dart';
 import 'package:airway/core/network/auth_api.dart';
@@ -37,8 +35,6 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
   int? _resendToken;
   int _codeVersion = 0;
   String? _verificationId;
-  ConfirmationResult? _webConfirmation;
-  bool get _codeSent => _verificationId != null || _webConfirmation != null;
   User? _verifiedUser;
   String? _error;
 
@@ -65,7 +61,6 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
     setState(() {
       _request++;
       _verificationId = null;
-      _webConfirmation = null;
       _resendToken = null;
       _verifiedUser = null;
       _verifying = false;
@@ -86,10 +81,6 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       _failed(AirwayText.tr('Go back to change your registration number.', 'नंबर बदलने के लिए वापस जाएँ।'));
       return;
     }
-    if (kIsWeb && !WebPhoneAuth.available) {
-      _failed(AirwayText.tr('Phone verification is not configured. Use password sign-in.', 'मोबाइल सत्यापन उपलब्ध नहीं है। पासवर्ड से लॉगिन करें।'));
-      return;
-    }
     final request = ++_request;
     // Firebase callbacks may arrive after the user has changed numbers.
     bool active() => mounted && request == _request && !_verifying && _verifiedUser == null;
@@ -98,18 +89,6 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       _error = null;
     });
     try {
-      if (kIsWeb) {
-        // Firebase owns the reCAPTCHA and its SMS/test-number verification.
-        final confirmation = await _auth.signInWithPhoneNumber('+91$number');
-        if (!active()) return;
-        setState(() {
-          _webConfirmation = confirmation;
-          _otpController.clear();
-          _codeVersion++;
-          _loading = false;
-        });
-        return;
-      }
       await _auth.verifyPhoneNumber(
         phoneNumber: '+91$number',
         forceResendingToken: resend ? _resendToken : null,
@@ -119,7 +98,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
         },
         verificationFailed: (error) {
           if (active()) {
-            _failed(_firebaseError(error));
+            _failed(error.message ?? AirwayText.tr('Could not verify your number.', 'नंबर सत्यापित नहीं हो सका।'));
           }
         },
         codeSent: (verificationId, resendToken) {
@@ -141,47 +120,21 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
         },
       );
     } on FirebaseAuthException catch (error) {
-      if (active()) _failed(_firebaseError(error));
+      if (active()) _failed(error.message ?? AirwayText.tr('Could not request OTP.', 'OTP नहीं मिल सका।'));
     } catch (_) {
       if (active()) _failed(AirwayText.tr('Please try again.', 'फिर से कोशिश करें।'));
     }
   }
 
-  String _firebaseError(FirebaseAuthException error) {
-    final t = AirwayText.tr;
-    final code = RegExp(r'^[a-zA-Z0-9_-]{1,60}$').hasMatch(error.code)
-        ? error.code : 'unknown';
-    final message = switch (code) {
-      'invalid-phone-number' => t('Enter a valid Indian mobile number.', 'सही भारतीय मोबाइल नंबर दर्ज करें।'),
-      'invalid-verification-code' || 'invalid-verification-id' => t('Incorrect code. Check the OTP and try again.', 'कोड गलत है। OTP जाँचकर फिर कोशिश करें।'),
-      'session-expired' || 'code-expired' => t('This code expired. Request a new OTP.', 'कोड की समय-सीमा समाप्त हुई। नया OTP माँगें।'),
-      'quota-exceeded' || 'billing-not-enabled' => t('SMS is unavailable for this Firebase project. Use a configured Firebase test number or password sign-in.', 'इस Firebase प्रोजेक्ट में SMS उपलब्ध नहीं है। टेस्ट नंबर या पासवर्ड इस्तेमाल करें।'),
-      'too-many-requests' => t('Too many attempts. Wait before trying again.', 'कई बार कोशिश हो चुकी है। कुछ देर बाद फिर कोशिश करें।'),
-      'operation-not-allowed' || 'unauthorized-domain' || 'app-not-authorized' || 'invalid-app-credential' || 'missing-client-identifier' || 'captcha-check-failed' => t('Phone verification is not configured for this device or domain. Contact AIRway support.', 'इस डिवाइस या डोमेन के लिए मोबाइल सत्यापन सेट नहीं है। सहायता से संपर्क करें।'),
-      'network-request-failed' => t('Check your internet connection and try again.', 'इंटरनेट जाँचकर फिर कोशिश करें।'),
-      _ => t('Could not complete phone verification. Please try again.', 'मोबाइल सत्यापन नहीं हो सका। फिर कोशिश करें।'),
-    };
-    return '$message [$code]';
-  }
-
   Future<void> _verifyOtp() async {
-    if (_loading || !_codeSent || !_form.currentState!.validate()) return;
-    final code = _otpController.text.trim();
-    if (kIsWeb) {
-      final confirmation = _webConfirmation;
-      if (confirmation == null) return;
-      await _verify(() => confirmation.confirm(code));
-    } else {
-      await _signInWithCredential(PhoneAuthProvider.credential(
-        verificationId: _verificationId!, smsCode: code,
-      ));
-    }
+    if (_loading || _verificationId == null || !_form.currentState!.validate()) return;
+    await _signInWithCredential(PhoneAuthProvider.credential(
+      verificationId: _verificationId!,
+      smsCode: _otpController.text.trim(),
+    ));
   }
 
-  Future<void> _signInWithCredential(PhoneAuthCredential credential) =>
-      _verify(() => _auth.signInWithCredential(credential));
-
-  Future<void> _verify(Future<UserCredential> Function() action) async {
+  Future<void> _signInWithCredential(PhoneAuthCredential credential) async {
     if (!mounted || _verifying || _verifiedUser != null) return;
     FocusScope.of(context).unfocus();
     setState(() {
@@ -190,7 +143,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       _error = null;
     });
     try {
-      final result = await action();
+      final result = await _auth.signInWithCredential(credential);
       if (!mounted) return;
       final user = result.user;
       if (user == null || user.phoneNumber != '+91${_phoneController.text.trim()}') {
@@ -200,7 +153,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       _verifiedUser = user;
       await _completeLogin();
     } on FirebaseAuthException catch (error) {
-      _failed(_firebaseError(error));
+      _failed(error.message ?? AirwayText.tr('Could not verify the OTP.', 'OTP सत्यापित नहीं हो सका।'));
     } catch (_) {
       _failed(AirwayText.tr('Could not verify the OTP. Try again.', 'OTP सत्यापित नहीं हो सका। फिर कोशिश करें।'));
     }
@@ -280,7 +233,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
   @override
   Widget build(BuildContext context) {
     final t = AirwayText.tr;
-    final sent = _codeSent;
+    final sent = _verificationId != null;
     final verified = _verifiedUser != null;
     final phone = '+91 ${_phoneController.text.trim()}';
     final String title;
@@ -296,7 +249,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       submit = _completeLogin;
     } else if (sent) {
       title = t('Verify OTP', 'OTP जाँचें');
-      hint = t('Enter the 6-digit code for $phone. For a Firebase test number, use its configured code.', '$phone का 6 अंकों का कोड दर्ज करें। Firebase टेस्ट नंबर के लिए सेट किया गया कोड डालें।');
+      hint = t('Enter the 6-digit code sent to $phone.', '$phone पर भेजा गया 6 अंकों का कोड दर्ज करें।');
       action = t('Verify OTP', 'OTP सत्यापित करें');
       submit = _verifyOtp;
     } else {

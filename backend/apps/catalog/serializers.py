@@ -110,12 +110,6 @@ class FormFieldSerializer(serializers.ModelSerializer):
 
 
 class ServiceSerializer(serializers.ModelSerializer):
-    quality_policy = serializers.SerializerMethodField()
-
-    def get_quality_policy(self, obj):
-        from .models import public_quality_policy
-        return public_quality_policy(obj)
-
     is_available = serializers.SerializerMethodField()
     booking_mode_display = serializers.CharField(source="get_booking_mode_display", read_only=True)
     pricing_type_display = serializers.CharField(source="get_pricing_type_display", read_only=True)
@@ -182,7 +176,7 @@ class ServiceSerializer(serializers.ModelSerializer):
         model = Service
         fields = [
             "id", "category", "category_name", "category_slug",
-            "category_root_name", "category_root_slug", "title", "title_hi", "description", "quality_policy",
+            "category_root_name", "category_root_slug", "title", "title_hi", "description",
             "is_available",
             "image", "booking_mode", "booking_mode_display", "pricing_type", "pricing_type_display",
             "unit_label", "visit_fee", "tax_rate", "duration_minutes", "buffer_minutes",

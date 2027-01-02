@@ -866,11 +866,6 @@ def record_worker_earning_payable(earning, *, funding_source="customer"):
             {"account_code": "5030", "debit": amount, "credit": 0, "memo": "Travel after customer cancellation"},
             {"account_code": "2000", "debit": 0, "credit": amount, "memo": "Worker travel pay due"},
         ]
-    elif funding_source == "protection":
-        lines = [
-            {"account_code": "5030", "debit": amount, "credit": 0, "memo": "Approved worker payment protection subsidy"},
-            {"account_code": "2000", "debit": 0, "credit": amount, "memo": "Protected worker earning payable"},
-        ]
     elif funding_source == "rework":
         lines = [
             {"account_code": "5020", "debit": amount, "credit": 0, "memo": "AIRway-funded rework worker compensation"},

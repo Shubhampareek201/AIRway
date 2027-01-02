@@ -401,46 +401,41 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
           _infoLine(Icons.timer_outlined, t('${offer.expectedDurationMinutes} min estimated', 'लगभग ${offer.expectedDurationMinutes} मिनट')),
           if (offer.serviceMaterialRequirements.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text(AirwayText.tr('Materials & tools to bring', 'साथ लाने वाली सामग्री और उपकरण'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            Text(AirwayText.tr('Materials & tools to bring', 'साथ लाने वाली सामग्री और उपकरण'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
             for (final item in offer.serviceMaterialRequirements)
               Padding(
                 padding: const EdgeInsets.only(bottom: 3),
-                child: Text('• $item', style: TextStyle(fontSize: 13, color: WorkerLook.muted)),
+                child: Text('• $item', style: TextStyle(fontSize: 12, color: WorkerLook.muted)),
               ),
           ],
           if (offer.quantity > 1) ...[
             const SizedBox(height: 8),
             _infoLine(Icons.format_list_numbered_rounded, 'Quantity: ${offer.quantity}'),
           ],
-          if (offer.orderServices.length > 1 && pending)
-            _infoLine(Icons.list_alt_outlined, t('${offer.orderServices.length} services in this appointment',
-                'इस अपॉइंटमेंट में ${offer.orderServices.length} सेवाएँ')),
-          if (offer.orderServices.length > 1)
-            ExpansionTile(
-              initiallyExpanded: !pending,
-              tilePadding: EdgeInsets.zero,
-              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-              title: Text(t('Services in this appointment', 'इस अपॉइंटमेंट की सेवाएँ'), style: WorkerLook.title),
-              children: offer.orderServices.map((service) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('• ${service['service_title'] ?? 'Service'}${service['variant_title'] == null ? '' : ' — ${service['variant_title']}'}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                  if (service['service_description']?.toString().trim().isNotEmpty == true)
-                    Padding(padding: const EdgeInsets.only(left: 12, top: 3), child: Text(service['service_description'].toString(), style: TextStyle(fontSize: 13, color: WorkerLook.muted, height: 1.35))),
-                  if ((service['material_requirements'] as List? ?? []).isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 12, top: 4),
-                      child: Text(
-                        'Bring: ${(service['material_requirements'] as List).map((item) => item.toString()).join(', ')}',
-                        style: TextStyle(fontSize: 13, color: WorkerLook.muted),
-                      ),
+          if (offer.orderServices.length > 1) ...[
+            const SizedBox(height: 10),
+            Text(AirwayText.tr('Services in this appointment', 'इस अपॉइंटमेंट की सेवाएँ'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            ...offer.orderServices.map((service) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('• ${service['service_title'] ?? 'Service'}${service['variant_title'] == null ? '' : ' — ${service['variant_title']}'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                if (service['service_description']?.toString().trim().isNotEmpty == true)
+                  Padding(padding: const EdgeInsets.only(left: 12, top: 3), child: Text(service['service_description'].toString(), style: TextStyle(fontSize: 11, color: WorkerLook.muted, height: 1.35))),
+                if ((service['material_requirements'] as List? ?? []).isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12, top: 4),
+                    child: Text(
+                      'Bring: ${(service['material_requirements'] as List).map((item) => item.toString()).join(', ')}',
+                      style: TextStyle(fontSize: 11, color: WorkerLook.muted),
                     ),
-                  if (service['service_image_url']?.toString().isNotEmpty == true)
-                    Padding(padding: const EdgeInsets.only(left: 12, top: 5), child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(service['service_image_url'].toString(), height: 90, width: 140, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()))),
-                ]),
-              )).toList(),
-          ),
+                  ),
+                if (service['service_image_url']?.toString().isNotEmpty == true)
+                  Padding(padding: const EdgeInsets.only(left: 12, top: 5), child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(service['service_image_url'].toString(), height: 90, width: 140, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()))),
+              ]),
+            )),
+          ],
           if ((!pending && offer.customerName?.trim().isNotEmpty == true) || ratingCount > 0 ||
               offer.serviceDescription?.trim().isNotEmpty == true || offer.customerIssuePhotoUrl?.isNotEmpty == true ||
               offer.bookingNotes?.trim().isNotEmpty == true || offer.customerAnswers.isNotEmpty ||
@@ -482,9 +477,9 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                     title: Text(AirwayText.tr('Service details & customer answers', 'सेवा विवरण और ग्राहक के जवाब'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                     children: [
                       for (final entry in offer.customerAnswers.entries)
-                        Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(workerCustomerAnswerLabel(entry.key, entry.value), style: const TextStyle(fontSize: 13)))),
+                        Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text(workerCustomerAnswerLabel(entry.key, entry.value), style: const TextStyle(fontSize: 12)))),
                       for (final answer in offer.formResponses) ...[
-                        Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text('${answer['field_label'] ?? answer['label'] ?? answer['key']}: ${answer['value']}', style: const TextStyle(fontSize: 13)))),
+                        Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(bottom: 5), child: Text('${answer['field_label'] ?? answer['label'] ?? answer['key']}: ${answer['value']}', style: const TextStyle(fontSize: 12)))),
                         if (answer['photo_url']?.toString().isNotEmpty == true)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8),
@@ -493,12 +488,18 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                           ),
                       ],
                       if (offer.addons.isNotEmpty)
-                        Align(alignment: Alignment.centerLeft, child: Text('Add-ons: ${offer.addons.map((addon) => addon['title']).join(', ')}', style: const TextStyle(fontSize: 13))),
+                        Align(alignment: Alignment.centerLeft, child: Text('Add-ons: ${offer.addons.map((addon) => addon['title']).join(', ')}', style: const TextStyle(fontSize: 12))),
                     ],
                   ),
                 ],
               ],
             ),
+          if (offer.currentStatus == WorkerOffer.accepted)
+            Padding(padding: const EdgeInsets.only(top: 12), child: TextButton.icon(
+              onPressed: _actionInProgress == -1 ? () => _viewJob(offer) : null,
+              icon: const Icon(Icons.work_outline_rounded),
+              label: Text(t('View job', 'काम देखें')),
+            )),
           if (pending) ...[
             const SizedBox(height: 14),
             if (inProgress)
@@ -522,13 +523,6 @@ class _JobOffersScreenState extends State<JobOffersScreen> with WidgetsBindingOb
                 ),
               ),
           ],
-          if (offer.currentStatus == WorkerOffer.accepted)
-            Padding(padding: const EdgeInsets.only(top: 12), child: TextButton.icon(
-              onPressed: _actionInProgress == -1 ? () => _viewJob(offer) : null,
-              icon: const Icon(Icons.work_outline_rounded),
-              label: Text(t('View job', 'काम देखें')),
-            )),
-
         ],
       ),
     );

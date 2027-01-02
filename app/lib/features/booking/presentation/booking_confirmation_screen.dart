@@ -511,9 +511,9 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
     color: Colors.white,
     child: ListTile(
       leading: const Icon(Icons.calendar_month_rounded, color: _Ui.ink, size: 30),
-      title: Text(AirwayText.tr('Save to calendar', 'कैलेंडर में सेव करें'), style: const TextStyle(fontWeight: FontWeight.w800)),
-      subtitle: Text(AirwayText.tr('Get a reminder before your service', 'सेवा से पहले रिमाइंडर पाएँ')),
-      trailing: OutlinedButton(onPressed: () => _showCalendarOptions(booking), child: Text(AirwayText.tr('Add', 'जोड़ें'))),
+      title: const Text('Save to calendar', style: TextStyle(fontWeight: FontWeight.w800)),
+      subtitle: const Text('Get a reminder before your service'),
+      trailing: OutlinedButton(onPressed: () => _showCalendarOptions(booking), child: const Text('Add')),
     ),
   );
 
@@ -521,13 +521,13 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
     await showModalBottomSheet<void>(
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(title: Text(AirwayText.tr('Add booking to', 'बुकिंग इसमें जोड़ें'), style: const TextStyle(fontWeight: FontWeight.w800))),
+        const ListTile(title: Text('Add booking to', style: TextStyle(fontWeight: FontWeight.w800))),
         ListTile(leading: const Icon(Icons.calendar_today), title: const Text('Google Calendar'),
           onTap: () { Navigator.pop(sheet); _openCalendar(booking, true); }),
         ListTile(leading: const Icon(Icons.calendar_month), title: const Text('Outlook Calendar'),
           onTap: () { Navigator.pop(sheet); _openCalendar(booking, false); }),
         ListTile(leading: const Icon(Icons.event), title: const Text('Apple Calendar / Other'),
-          subtitle: Text(AirwayText.tr('Share calendar event file', 'कैलेंडर इवेंट फ़ाइल शेयर करें')),
+          subtitle: const Text('Share calendar event file'),
           onTap: () { Navigator.pop(sheet); _shareCalendar(booking); }),
       ])),
     );
@@ -568,7 +568,7 @@ class _BookingConfirmationScreenState extends State<BookingConfirmationScreen> {
         });
     try {
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!opened && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Could not open calendar.', 'कैलेंडर नहीं खुला।'))));
+      if (!opened && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open calendar.')));
     } catch (error) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Calendar error: $error')));
     }

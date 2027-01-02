@@ -206,8 +206,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
         backgroundColor: _Ui.bg,
         actions: [
           IconButton(
-            tooltip: _favoriteId == null ? AirwayText.tr('Add to favorites', 'पसंदीदा में जोड़ें')
-                : AirwayText.tr('Remove from favorites', 'पसंदीदा से हटाएँ'),
+            tooltip: _favoriteId == null ? 'Add to favorites' : 'Remove from favorites',
             onPressed: _favoriteSaving || _service == null ? null : _toggleFavorite,
             icon: _favoriteSaving
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
@@ -225,15 +224,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
           ),
         ],
       ),
-      bottomNavigationBar: _loading || _error != null || _service == null ? null : Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          CustomerMiniCart(onTap: () => Navigator.push<void>(
-            context, MaterialPageRoute(builder: (_) => const CustomerCartScreen())),
-          ),
-          _bookingBar(_service!),
-        ],
-      ),
+      bottomNavigationBar: _loading || _error != null || _service == null ? null : _bookingBar(_service!),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: _Ui.violet))
           : _error != null || _service == null
@@ -295,16 +286,6 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
                   ),
                 ],
                 const SizedBox(height: 16),
-                for (final entry in [
-                  (AirwayText.tr('Included', 'शामिल'), service.qualityPolicy['inclusions']),
-                  (AirwayText.tr('Not included', 'शामिल नहीं'), service.qualityPolicy['exclusions']),
-                  (AirwayText.tr('Warranty terms', 'वारंटी की शर्तें'), service.qualityPolicy['warranty_terms']),
-                ])
-                  if (entry.$2?.toString().trim().isNotEmpty == true) ...[
-                    Text(entry.$1, style: CustomerUi.title),
-                    Text(entry.$2.toString(), style: CustomerUi.detail),
-                    const SizedBox(height: 8),
-                  ],
                 if (service.visitFee > 0)
                   _infoRow(
                     Icons.local_atm_rounded,
@@ -330,10 +311,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
                     ),
                   ),
                 if (service.requiresFemaleWorker)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
                     child: Text(
-                      AirwayText.tr('Female worker available on request', 'अनुरोध पर महिला प्रोफ़ेशनल उपलब्ध हैं'),
+                      'Female worker available on request',
                       style: TextStyle(fontSize: 12, color: _Ui.sub),
                     ),
                   ),
@@ -488,7 +469,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
       children: [
         Icon(icon, size: 18, color: _Ui.violet),
         const SizedBox(width: 8),
-        Expanded(child: Text(label, style: const TextStyle(fontSize: 14, color: _Ui.ink))),
+        Text(label, style: const TextStyle(fontSize: 14, color: _Ui.ink)),
       ],
     ),
   );
@@ -584,7 +565,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
       _thumbnail(addonImage, 54),
       const SizedBox(width: 11),
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(a.displayTitle, style: CustomerUi.title),
+        Text(a.title, style: CustomerUi.title),
         if (a.description?.trim().isNotEmpty == true) Text(a.description!.trim(), style: CustomerUi.detail),
         const SizedBox(height: 4),
         Text(a.price > 0 ? _price(a.price) : AirwayText.tr('Price on request', 'अनुरोध पर कीमत'),

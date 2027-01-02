@@ -628,31 +628,25 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       final preview = cart?['campaign_preview'];
       final changed = preview is Map && ['total_amount', 'advance_amount', 'discount_amount', 'tax_amount']
           .any((key) => result[key] != null && paise(preview[key]) != paise(result[key]));
-      // Normal checkout goes straight to the existing payment review screen.
-      // Keep an explicit price-change notice when the server returns new amounts.
-      if (changed) {
-        final t = AirwayText.tr;
-        await showDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => AlertDialog(
-            icon: const Icon(Icons.receipt_long_outlined, color: accent, size: 36),
-            scrollable: true,
-            title: Text(t('Price updated', 'कीमत अपडेट हुई')),
-            content: Text([
-              t('Your price or offer changed at checkout. Review the updated amounts before paying.',
-                  'चेकआउट पर कीमत या ऑफ़र बदल गया है। भुगतान से पहले नई राशि देखें।'),
-              t('Total: ${rupees(result['total_amount'])}', 'कुल: ${rupees(result['total_amount'])}'),
-              if (result['advance_amount'] != null)
-                t('Advance: ${rupees(result['advance_amount'])} · Later: ${rupees(result['balance_amount'])}',
-                    'अग्रिम: ${rupees(result['advance_amount'])} · बाद में: ${rupees(result['balance_amount'])}'),
-              t('No payment taken yet.', 'अभी कोई भुगतान नहीं लिया गया है।'),
-            ].join('\n\n')),
-            actions: [FilledButton(onPressed: () => Navigator.pop(ctx),
-                child: Text(t('Review updated order', 'नई राशि देखें')))],
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.check_circle_rounded, color: accent, size: 48),
+          scrollable: true,
+          title: Text(changed ? 'Order placed · Price updated' : AirwayText.tr('Order placed', 'ऑर्डर दे दिया गया')),
+          content: Text([
+            'Order #${result['order_id']} · ${rupees(result['total_amount'])}',
+            if (changed) 'Your price or offer changed at checkout. Review the updated amounts before paying.',
+            if (result['advance_amount'] != null)
+              'Advance ${rupees(result['advance_amount'])} · Later ${rupees(result['balance_amount'])}',
+            AirwayText.tr('No payment taken. Pay the advance online to start worker matching.', 'अभी कोई भुगतान नहीं लिया गया है। प्रोफ़ेशनल ढूँढना शुरू करने के लिए अग्रिम भुगतान ऑनलाइन करें।'),
+          ].join('\n\n'),
+            textAlign: TextAlign.center,
           ),
-        );
-      }
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(AirwayText.tr('Continue', 'जारी रखें')))],
+        ),
+      );
       if (mounted) {
         Navigator.pushAndRemoveUntil(
           context,
@@ -740,13 +734,12 @@ class _CustomerCartScreenState extends State<CustomerCartScreen> {
       label = t('Refresh price', 'कीमत जाँचें');
       proceed = loadCart;
     } else {
-      label = t('Review & pay', 'देखें और भुगतान करें');
+      label = t('Place order', 'ऑर्डर करें');
       proceed = checkout;
     }
     final footer = _footer(label, proceed, preview);
     final inline = MediaQuery.viewInsetsOf(context).bottom > 0 ||
-        MediaQuery.sizeOf(context).height < 460 ||
-        MediaQuery.textScalerOf(context).scale(14) > 21;
+        MediaQuery.sizeOf(context).height < 460;
     return Column(children: [
       Expanded(child: RefreshIndicator(
         onRefresh: loadCart, color: accent,

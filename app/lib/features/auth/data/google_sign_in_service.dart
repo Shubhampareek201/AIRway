@@ -1,5 +1,4 @@
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -28,9 +27,6 @@ class GoogleSignInFailure implements Exception {
       '10' || 'developer_error' || 'app-not-authorized' || 'invalid-api-key' =>
         t('Google sign-in is not configured for this app. Try another sign-in method.',
           'इस ऐप के लिए Google लॉगिन सेट नहीं है। किसी और तरीके से लॉगिन करें।'),
-      'popup-blocked' || 'popup-closed-by-user' || 'cancelled-popup-request' =>
-        t('Open AIRway in Safari or Chrome and allow the Google sign-in window, or use mobile OTP.',
-          'AIRway को Safari या Chrome में खोलें और Google लॉगिन विंडो की अनुमति दें, या मोबाइल OTP इस्तेमाल करें।'),
       'operation-not-allowed' =>
         t('Google sign-in is disabled for this app.', 'इस ऐप में Google लॉगिन बंद है।'),
       '7' || 'network_error' || 'network-request-failed' =>
@@ -91,17 +87,6 @@ class GoogleSignInService {
   }
 
   static Future<String?> signIn() async {
-    if (kIsWeb) {
-      final provider = GoogleAuthProvider()..setCustomParameters({'prompt': 'select_account'});
-      final result = await _step('firebase-web-google', () => FirebaseAuth.instance.signInWithPopup(provider));
-      final user = result.user;
-      if (user == null) throw GoogleSignInFailure('firebase-web-google', 'missing-user');
-      final token = await _step<String?>('firebase-token', () => user.getIdToken());
-      if (token == null || token.isEmpty) {
-        throw GoogleSignInFailure('firebase-token', 'missing-token');
-      }
-      return token;
-    }
     final account = await chooseAccount();
     if (account == null) return null; // The user dismissed the picker.
 
@@ -136,10 +121,6 @@ class GoogleSignInService {
   }
 
   static Future<void> signOut() async {
-    if (kIsWeb) {
-      if (Firebase.apps.isNotEmpty) await FirebaseAuth.instance.signOut();
-      return;
-    }
     try {
       await _googleSignIn.signOut();
     } finally {

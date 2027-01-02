@@ -30,15 +30,8 @@ router.register(r"", BookingViewSet, basename="booking")
 
 from .follow_up import ContinueWaiting, RequestMatchingHelp
 from .visit_codes import CustomerHomeVisitsView
-from .availability_interest import AvailabilityInterestView, AvailabilityInterestDetailView
-from .emergency_replacement import EmergencyReplacementView
-from .repeat_reminders import RepeatReminderView
 
 urlpatterns = [
-    path("<int:booking_id>/repeat-reminder/", RepeatReminderView.as_view(), name="repeat-reminder"),
-    path("<int:booking_id>/replacement/", EmergencyReplacementView.as_view(), name="emergency-replacement"),
-    path("availability-interests/", AvailabilityInterestView.as_view(), name="availability-interests"),
-    path("availability-interests/<int:interest_id>/", AvailabilityInterestDetailView.as_view(), name="availability-interest-detail"),
     path("home-visits/", CustomerHomeVisitsView.as_view(), name="customer-home-visits"),
     path("<int:booking_id>/continue-waiting/", ContinueWaiting.as_view(), name="booking-continue-waiting"),
     path("<int:booking_id>/matching-help/", RequestMatchingHelp.as_view(), name="booking-matching-help"),

@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -7,8 +6,6 @@ import 'package:airway/core/theme/airway_theme.dart';
 import 'package:airway/core/localization/airway_locale.dart';
 import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'package:airway/firebase_options.dart';
-import 'package:airway/core/network/cloud_test.dart';
-import 'package:airway/core/network/web_phone_auth.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,12 +15,7 @@ Future<void> main() async {
 
 Future<void> _initialize() async {
   await AirwayLocale.initialize();
-  if (CloudTest.enabled) await CloudTest.waitUntilReady();
 
-  if (kIsWeb) {
-    await WebPhoneAuth.initialize();
-    return;
-  }
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
@@ -44,7 +36,7 @@ class _AirwayStartupState extends State<AirwayStartup> {
 
   Future<bool> _tryStart() async {
     try {
-      await widget.initialize().timeout(const Duration(seconds: CloudTest.enabled ? 160 : (kIsWeb ? 45 : 20)));
+      await widget.initialize().timeout(const Duration(seconds: 20));
       return true;
     } catch (_) {
       // Always handle failures immediately, including before the next frame.
@@ -86,15 +78,8 @@ class _AirwayStartupState extends State<AirwayStartup> {
                     icon: const Icon(Icons.refresh_rounded),
                     label: Text(hindi ? 'फिर से कोशिश करें' : 'Retry'),
                   ),
-                ] else ...[
+                ] else
                   const CircularProgressIndicator.adaptive(),
-                  if (CloudTest.enabled) ...[
-                    const SizedBox(height: 16),
-                    Text(hindi ? 'टेस्ट सर्वर से जुड़ रहे हैं। पहली बार एक मिनट लग सकता है।'
-                        : 'Connecting to the test server. This can take a minute.',
-                        textAlign: TextAlign.center),
-                  ],
-                ],
               ]),
             ))),
           ),

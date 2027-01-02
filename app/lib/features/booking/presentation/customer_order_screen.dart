@@ -1,4 +1,3 @@
-import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'package:airway/core/widgets/airway_motion.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:airway/core/widgets/customer_ui.dart';
@@ -12,7 +11,6 @@ import 'booking_sheets.dart';
 import 'package:flutter/material.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
-import 'package:airway/features/catalog/presentation/service_detail_screen.dart';
 import 'package:airway/features/booking/presentation/booking_list_screen.dart';
 import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/features/booking/presentation/booking_schedule_screen.dart';
@@ -119,7 +117,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, onPaymentError);
     razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, onExternalWallet);
     loadOrder();
-    _visitUpdates = PushNotificationService.messages.listen((message) {
+    _visitUpdates = FirebaseMessaging.onMessage.listen((message) {
       if (mounted && !_busy && !loading && ModalRoute.of(context)?.isCurrent == true &&
           message.data['order_id']?.toString() == widget.orderId.toString() &&
           const {'customer_worker_arrived', 'customer_visit_started', 'customer_completion_otp',
@@ -296,7 +294,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         setState(() { paying = false; _currentExtraWorkId = null; });
         await loadOrder(showLoader: false);
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Extra-work payment is complete.', 'अतिरिक्त काम का भुगतान पूरा हुआ।'))));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Extra-work payment is complete.')));
         return;
       }
       final gatewayOrderId = payment['order_id']?.toString() ?? '';
@@ -378,7 +376,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               const Icon(Icons.add_task_rounded, color: accent, size: 18), const SizedBox(width: 7),
-              Expanded(child: Text(AirwayText.tr('Additional work request', 'अतिरिक्त काम का अनुरोध'), style: TextStyle(fontWeight: FontWeight.w900, color: ink))),
+              const Expanded(child: Text('Additional work request', style: TextStyle(fontWeight: FontWeight.w900, color: ink))),
               Text('₹' + amount(proposal['total_amount']).toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.w900, color: ink)),
             ]),
             const SizedBox(height: 7),
@@ -402,9 +400,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                 borderRadius: BorderRadius.circular(9),
               ),
               child: Text(
-                proposal['status'] == 'pending_customer' ? AirwayText.tr('Awaiting your decision', 'आपके निर्णय का इंतज़ार है')
+                proposal['status'] == 'pending_customer' ? 'Awaiting your decision'
                   : proposal['status'] == 'approved'
-                    ? AirwayText.tr('Approved', 'मंज़ूर') + ' • ' + (proposal['payment_choice'] == 'separate' ? AirwayText.tr('Separate payment', 'अलग भुगतान') : AirwayText.tr('Added to appointment balance', 'अपॉइंटमेंट की शेष राशि में जोड़ा गया')) + ' • ' + (proposal['payment_status'] == 'paid' ? AirwayText.tr('Paid', 'भुगतान हुआ') : AirwayText.tr('Payment pending', 'भुगतान लंबित'))
+                    ? 'Approved • ' + (proposal['payment_choice'] == 'separate' ? 'Separate payment' : 'Added to appointment balance') + ' • ' + (proposal['payment_status'] == 'paid' ? 'Paid' : 'Payment pending')
                     : 'Request ' + proposal['status'].toString(),
                 style: const TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w800),
               ),
@@ -416,36 +414,36 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                 const Center(child: CircularProgressIndicator())
               else
                 Wrap(spacing: 8, children: [
-                  OutlinedButton(onPressed: () => respondToExtraWork(proposal, 'reject'), child: Text(AirwayText.tr('Reject', 'अस्वीकार करें'))),
+                  OutlinedButton(onPressed: () => respondToExtraWork(proposal, 'reject'), child: const Text('Reject')),
                   FilledButton(onPressed: () => showDialog<String>(
                     context: context,
                     builder: (dialogContext) => AlertDialog(
                       scrollable: true,
-                      title: Text(AirwayText.tr('Approve extra work · ${rupees(proposal['total_amount'])}', 'अतिरिक्त काम मंज़ूर करें · ${rupees(proposal['total_amount'])}')),
+                      title: Text('Approve extra work · ${rupees(proposal['total_amount'])}'),
                       content: Column(mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(AirwayText.tr('Additional work  ·  ${rupees(proposal['subtotal'])}', 'अतिरिक्त काम · ${rupees(proposal['subtotal'])}')),
-                        Text(AirwayText.tr('Tax  ·  ${rupees(proposal['tax_amount'])}', 'कर · ${rupees(proposal['tax_amount'])}')),
+                        Text('Additional work  ·  ${rupees(proposal['subtotal'])}'),
+                        Text('Tax  ·  ${rupees(proposal['tax_amount'])}'),
                         const Divider(),
                         if (canCombine) ...[
-                          Text(AirwayText.tr('Current visit balance  ·  ₹${decimalAmount(due)}', 'वर्तमान विज़िट की शेष राशि · ₹${decimalAmount(due)}')),
-                          Text(AirwayText.tr('After completion OTP  ·  ₹${decimalAmount(due + paise(proposal['total_amount']))}', 'समाप्ति OTP के बाद · ₹${decimalAmount(due + paise(proposal['total_amount']))}'),
+                          Text('Current visit balance  ·  ₹${decimalAmount(due)}'),
+                          Text('After completion OTP  ·  ₹${decimalAmount(due + paise(proposal['total_amount']))}',
                             style: const TextStyle(color: accent, fontWeight: FontWeight.w800)),
                           const SizedBox(height: 8),
-                          Text(AirwayText.tr('Your advance stays the same. Or pay only the extra amount online now.', 'अग्रिम राशि वही रहेगी। या केवल अतिरिक्त राशि अभी ऑनलाइन दें।')),
-                        ] else Text(AirwayText.tr('Pay this extra amount separately online before completion.', 'काम पूरा होने से पहले यह अतिरिक्त राशि अलग से ऑनलाइन दें।')),
+                          const Text('Your advance stays the same. Or pay only the extra amount online now.'),
+                        ] else const Text('Pay this extra amount separately online before completion.'),
                         const SizedBox(height: 8),
                         Text(WalletPolicy.separate, style: const TextStyle(color: sub, fontSize: 12)),
                       ]),
                       actions: [
-                        TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(AirwayText.tr('Back', 'वापस'))),
+                        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Back')),
                         TextButton(onPressed: () => Navigator.pop(dialogContext, 'separate'),
-                            child: Text(AirwayText.tr('Pay ${rupees(proposal['total_amount'])} online now', 'अभी ऑनलाइन ${rupees(proposal['total_amount'])} दें'))),
-                        if (canCombine) FilledButton(onPressed: () => Navigator.pop(dialogContext, 'add_to_balance'), child: Text(AirwayText.tr('Add to final balance', 'अंतिम शेष में जोड़ें'))),
+                            child: Text('Pay ${rupees(proposal['total_amount'])} online now')),
+                        if (canCombine) FilledButton(onPressed: () => Navigator.pop(dialogContext, 'add_to_balance'), child: const Text('Add to final balance')),
                       ],
                     ),
                   ).then((choice) { if (choice != null) respondToExtraWork(proposal, 'approve', paymentChoice: choice); }),
-                    child: Text(AirwayText.tr('Approve', 'मंज़ूर करें'))),
+                    child: const Text('Approve')),
                 ]),
               ] else if (row['booking_status'] != 'cancelled' && proposal['status'] == 'approved' &&
                   proposal['payment_choice'] == 'separate' && proposal['payment_status'] == 'pending') ...[
@@ -453,7 +451,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
               SizedBox(width: double.infinity, child: OutlinedButton.icon(
                 onPressed: paying || _checking != null || paymentOnHold(order?['payments'], 'extra_work',
                     extraId: int.tryParse(proposal['id'].toString())) ? null : () => startExtraWorkPayment(proposal),
-                icon: const Icon(Icons.payment_rounded, size: 17), label: Text(AirwayText.tr('Pay approved extra work', 'मंज़ूर अतिरिक्त काम का भुगतान करें')),
+                icon: const Icon(Icons.payment_rounded, size: 17), label: const Text('Pay approved extra work'),
               )),
             ],
           ]),
@@ -598,7 +596,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             content: Text(extraPaid
                 ? 'Your approved additional work payment has been verified.'
                 : 'AIRway has not confirmed this payment as paid yet. Refresh the order before retrying.'),
-            actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(AirwayText.tr('Done', 'हो गया')))],
+            actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done'))],
           ),
         );
         return;
@@ -654,7 +652,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     });
     loadOrder(showLoader: false);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AirwayText.tr('Payment not confirmed. If debited, check the order status before paying again.', 'भुगतान की पुष्टि नहीं हुई। राशि कटी है तो दोबारा भुगतान से पहले ऑर्डर की स्थिति देखें।'))),
+      const SnackBar(content: Text('Payment not confirmed. If debited, check the order status before paying again.')),
     );
   }
 
@@ -669,57 +667,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     );
   }
 
-
-  Future<void> _repeatReminder(Map<String, dynamic> row) async {
-    final t = AirwayText.tr;
-    final id = int.tryParse(row['booking_id'].toString());
-    if (id == null) return;
-    final reminder = row['repeat_reminder'];
-    final active = reminder is Map && reminder['state'] == 'waiting';
-    final days = await showDialog<int>(context: context, builder: (ctx) => SimpleDialog(
-      title: Text(t('Remind me to book again', 'फिर से बुक करने का रिमाइंडर')),
-      children: [
-        if (active) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 0),
-          child: Text(t('Cancel current reminder', 'मौजूदा रिमाइंडर हटाएँ'))),
-        for (final day in [30, 60, 90]) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, day),
-          child: Text(t('In $day days', '$day दिन में'))),
-      ],
-    ));
-    if (days == null || !mounted) return;
-    try {
-      await BookingApi.request('/api/v1/bookings/$id/repeat-reminder/',
-        method: days == 0 ? 'DELETE' : 'POST', data: days == 0 ? null : {'days': days});
-      if (!mounted) return;
-      await loadOrder(showLoader: false);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(days == 0
-        ? t('Reminder cancelled.', 'रिमाइंडर हटाया गया।')
-        : t('One-time reminder saved. No booking created.', 'एक बार का रिमाइंडर सेव हुआ। बुकिंग नहीं हुई।'))));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    }
-  }
-
-  Future<void> _requestReplacement(Map<String, dynamic> row) async {
-    final t = AirwayText.tr;
-    final id = int.tryParse(row['booking_id'].toString());
-    if (id == null) return;
-    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-      title: Text(t('Request replacement?', 'प्रोफ़ेशनल बदलने का अनुरोध?')),
-      content: Text(t('AIRway will review your request. Your existing booking and payment stay unchanged.', 'AIRway अनुरोध की समीक्षा करेगा। बुकिंग और भुगतान नहीं बदलेंगे।')),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Back', 'वापस'))),
-        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('Send request', 'अनुरोध भेजें'))),
-      ],
-    ));
-    if (confirmed != true || !mounted) return;
-    try {
-      await BookingApi.request('/api/v1/bookings/$id/replacement/',
-          method: 'POST', data: {'reason': 'professional_unavailable'});
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Request sent to AIRway.', 'अनुरोध AIRway को भेजा गया।'))));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    }
-  }
 
   Future<void> raiseDispute(Map<String, dynamic> row, {bool isNoShow = false}) async {
     final bookingId = int.tryParse(row['booking_id']?.toString() ?? '');
@@ -784,10 +731,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         border: Border.all(color: line),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.support_agent_rounded, color: accent, size: 17),
+        const Row(children: [
+          Icon(Icons.support_agent_rounded, color: accent, size: 17),
           SizedBox(width: 7),
-          Expanded(child: Text(AirwayText.tr('Your AIRway support reports', 'आपकी AIRway सहायता रिपोर्टें'), style: CustomerUi.title)),
+          Expanded(child: Text('Your AIRway support reports', style: CustomerUi.title)),
         ]),
         const SizedBox(height: 8),
         for (final item in items) ...[
@@ -842,10 +789,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         border: Border.all(color: const Color(0xFFDCD2FF)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.replay_circle_filled_rounded, color: accent, size: 17),
+        const Row(children: [
+          Icon(Icons.replay_circle_filled_rounded, color: accent, size: 17),
           SizedBox(width: 7),
-          Expanded(child: Text(AirwayText.tr('No-charge service recovery', 'बिना शुल्क दोबारा सेवा'), style: TextStyle(fontWeight: FontWeight.w900, color: ink, fontSize: 12))),
+          Expanded(child: Text('No-charge service recovery', style: TextStyle(fontWeight: FontWeight.w900, color: ink, fontSize: 12))),
         ]),
         const SizedBox(height: 5),
         Text('Professional: ${data['worker_name'] ?? 'AIRway Professional'}',
@@ -854,13 +801,13 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             style: const TextStyle(color: ink, fontSize: 12)),
         if (pending) ...[
           const SizedBox(height: 9),
-          Text(AirwayText.tr('AIRway has proposed a free follow-up visit. Confirm the time to schedule it.', 'AIRway ने बिना शुल्क दोबारा विज़िट का प्रस्ताव दिया है। समय की पुष्टि करें।'),
+          const Text('AIRway has proposed a free follow-up visit. Confirm the time to schedule it.',
               style: TextStyle(color: sub, fontSize: 11)),
           const SizedBox(height: 8),
           Row(children: [
             Expanded(child: OutlinedButton(
               onPressed: responding ? null : () => _respondToRework(proposalId, int.tryParse(item['id']?.toString() ?? '') ?? 0, false),
-              child: Text(AirwayText.tr('Decline', 'मना करें')),
+              child: const Text('Decline'),
             )),
             const SizedBox(width: 8),
             Expanded(child: FilledButton(
@@ -868,7 +815,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
               onPressed: responding ? null : () => _respondToRework(proposalId, int.tryParse(item['id']?.toString() ?? '') ?? 0, true),
               child: responding
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : Text(AirwayText.tr('Accept visit', 'विज़िट स्वीकार करें')),
+                  : const Text('Accept visit'),
             )),
           ]),
         ] else ...[
@@ -904,7 +851,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
                   if (mounted) await loadOrder(showLoader: false);
                 },
                 icon: const Icon(Icons.location_on_outlined, size: 16),
-                label: Text(AirwayText.tr('Track recovery visit', 'दोबारा विज़िट की स्थिति देखें')),
+                label: const Text('Track recovery visit'),
               ),
             ),
         ],
@@ -921,7 +868,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             ? 'Confirm this proposed time. AIRway will schedule the follow-up visit at no extra charge.'
             : 'Are you sure you want to decline this proposed visit?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(AirwayText.tr('Back', 'वापस'))),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Back')),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
             child: Text(accept ? 'Confirm visit' : 'Decline visit'),
@@ -1645,28 +1592,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         !paymentOnHold(order?['payments'], 'balance', groupId: id);
   }
 
-  Future<void> _bookServiceAgain(Map<String, dynamic> row, {bool sameProfessional = false}) async {
-    final snapshot = row['service'];
-    if (snapshot is! Map) return;
-    final serviceId = int.tryParse(snapshot['service_id']?.toString() ?? '');
-    if (serviceId == null) return;
-    final oldAnswers = snapshot['category_answers'];
-    final answers = <String, dynamic>{};
-    if (oldAnswers is Map) {
-      for (final entry in oldAnswers.entries) {
-        final key = entry.key.toString();
-        // Never reuse private attachments, notes or a previous preference.
-        if (!key.startsWith('_airway_')) answers[key] = entry.value;
-      }
-    }
-    if (sameProfessional) {
-      answers['_airway_repeat_booking_id'] = row['booking_id'];
-    }
-    await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
-        ServiceDetailScreen(serviceId: serviceId, initialAnswers: answers,
-          addressId: int.tryParse(order?['address_id']?.toString() ?? ''))));
-  }
-
   String _serviceName(Map<String, dynamic> row) =>
       row['service']?['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा');
 
@@ -1894,7 +1819,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     final label = needsBill ? receipts.isNotEmpty ? t('Review cash payment', 'नकद भुगतान देखें')
           : t('Check payment status', 'भुगतान की स्थिति देखें')
         : showPayment ? advanceReady
-          ? t('Review & pay advance · ₹${decimalAmount(due)}', 'अग्रिम देखें और दें · ₹${decimalAmount(due)}')
+          ? t('Review advance · ₹${decimalAmount(due)}', 'अग्रिम देखें · ₹${decimalAmount(due)}')
           : t('Review payment · ₹${decimalAmount(due)}', 'भुगतान देखें · ₹${decimalAmount(due)}')
         : payable.length == 1
           ? t('Review balance · ${rupees(payable.single['balance_due'])}', 'शेष राशि देखें · ${rupees(payable.single['balance_due'])}')
@@ -2070,9 +1995,9 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           t('Wait for confirmation before paying again.', 'दोबारा भुगतान से पहले पुष्टि का इंतज़ार करें।'), Icons.hourglass_top_rounded),
       _ when visits.any(_needsDecision) => (t('Review a request', 'अनुरोध देखें'),
           t('Check the price and details before you decide.', 'फ़ैसला लेने से पहले राशि और विवरण जाँचें।'), Icons.fact_check_outlined),
-      _ when order?['ready_for_advance'] == true => (t('Advance payment pending', 'अग्रिम भुगतान बाकी है'),
+      _ when order?['ready_for_advance'] == true => (t('Confirm your booking', 'बुकिंग पक्की करें'),
           acceptedInspectionQuote ? t('Review the initial payment for your estimate.', 'अनुमान का पहला भुगतान देखें।')
-            : t('Pay the $percent% advance online. Professional matching starts after payment is verified.', 'ऑनलाइन $percent% अग्रिम दें। भुगतान की पुष्टि के बाद प्रोफ़ेशनल की तलाश शुरू होगी।'),
+            : t('Pay the $percent% advance to start finding a professional.', 'प्रोफ़ेशनल खोजने के लिए $percent% अग्रिम दें।'),
           Icons.event_available_rounded),
       _ when order?['ready_for_legacy_payment'] == true => (t('Confirm your booking', 'बुकिंग पक्की करें'),
           t('Review the total before you pay.', 'भुगतान से पहले कुल राशि देखें।'), Icons.receipt_long_outlined),
@@ -2181,24 +2106,6 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           OutlinedButton.icon(onPressed: () => _go(0),
               icon: const Icon(Icons.lock_outline_rounded, size: 17),
               label: Text(t('View OTP in Overview', 'सारांश में OTP देखें'))),
-        if (complete && row['completion_verified'] == true && snapshot['service_id'] != null) ...[
-          const SizedBox(height: 9),
-          OutlinedButton.icon(onPressed: _busy ? null : () => _bookServiceAgain(row),
-              icon: const Icon(Icons.replay_rounded, size: 18),
-              label: Text(t('Book again', 'फिर से बुक करें'))),
-          TextButton.icon(onPressed: _busy ? null : () => _repeatReminder(row),
-              icon: const Icon(Icons.notifications_outlined, size: 18),
-              label: Text(row['repeat_reminder'] is Map && row['repeat_reminder']['state'] == 'waiting'
-                  ? t('Manage reminder', 'रिमाइंडर प्रबंधित करें') : t('Remind me later', 'बाद में याद दिलाएँ'))),
-          if (worker != null)
-            TextButton.icon(onPressed: _busy ? null : () => _bookServiceAgain(row, sameProfessional: true),
-                icon: const Icon(Icons.person_outline_rounded, size: 18),
-                label: Text(t('Request same professional', 'वही प्रोफ़ेशनल अनुरोध करें'))),
-          if (worker != null)
-            Text(t('We will try the same professional first if available. Current prices and time slots apply.',
-                'उपलब्ध होने पर पहले उसी प्रोफ़ेशनल को अनुरोध भेजेंगे। मौजूदा कीमत और समय लागू होंगे।'),
-                style: CustomerUi.detail),
-        ],
         if (complete && worker != null) ...[
           const SizedBox(height: 9),
           if (row['customer_has_rated'] == true)
@@ -2243,18 +2150,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             ],
           ),
         if (refunds.isNotEmpty) refundSection(refunds),
-        if (row['quality_policy'] is Map && (row['quality_policy']['warranty_terms']?.toString().trim().isNotEmpty ?? false))
-          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(
-            "${t('Warranty terms', 'वारंटी की शर्तें')}: ${row['quality_policy']['warranty_terms']}",
-            style: CustomerUi.detail)),
         disputeSection(row),
         if (status == 'in_progress' || complete || row['can_cancel'] == true || row['can_report_no_show'] == true)
           const Divider(height: 18, color: line),
         Wrap(spacing: 6, children: [
-          if (status == 'assigned' || (status == 'confirmed' && worker != null))
-            TextButton.icon(onPressed: _busy ? null : () => _requestReplacement(row),
-              icon: const Icon(Icons.support_agent_rounded, size: 18),
-              label: Text(t('Request replacement', 'प्रोफ़ेशनल बदलने का अनुरोध'))),
           if (status == 'in_progress' || complete || row['can_report_no_show'] == true)
             TextButton.icon(icon: const Icon(Icons.support_agent_rounded, size: 18),
               onPressed: _busy ? null : () => _edit(() => raiseDispute(row, isNoShow: noShow)),

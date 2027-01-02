@@ -51,10 +51,10 @@ class BeautyAudienceScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(0, 12, 0, 28),
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20),
             child: Text(
-            AirwayText.tr('Who are you booking for?', 'आप किसके लिए बुक कर रहे हैं?'),
+            'Who are you booking for?',
             style: TextStyle(
               color: _ink,
               fontSize: 25,
@@ -63,10 +63,10 @@ class BeautyAudienceScreen extends StatelessWidget {
           ),
           ),
           const SizedBox(height: 7),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20),
             child: Text(
-              AirwayText.tr('Choose an option to see the right salon services.', 'सही सलून सेवाएँ देखने के लिए विकल्प चुनें।'),
+              'Choose an option to see the right salon services.',
               style: TextStyle(color: _muted, height: 1.45),
             ),
           ),
@@ -83,10 +83,10 @@ class BeautyAudienceScreen extends StatelessWidget {
             const SizedBox(height: 14),
           ],
           const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20),
             child: Text(
-              AirwayText.tr('Your selection only filters the services; it does not determine your professional preference.', 'आपका चयन केवल सेवाओं को फ़िल्टर करता है; इससे प्रोफ़ेशनल की पसंद तय नहीं होती।'),
+              'Your selection only filters the services; it does not determine your professional preference.',
               textAlign: TextAlign.center,
               style: TextStyle(color: _muted, fontSize: 11, height: 1.45),
             ),

@@ -76,8 +76,8 @@ class LegalDocumentsScreen extends StatelessWidget {
           _LegalSection(
             title: t('Referral rewards', 'रेफ़रल पुरस्कार'),
             body: t(
-              'Apply the referral code before the first booking. When the new customer completes and settles payment for their first eligible OTP-verified service, the referrer gets ₹200 and the new customer gets ₹100 in AIRway wallet credit. The original charge for one service must exceed ₹500 before offers and tax. Cancelled and refunded services do not qualify. This reward is issued once per new customer.',
-              'पहली बुकिंग से पहले रेफ़रल कोड लगाएँ। नए ग्राहक की पहली योग्य सेवा पूरी होने, OTP पुष्टि और भुगतान का निपटान होने पर रेफ़र करने वाले को ₹200 और नए ग्राहक को ₹100 वॉलेट क्रेडिट मिलता है। ऑफ़र और टैक्स से पहले एक सेवा की मूल राशि ₹500 से अधिक होनी चाहिए। रद्द या रिफ़ंड हुई सेवाएँ मान्य नहीं हैं। हर नए ग्राहक के लिए पुरस्कार एक बार मिलता है।',
+              'Apply the referral code before the first booking. When the new customer completes their first eligible OTP-verified service, the referrer gets ₹200 and the new customer gets ₹100 in AIRway wallet credit. The original charge for one service must exceed ₹500 before offers and tax. Cancelled and refunded services do not qualify. This reward is issued once per new customer.',
+              'पहली बुकिंग से पहले रेफ़रल कोड लगाएँ। नए ग्राहक की पहली योग्य सेवा पूरी होने और OTP पुष्टि पर रेफ़र करने वाले को ₹200 और नए ग्राहक को ₹100 वॉलेट क्रेडिट मिलता है। ऑफ़र और टैक्स से पहले एक सेवा की मूल राशि ₹500 से अधिक होनी चाहिए। रद्द या रिफ़ंड हुई सेवाएँ मान्य नहीं हैं। हर नए ग्राहक के लिए पुरस्कार एक बार मिलता है।',
             ),
           ),
           _LegalSection(

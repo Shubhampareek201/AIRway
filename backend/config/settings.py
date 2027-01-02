@@ -141,11 +141,6 @@ DATABASES = {
     }
 }
 
-if os.environ.get("DB_SSLMODE"):
-    DATABASES["default"]["OPTIONS"] = {"sslmode": os.environ["DB_SSLMODE"]}
-    if os.environ.get("DB_SSLROOTCERT"):
-        DATABASES["default"]["OPTIONS"]["sslrootcert"] = os.environ["DB_SSLROOTCERT"]
-
 # Worker profiles may contain many service capability rows and admin inlines.
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 5000
 
@@ -185,7 +180,7 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = "/static/"
-STATIC_ROOT = Path(os.environ.get("AIRWAY_STATIC_ROOT", str(BASE_DIR / "staticfiles")))
+STATIC_ROOT = BASE_DIR / "staticfiles"
 
 
 # Email
@@ -199,7 +194,7 @@ MAILERS = {
 AUTH_USER_MODEL = "accounts.User"
 LANGUAGE_CODE = "en"
 MEDIA_URL = "/media/"
-MEDIA_ROOT = Path(os.environ.get("AIRWAY_MEDIA_ROOT", str(BASE_DIR / "media")))
+MEDIA_ROOT = BASE_DIR / "media"
 PRIVATE_UPLOAD_ROOT = Path(os.environ.get("PRIVATE_UPLOAD_ROOT", str(BASE_DIR / "private_uploads")))
 # Django REST Framework
 SIMPLE_JWT = {
@@ -230,25 +225,6 @@ SPECTACULAR_SETTINGS = {
 RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "" if AIRWAY_PRODUCTION else "rzp_test_dummy")
 # Only synthetic bank records are available in the local payment sandbox.
 WORKER_BANK_DEMO = os.environ.get("AIRWAY_DEMO_BANKS", str(DEBUG)).lower() == "true"
-# Only enable after Finance establishes an independent external verification
-# process. The public live-provider deployment gate remains unchanged.
-# Separate RazorpayX account. Disabled until finance and operations approve live setup.
-AIRWAY_X_ENABLED = os.environ.get("AIRWAY_X_ENABLED", "false").lower() == "true"
-AIRWAY_X_OPERATIONAL_APPROVED = os.environ.get("AIRWAY_X_OPERATIONAL_APPROVED", "false").lower() == "true"
-AIRWAY_X_KEY_ID = os.environ.get("AIRWAY_X_KEY_ID", "")
-AIRWAY_X_KEY_SECRET = os.environ.get("AIRWAY_X_KEY_SECRET", "")
-AIRWAY_X_SOURCE_ACCOUNT = os.environ.get("AIRWAY_X_SOURCE_ACCOUNT", "")
-AIRWAY_MANUAL_BANK_VERIFICATION = os.environ.get("AIRWAY_MANUAL_BANK_VERIFICATION", "false").lower() == "true"
-AIRWAY_WORKER_SLOT_CAPACITY = os.environ.get("AIRWAY_WORKER_SLOT_CAPACITY", "true").lower() == "true"
-# Zero means no automatic booking restriction; customer collection reminders still run.
-AIRWAY_OVERDUE_BOOKING_BLOCK_HOURS = max(0, int(os.environ.get("AIRWAY_OVERDUE_BOOKING_BLOCK_HOURS", "0")))
-# Optional conservative travel estimate; zero preserves the registered-radius and buffer rules.
-# Zero means no automatic worker subsidy or funded approval.
-AIRWAY_WORKER_PROTECTION_MONTHLY_BUDGET = os.environ.get("AIRWAY_WORKER_PROTECTION_MONTHLY_BUDGET", "0")
-AIRWAY_COMPLAINT_REVIEW_HOURS = max(1, int(os.environ.get("AIRWAY_COMPLAINT_REVIEW_HOURS", "24")))
-AIRWAY_TRAVEL_SPEED_KMH = max(0, int(os.environ.get("AIRWAY_TRAVEL_SPEED_KMH", "0")))
-AIRWAY_TRAVEL_ROUTE_FACTOR = max(1.0, float(os.environ.get("AIRWAY_TRAVEL_ROUTE_FACTOR", "1.4")))
-
 RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "" if AIRWAY_PRODUCTION else "dummy_secret")
 RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "" if AIRWAY_PRODUCTION else "dummy_webhook_secret")
 

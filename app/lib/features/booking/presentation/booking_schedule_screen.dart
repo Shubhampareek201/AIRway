@@ -77,7 +77,6 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
   String? _slotError;
   bool _femalePreferenceUnavailable = false;
   bool _updatingPreference = false;
-  bool _interestSaving = false;
   late Map<String, dynamic> _categoryAnswers;
   int _page = 0;
 
@@ -221,52 +220,6 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AirwayText.tr('Could not update preference: $e', 'पसंद अपडेट नहीं हो सकी: $e'))),
       );
-    }
-  }
-
-  Future<void> _requestAvailabilityAlert(TimeOfDay time) async {
-    if (_interestSaving || widget.excludeBookingId != null) return;
-    final t = AirwayText.tr;
-    final start = _at(time);
-    final drop = _isPickupDrop ? _at(_dropTime) : null;
-    if (!start.isAfter(DateTime.now())) return;
-    final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
-      title: Text(t('Notify me when available', 'उपलब्ध होने पर बताएँ')),
-      content: Text(t('Get an alert if this time becomes available. No booking or payment is created.',
-          'यह समय उपलब्ध होने पर सूचना मिलेगी। कोई बुकिंग या भुगतान नहीं होगा।')),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(t('Cancel', 'रद्द करें'))),
-        FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(t('Notify me', 'सूचना दें'))),
-      ],
-    ));
-    if (confirmed != true || !mounted) return;
-    setState(() => _interestSaving = true);
-    try {
-      final result = await BookingApi.request('/api/v1/bookings/availability-interests/',
-        method: 'POST', data: {
-          'service': widget.serviceId, 'address_id': widget.addressId,
-          'scheduled_at': start.toUtc().toIso8601String(), 'booking_mode': widget.bookingMode,
-          'quantity': widget.quantity, 'category_answers': _categoryAnswers,
-          if (widget.variantId != null) 'variant_id': widget.variantId,
-          if (drop != null) 'drop_scheduled_at': drop.toUtc().toIso8601String(),
-        });
-      if (!mounted) return;
-      final id = result is Map ? result['id'] : null;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(t('Availability alert requested. A slot is not reserved.', 'उपलब्धता की सूचना का अनुरोध किया। समय आरक्षित नहीं है।')),
-        action: id == null ? null : SnackBarAction(label: t('Cancel alert', 'सूचना रद्द करें'), onPressed: () async {
-          try {
-            await BookingApi.request('/api/v1/bookings/availability-interests/$id/', method: 'DELETE');
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Alert cancelled', 'सूचना रद्द हुई'))));
-          } catch (e) {
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Could not cancel alert: $e', 'सूचना रद्द नहीं हुई: $e'))));
-          }
-        }),
-      ));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Could not request alert: $e', 'सूचना का अनुरोध नहीं हो सका: $e'))));
-    } finally {
-      if (mounted) setState(() => _interestSaving = false);
     }
   }
 
@@ -443,9 +396,7 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
                         ],
                       ))),
                   if (_slotOptions.isNotEmpty) ...[
-                    Text(widget.excludeBookingId != null
-                        ? t('Crossed-out times are unavailable.', 'कटे हुए समय उपलब्ध नहीं हैं।')
-                        : t('Tap an unavailable time to request an availability alert.', 'अनुपलब्ध समय पर सूचना का अनुरोध करने के लिए टैप करें।'),
+                    Text(t('Crossed-out times are unavailable.', 'कटे हुए समय उपलब्ध नहीं हैं।'),
                         style: CustomerUi.detail),
                     const SizedBox(height: 10),
                     _slots(),
@@ -518,19 +469,16 @@ class _BookingScheduleScreenState extends State<BookingScheduleScreen> {
             for (final option in _slotOptions.where((slot) =>
                 slot.time.hour >= period.$3 && slot.time.hour < period.$4))
               Semantics(
-                selected: _selectedTime == option.time,
-                enabled: option.available || (widget.excludeBookingId == null && !_interestSaving), button: true,
+                selected: _selectedTime == option.time, enabled: option.available, button: true,
                 child: Tooltip(
                   message: option.available ? t('Available', 'उपलब्ध')
                       : option.message.isEmpty ? t('Unavailable', 'अनुपलब्ध') : option.message,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(13),
-                    onTap: _interestSaving ? null : option.available
-                        ? () => setState(() {
-                            _selectedTime = option.time;
-                            _slotError = null;
-                          })
-                        : widget.excludeBookingId == null ? () => _requestAvailabilityAlert(option.time) : null,
+                    onTap: !option.available ? null : () => setState(() {
+                      _selectedTime = option.time;
+                      _slotError = null;
+                    }),
                     child: AnimatedContainer(
                       duration: CustomerUi.motion(context),
                       width: (box.maxWidth - 10 * (columns - 1)) / columns,

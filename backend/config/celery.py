@@ -13,14 +13,6 @@ app.config_from_object('django.conf:settings', namespace='CELERY')
 app.autodiscover_tasks()
 
 app.conf.beat_schedule = {
-    'market-worker-heartbeat': {
-        'task': 'apps.bookings.tasks.market_worker_heartbeat',
-        'schedule': 60.0,
-    },
-    'marketplace-follow-ups': {
-        'task': 'apps.bookings.tasks.process_market_follow_ups',
-        'schedule': 300.0,
-    },
     'recover-booking-refund-callbacks': {
         'task': 'apps.bookings.tasks.recover_cancellation_refunds',
         'schedule': 60.0,

@@ -1,10 +1,10 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'package:airway/core/network/platform_io.dart';
+import 'dart:io';
 import 'package:airway/core/network/response_body.dart';
 
-import 'package:flutter/foundation.dart' show kReleaseMode, kIsWeb;
+import 'package:flutter/foundation.dart' show kReleaseMode;
 
 class AuthApiException implements Exception {
   const AuthApiException(this.message);
@@ -18,11 +18,9 @@ class AuthApiException implements Exception {
 class AuthApi {
   AuthApi._();
 
-  static final String baseUrl = kIsWeb ? Uri.base.origin : const String.fromEnvironment(
+  static const String baseUrl = String.fromEnvironment(
     'AIRWAY_API_BASE_URL',
-    defaultValue: bool.fromEnvironment('AIRWAY_CLOUD_TEST')
-        ? 'https://airway-pilot-vnnh.onrender.com'
-        : (kReleaseMode ? '' : 'http://192.168.1.4:8000'),
+    defaultValue: kReleaseMode ? '' : 'http://192.168.1.4:8000',
   );
 
   static Future<Map<String, dynamic>> register({

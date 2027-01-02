@@ -1,4 +1,4 @@
-import 'package:airway/core/network/platform_io.dart';
+import 'dart:io';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -61,7 +61,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
   Future<void> _choosePhoto() async {
     try {
       final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1200);
-      if (picked != null && mounted) setState(() => _photo = pickedFile(picked));
+      if (picked != null && mounted) setState(() => _photo = File(picked.path));
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(AirwayText.tr('Could not open the gallery. Try again.', 'गैलरी नहीं खुली। फिर कोशिश करें।')),
@@ -153,7 +153,7 @@ class _WorkerProfileEditScreenState extends State<WorkerProfileEditScreen> {
     final image = _photo;
     final t = AirwayText.tr;
     final previous = widget.profile.photoUrl?.trim() ?? '';
-    final ImageProvider? avatar = image != null ? pickedImage(image)
+    final ImageProvider? avatar = image != null ? FileImage(image)
         : previous.isEmpty ? null : NetworkImage(Uri.parse(AuthApi.baseUrl).resolve(previous).toString());
     return WorkerEditGuard(dirty: _dirty, saving: _saving, child: WorkerPage(
       appBar: AppBar(title: Text(t('Edit profile', 'प्रोफ़ाइल संपादित करें'))),

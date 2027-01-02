@@ -21,12 +21,7 @@ from django.contrib import admin
 from django.urls import include, path
 from apps.accounts.public import policy_page
 
-from apps.core.health import liveness, readiness, queue_health
-
 urlpatterns = [
-    path("healthz/", liveness),
-    path("readyz/", readiness),
-    path("queue-healthz/", queue_health),
     path("privacy/", policy_page, name="privacy"),
     path("delete-account/", policy_page, {"deletion": True}, name="delete-account"),
     path("control/", include("apps.workers.admin_dashboard_urls")),

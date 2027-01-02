@@ -12,24 +12,24 @@ abstract final class CustomerUi {
   static const wash = AirwayColors.primarySoft;
   static const amber = Color(0xFF865215);
   static const page = TextStyle(
-    color: ink, fontSize: 21, fontWeight: FontWeight.w800, letterSpacing: -.4,
+    color: ink, fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -.4,
   );
   static const heading = TextStyle(
-    color: ink, fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -.2,
+    color: ink, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: -.2,
   );
   static const title = TextStyle(
-    color: ink, fontSize: 15, height: 1.3, fontWeight: FontWeight.w700,
+    color: ink, fontSize: 13.5, height: 1.3, fontWeight: FontWeight.w700,
   );
-  static const detail = TextStyle(color: sub, fontSize: 13, height: 1.4);
+  static const detail = TextStyle(color: sub, fontSize: 12, height: 1.4);
   static const action = TextStyle(
-    color: accent, fontSize: 13, fontWeight: FontWeight.w700,
+    color: accent, fontSize: 12, fontWeight: FontWeight.w700,
   );
   static Duration motion(BuildContext context, [int ms = 180]) =>
       MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: ms);
 
   static ButtonStyle get primary => FilledButton.styleFrom(
     backgroundColor: accent, foregroundColor: Colors.white,
-    minimumSize: const Size(48, 48),
+    minimumSize: const Size(0, 48),
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
     textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

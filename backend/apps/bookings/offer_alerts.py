@@ -64,7 +64,7 @@ def save_alert(offer, title, body, data):
             )}
             push_data["slot_ms"] = int(offer.booking.scheduled_at.timestamp() * 1000)
             push_title = f"₹{payout} • {title}" if payout is not None else title
-            push_body = f"{body} • +{rewards} after verified completion and settlement" if rewards else body
+            push_body = f"{body} • +{rewards} after verified completion" if rewards else body
             send_push_notification(user, push_title, push_body, data=push_data, channel_id="airway_job_alerts")
 
     transaction.on_commit(send_if_current, robust=True)
@@ -77,13 +77,6 @@ def refresh_matches(bookings, offers, order, visit, now):
     slot = bookings[0].scheduled_at
     check = [offer for offer in offers
              if (offer.last_match_check_at or offer.offered_at) + ALERT_INTERVAL <= now]
-    # Short, opt-in preference window; all other eligible workers get a
-    # normal offer if the preferred professional has not accepted.
-    from .repeat_preferences import PREFERENCE_WINDOW, preferred_worker_for_rows
-    if (len(offers) == 1 and offers[0].batch_number == 1
-            and preferred_worker_for_rows(bookings) == offers[0].worker_id
-            and (offers[0].last_match_check_at or offers[0].offered_at) + PREFERENCE_WINDOW <= now):
-        check = [offers[0]]
     if not check:
         return
     eligible = set(DispatcherService.appointment_worker_ids(bookings, slot))

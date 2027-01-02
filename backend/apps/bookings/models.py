@@ -1216,11 +1216,6 @@ class BookingFollowUp(models.Model):
     class Kind(models.TextChoices):
         DISPATCH = "dispatch", "Professional needed"
         REFUND = "refund", "Cancellation refund"
-        REWARDS = "rewards", "Reward settlement"
-        COLLECTION = "collection", "Balance collection"
-        REMINDER = "reminder", "Appointment reminder"
-        DISPUTE = "dispute", "Complaint escalation"
-        REWARD_REVIEW = "reward_review", "Reward refund review"
 
     class State(models.TextChoices):
         OPEN = "open", "Open"
@@ -1251,65 +1246,3 @@ class BookingFollowUp(models.Model):
 
     def __str__(self):
         return f"Booking #{self.booking_id} · {self.get_kind_display()}"
-
-
-class AvailabilityInterest(TimeStampedModel):
-    """A customer requests one availability alert, never a paid reservation."""
-
-    class State(models.TextChoices):
-        WAITING = "waiting", "Waiting"
-        NOTIFIED = "notified", "Notified"
-        CANCELLED = "cancelled", "Cancelled"
-        EXPIRED = "expired", "Expired"
-
-    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="availability_interests")
-    service = models.ForeignKey(Service, on_delete=models.CASCADE)
-    variant = models.ForeignKey(ServiceVariant, on_delete=models.CASCADE, null=True, blank=True)
-    address = models.ForeignKey(Address, on_delete=models.CASCADE)
-    scheduled_at = models.DateTimeField()
-    drop_scheduled_at = models.DateTimeField(null=True, blank=True)
-    quantity = models.PositiveIntegerField(default=1)
-    required_gender = models.CharField(max_length=16, blank=True)
-    signature = models.CharField(max_length=64)
-    state = models.CharField(max_length=12, choices=State.choices, default=State.WAITING)
-    next_check_at = models.DateTimeField(default=timezone.now)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["customer", "signature"], name="unique_availability_interest"),
-        ]
-        indexes = [models.Index(fields=["state", "next_check_at"], name="availability_interest_due_idx")]
-
-
-class EmergencyReplacement(TimeStampedModel):
-    """One auditable request per original assignment, including group scope."""
-    class State(models.TextChoices):
-        REQUESTED = "requested", "Requested"
-        REVIEW = "review", "Operations review"
-        REOPENED = "reopened", "Reopened for matching"
-        DECLINED = "declined", "Declined"
-
-    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="emergency_replacements")
-    appointment_group = models.ForeignKey(AppointmentGroup, on_delete=models.PROTECT, null=True, blank=True)
-    original_assignment_id = models.PositiveBigIntegerField(unique=True, editable=False)
-    former_worker = models.ForeignKey("workers.WorkerProfile", on_delete=models.PROTECT)
-    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-                                     related_name="requested_emergency_replacements")
-    reason = models.CharField(max_length=40)
-    state = models.CharField(max_length=12, choices=State.choices, default=State.REQUESTED, db_index=True)
-    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-                                    related_name="reviewed_emergency_replacements")
-    review_note = models.CharField(max_length=255, blank=True)
-    assignment_snapshot = models.JSONField(default=list, blank=True, editable=False)
-
-
-class ServiceRepeatReminder(TimeStampedModel):
-    """Explicit one-time consent linked to a completed service; never a booking."""
-    class State(models.TextChoices):
-        WAITING = "waiting", "Waiting"
-        SENT = "sent", "Sent"
-        CANCELLED = "cancelled", "Cancelled"
-
-    booking = models.OneToOneField(Booking, on_delete=models.CASCADE, related_name="repeat_reminder")
-    due_at = models.DateTimeField(db_index=True)
-    state = models.CharField(max_length=12, choices=State.choices, default=State.WAITING, db_index=True)

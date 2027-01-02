@@ -146,14 +146,12 @@ class AuthNumberField extends StatelessWidget {
     return TextFormField(
       controller: controller,
       enabled: !busy,
-      autocorrect: false,
-      enableSuggestions: false,
       keyboardType: otp ? TextInputType.number : TextInputType.phone,
       autofillHints: [otp ? AutofillHints.oneTimeCode : AutofillHints.telephoneNumberNational],
       textInputAction: submit == null ? TextInputAction.next : TextInputAction.done,
       onFieldSubmitted: submit == null ? null : (_) => submit!(),
       textAlign: otp ? TextAlign.center : TextAlign.start,
-      style: otp ? const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, letterSpacing: 5) : null,
+      style: otp ? const TextStyle(fontSize: 21, fontWeight: FontWeight.w700, letterSpacing: 5) : null,
       inputFormatters: [
         FilteringTextInputFormatter.digitsOnly,
         LengthLimitingTextInputFormatter(otp ? 6 : 10),

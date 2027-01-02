@@ -110,21 +110,13 @@ class BookingDisputeListCreateView(APIView):
             grace_minutes = policy.no_show_grace_minutes if policy else 30
             no_show_report = timezone.now() >= booking.scheduled_at + timedelta(minutes=grace_minutes)
 
-        prearrival_safety = category == BookingDispute.Category.SAFETY and booking.status in (
-            Booking.Status.ASSIGNED, Booking.Status.CONFIRMED,
-        ) and BookingAssignment.objects.filter(booking=booking).exists()
-        if booking.status not in (Booking.Status.IN_PROGRESS, Booking.Status.COMPLETED) and not no_show_report and not prearrival_safety:
+        if booking.status not in (Booking.Status.IN_PROGRESS, Booking.Status.COMPLETED) and not no_show_report:
             return Response({"detail": "A service issue can be raised while work is in progress, within 7 days after completion, or as a worker no-show after the configured grace period."},
                             status=status.HTTP_400_BAD_REQUEST)
         if booking.status == Booking.Status.COMPLETED:
             completion_time = booking.completed_at or booking.updated_at
-            window = 7
-            if role == "customer" and category == BookingDispute.Category.SERVICE_QUALITY:
-                policy = (booking.pricing_snapshot or {}).get("quality_policy_v1", {})
-                if policy.get("warranty_terms"):
-                    window = max(window, int(policy.get("warranty_days") or 0))
-            if completion_time < timezone.now() - timedelta(days=window):
-                return Response({"detail": f"The {window}-day post-completion dispute window has expired."},
+            if completion_time < timezone.now() - timedelta(days=7):
+                return Response({"detail": "The 7-day post-completion dispute window has expired."},
                                 status=status.HTTP_400_BAD_REQUEST)
 
         outcome = request.data.get("requested_outcome")
@@ -160,8 +152,6 @@ class BookingDisputeListCreateView(APIView):
                     requested_outcome=outcome,
                     evidence_items=clean_evidence,
                 )
-                from .market_operations import process_dispute_sla
-                transaction.on_commit(lambda: process_dispute_sla(dispute.pk), robust=True)
                 BookingDisputeHistory.objects.create(
                     dispute=dispute,
                     from_status="",

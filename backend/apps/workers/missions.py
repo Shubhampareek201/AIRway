@@ -106,9 +106,7 @@ def award_worker_referral_reward_for_worker(worker, eligible_jobs_count, *, book
 @transaction.atomic
 def award_mission_reward_for_completed_booking(booking):
     """Award repeatable calendar-month milestones for OTP-verified completed jobs."""
-    from apps.bookings.market_operations import settled_for_reward
-
-    if not _booking_is_verified_completed(booking) or not settled_for_reward(booking):
+    if not _booking_is_verified_completed(booking):
         return None
     assignment = BookingAssignment.objects.filter(booking_id=booking.pk).first()
     if assignment is None:

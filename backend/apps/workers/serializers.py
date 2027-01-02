@@ -16,11 +16,6 @@ from .models import (
 class WorkerProfileSerializer(serializers.ModelSerializer):
     payout_bank = serializers.SerializerMethodField()
     rating_breakdown = serializers.SerializerMethodField()
-    performance = serializers.SerializerMethodField()
-
-    def get_performance(self, obj):
-        from .quality import performance
-        return performance(obj)
     photo_url = serializers.SerializerMethodField()
     services = serializers.SerializerMethodField()
     zones = serializers.SerializerMethodField()
@@ -42,7 +37,6 @@ class WorkerProfileSerializer(serializers.ModelSerializer):
             "rating_avg",
             "rating_count",
             "rating_breakdown",
-            "performance",
             "experience_years",
             "qualification",
             "equipment_details",
@@ -150,15 +144,10 @@ class WorkerDocumentSerializer(serializers.ModelSerializer):
 
 class WorkerServiceSerializer(serializers.ModelSerializer):
     service_title = serializers.CharField(source="service.title", read_only=True)
-    certification = serializers.SerializerMethodField()
-
-    def get_certification(self, obj):
-        from .quality import certification_summary
-        return certification_summary(obj)
 
     class Meta:
         model = WorkerService
-        fields = ["id", "service", "service_title", "capabilities", "capabilities_verified", "experience_years", "certification"]
+        fields = ["id", "service", "service_title", "capabilities", "capabilities_verified", "experience_years"]
 
 
 class WorkerZoneSerializer(serializers.ModelSerializer):

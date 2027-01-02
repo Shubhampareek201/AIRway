@@ -1,10 +1,9 @@
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:airway/core/localization/airway_text.dart';
 import 'package:airway/core/network/auth_api.dart';
-import 'package:airway/core/network/web_phone_auth.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/features/auth/data/google_sign_in_service.dart';
@@ -37,9 +36,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _form = GlobalKey<FormState>();
   _SignInMethod? _busy;
   bool _obscurePassword = true;
-  bool _useEmail = kIsWeb;
+  bool _useEmail = false;
   bool _submitted = false;
-  bool _showPassword = kIsWeb;
   String? _error;
 
   @override
@@ -164,131 +162,96 @@ class _LoginScreenState extends State<LoginScreen> {
     final t = AirwayText.tr;
     final compact = MediaQuery.sizeOf(context).height < 700;
     final disabled = _busy != null;
-    final phoneAvailable = !kIsWeb || WebPhoneAuth.available;
     final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
 
     return AuthPage(
       title: t('Welcome back', 'फिर से स्वागत है'),
       children: [
-        if (phoneAvailable) ...[
-          FilledButton.icon(
-            style: FilledButton.styleFrom(minimumSize: const Size(48, 56), backgroundColor: _forest, shape: shape),
-            icon: const Icon(Icons.sms_outlined),
-            onPressed: disabled ? null : () => _open(PhoneLoginScreen(initialPhone: _phoneController.text)),
-            label: Text(t('Continue with mobile OTP', 'मोबाइल OTP से आगे बढ़ें')),
-          ),
-          const SizedBox(height: 10),
-          TextButton.icon(
-            onPressed: disabled ? null : () => setState(() => _showPassword = !_showPassword),
-            icon: Icon(_showPassword ? Icons.keyboard_arrow_up : Icons.lock_outline_rounded),
-            label: Text(_showPassword ? t('Hide password sign-in', 'पासवर्ड लॉगिन छुपाएँ')
-                : t('Sign in with password', 'पासवर्ड से लॉगिन करें')),
-          ),
-        ],
-        if (_showPassword) ...[
-          _LoginTabs(
-            email: _useEmail,
-            onChange: disabled ? null : (email) {
-              if (_useEmail == email) return;
-              setState(() {
-                _useEmail = email;
-                _submitted = false;
-                _error = null;
-              });
-              if (_passwordFocus.hasFocus) _identityFocus.requestFocus();
-            },
-          ),
-          SizedBox(height: compact ? 16 : 22),
-          AutofillGroup(
-            onDisposeAction: AutofillContextAction.cancel,
-            child: Form(
-              key: _form,
-              onChanged: _clearError,
-              autovalidateMode: _submitted
-                  ? AutovalidateMode.onUserInteraction
-                  : AutovalidateMode.disabled,
-              child: Column(children: [
-                TextFormField(
-                  key: ValueKey(_useEmail),
-                  enabled: !disabled,
-                  focusNode: _identityFocus,
-                  controller: _useEmail ? _emailController : _phoneController,
-                  autocorrect: false,
-                  keyboardType: _useEmail ? TextInputType.emailAddress : TextInputType.phone,
-                  autofillHints: _useEmail
-                      ? const [AutofillHints.username, AutofillHints.email]
-                      : const [AutofillHints.telephoneNumberNational],
-                  textInputAction: TextInputAction.next,
-                  onFieldSubmitted: (_) => _passwordFocus.requestFocus(),
-                  inputFormatters: _useEmail ? null : [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(10),
-                  ],
-                  validator: _validateIdentity,
-                  decoration: InputDecoration(
-                    fillColor: Colors.white,
-                    labelText: _useEmail ? t('Email address', 'ईमेल पता') : t('Mobile number', 'मोबाइल नंबर'),
-                    prefixIcon: Icon(_useEmail ? Icons.mail_outline_rounded : Icons.phone_outlined),
-                    prefixText: _useEmail ? null : '+91  ',
-                    errorMaxLines: 3,
-                  ),
+        _LoginTabs(
+          email: _useEmail,
+          onChange: disabled ? null : (email) {
+            if (_useEmail == email) return;
+            setState(() {
+              _useEmail = email;
+              _submitted = false;
+              _error = null;
+            });
+            if (_passwordFocus.hasFocus) _identityFocus.requestFocus();
+          },
+        ),
+        SizedBox(height: compact ? 16 : 22),
+        AutofillGroup(
+          onDisposeAction: AutofillContextAction.cancel,
+          child: Form(
+            key: _form,
+            onChanged: _clearError,
+            autovalidateMode: _submitted
+                ? AutovalidateMode.onUserInteraction
+                : AutovalidateMode.disabled,
+            child: Column(children: [
+              TextFormField(
+                key: ValueKey(_useEmail),
+                enabled: !disabled,
+                focusNode: _identityFocus,
+                controller: _useEmail ? _emailController : _phoneController,
+                autocorrect: false,
+                keyboardType: _useEmail ? TextInputType.emailAddress : TextInputType.phone,
+                autofillHints: _useEmail
+                    ? const [AutofillHints.username, AutofillHints.email]
+                    : const [AutofillHints.telephoneNumberNational],
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _passwordFocus.requestFocus(),
+                inputFormatters: _useEmail ? null : [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(10),
+                ],
+                validator: _validateIdentity,
+                decoration: InputDecoration(
+                  fillColor: Colors.white,
+                  labelText: _useEmail ? t('Email address', 'ईमेल पता') : t('Mobile number', 'मोबाइल नंबर'),
+                  prefixIcon: Icon(_useEmail ? Icons.mail_outline_rounded : Icons.phone_outlined),
+                  prefixText: _useEmail ? null : '+91  ',
+                  errorMaxLines: 3,
                 ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  enabled: !disabled,
-                  controller: _passwordController,
-                  focusNode: _passwordFocus,
-                  obscureText: _obscurePassword,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  autofillHints: const [AutofillHints.password],
-                  textInputAction: TextInputAction.done,
-                  onFieldSubmitted: (_) => _signIn(_SignInMethod.password),
-                  validator: (value) => value == null || value.isEmpty
-                      ? t('Enter your password.', 'अपना पासवर्ड दर्ज करें।') : null,
-                  decoration: InputDecoration(
-                    labelText: t('Password', 'पासवर्ड'),
-                    fillColor: Colors.white,
-                    errorMaxLines: 3,
-                    prefixIcon: const Icon(Icons.lock_outline_rounded),
-                    suffixIcon: IconButton(
-                      tooltip: _obscurePassword
-                          ? t('Show password', 'पासवर्ड दिखाएँ')
-                          : t('Hide password', 'पासवर्ड छुपाएँ'),
-                      icon: Icon(_obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
-                      onPressed: disabled ? null : () => setState(() => _obscurePassword = !_obscurePassword),
-                    ),
-                  ),
-                ),
-              ]),
-            ),
-          ),
-          if (!phoneAvailable) const SizedBox(height: 20) else
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
-                onPressed: disabled ? null : () => _open(ForgotPasswordScreen(initialPhone: _phoneController.text)),
-                child: Text(t('Forgot password?', 'पासवर्ड भूल गए?')),
               ),
-            ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 56),
-              backgroundColor: _forest,
-              shape: shape,
-            ),
-            onPressed: disabled ? null : () => _signIn(_SignInMethod.password),
-            child: _busy == _SignInMethod.password
-                ? const _Progress()
-                : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Flexible(child: Text(t('Sign in', 'लॉगिन करें'),
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
-                    const SizedBox(width: 10),
-                    const Icon(Icons.arrow_forward_rounded, size: 20),
-                  ]),
+              const SizedBox(height: 16),
+              TextFormField(
+                enabled: !disabled,
+                controller: _passwordController,
+                focusNode: _passwordFocus,
+                obscureText: _obscurePassword,
+                enableSuggestions: false,
+                autocorrect: false,
+                autofillHints: const [AutofillHints.password],
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) => _signIn(_SignInMethod.password),
+                validator: (value) => value == null || value.isEmpty
+                    ? t('Enter your password.', 'अपना पासवर्ड दर्ज करें।') : null,
+                decoration: InputDecoration(
+                  labelText: t('Password', 'पासवर्ड'),
+                  fillColor: Colors.white,
+                  errorMaxLines: 3,
+                  prefixIcon: const Icon(Icons.lock_outline_rounded),
+                  suffixIcon: IconButton(
+                    tooltip: _obscurePassword
+                        ? t('Show password', 'पासवर्ड दिखाएँ')
+                        : t('Hide password', 'पासवर्ड छुपाएँ'),
+                    icon: Icon(_obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                    onPressed: disabled ? null : () => setState(() => _obscurePassword = !_obscurePassword),
+                  ),
+                ),
+              ),
+            ]),
           ),
-        ],
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
+            onPressed: disabled ? null : () => _open(ForgotPasswordScreen(initialPhone: _phoneController.text)),
+            child: Text(t('Forgot password?', 'पासवर्ड भूल गए?')),
+          ),
+        ),
         if (_error != null)
           Semantics(
             liveRegion: true,
@@ -297,49 +260,55 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
             ),
           ),
-        if (kIsWeb && !phoneAvailable)
-          Padding(
-            padding: const EdgeInsets.only(top: 20),
-            child: Text(t(
-              'Phone verification is not configured yet. Sign in with your existing AIRway email or mobile number and password.',
-              'मोबाइल सत्यापन अभी उपलब्ध नहीं है। अपने मौजूदा AIRway ईमेल या मोबाइल नंबर और पासवर्ड से लॉगिन करें।'),
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: _muted, height: 1.5, fontSize: 13)),
-          )
-        else ...[
-          Padding(
-            padding: EdgeInsets.symmetric(vertical: compact ? 14 : 22),
-            child: Row(children: [
-              const Expanded(child: Divider(color: AirwayColors.borderStrong)),
-              Flexible(
-                flex: 2,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(t('or continue with', 'या इससे जारी रखें'),
-                    textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 13)),
-                ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 56),
+            backgroundColor: _forest,
+            shape: shape,
+          ),
+          onPressed: disabled ? null : () => _signIn(_SignInMethod.password),
+          child: _busy == _SignInMethod.password
+              ? const _Progress()
+              : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Flexible(child: Text(t('Sign in', 'लॉगिन करें'),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+                  const SizedBox(width: 10),
+                  const Icon(Icons.arrow_forward_rounded, size: 20),
+                ]),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: compact ? 14 : 22),
+          child: Row(children: [
+            const Expanded(child: Divider(color: AirwayColors.borderStrong)),
+            Flexible(
+              flex: 2,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(t('or continue with', 'या इससे जारी रखें'),
+                  textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 13)),
               ),
-              const Expanded(child: Divider(color: AirwayColors.borderStrong)),
-            ]),
-          ),
-          _AlternativeMethods(
-            onGoogle: disabled ? null : () => _signIn(_SignInMethod.google),
-            signingIn: _busy == _SignInMethod.google,
-          ),
-          SizedBox(height: compact ? 8 : 18),
-          Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(t('New to AIRway?', 'AIRway पर नए हैं?'), style: const TextStyle(color: _muted)),
-              TextButton(
-                onPressed: disabled ? null : () => _open(const SignupScreen()),
-                child: Text(t('Create account', 'खाता बनाएँ'),
-                  style: const TextStyle(fontWeight: FontWeight.w800)),
-              ),
-            ],
-          ),
-        ],
+            ),
+            const Expanded(child: Divider(color: AirwayColors.borderStrong)),
+          ]),
+        ),
+        _AlternativeMethods(
+          onOtp: disabled ? null : () => _open(PhoneLoginScreen(initialPhone: _phoneController.text)),
+          onGoogle: disabled ? null : () => _signIn(_SignInMethod.google),
+          signingIn: _busy == _SignInMethod.google,
+        ),
+        SizedBox(height: compact ? 8 : 18),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(t('New to AIRway?', 'AIRway पर नए हैं?'), style: const TextStyle(color: _muted)),
+            TextButton(
+              onPressed: disabled ? null : () => _open(const SignupScreen()),
+              child: Text(t('Create account', 'खाता बनाएँ'),
+                style: const TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -425,7 +394,8 @@ class _Progress extends StatelessWidget {
 }
 
 class _AlternativeMethods extends StatelessWidget {
-  const _AlternativeMethods({required this.onGoogle, required this.signingIn});
+  const _AlternativeMethods({required this.onOtp, required this.onGoogle, required this.signingIn});
+  final VoidCallback? onOtp;
   final VoidCallback? onGoogle;
   final bool signingIn;
 
@@ -437,6 +407,12 @@ class _AlternativeMethods extends StatelessWidget {
       backgroundColor: Colors.white,
       side: const BorderSide(color: AirwayColors.borderStrong),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+    );
+    final otp = OutlinedButton.icon(
+      style: style,
+      onPressed: onOtp,
+      icon: const Icon(Icons.sms_outlined, size: 21),
+      label: Text(AirwayText.tr('SMS OTP', 'मोबाइल OTP')),
     );
     final google = OutlinedButton.icon(
       style: style,
@@ -450,7 +426,14 @@ class _AlternativeMethods extends StatelessWidget {
       ),
       label: const Text('Google'),
     );
-    return SizedBox(width: double.infinity, child: google);
+    return LayoutBuilder(builder: (context, bounds) {
+      if (bounds.maxWidth < 292 || MediaQuery.textScalerOf(context).scale(15) > 18) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          otp, const SizedBox(height: 10), google,
+        ]);
+      }
+      return Row(children: [Expanded(child: otp), const SizedBox(width: 12), Expanded(child: google)]);
+    });
   }
 }
 

@@ -345,10 +345,6 @@ def create_weekly_worker_settlements(earning_ids, created_by=None):
         if not rows:
             continue
 
-        if batch is not None:
-            from .live_payouts import has_attempt
-            if has_attempt("weekly", batch.pk):
-                raise ValidationError("This weekly batch is locked by a provider payout. Wait for finance reconciliation.")
         if batch is None:
             batch = WorkerPayoutSettlement.objects.create(
                 worker_id=worker_id,
@@ -375,7 +371,7 @@ def create_weekly_worker_settlements(earning_ids, created_by=None):
 
 
 @transaction.atomic
-def mark_worker_payout_settlement_paid(settlement_id, payout_reference, paid_by, *, provider_attempt_id=None):
+def mark_worker_payout_settlement_paid(settlement_id, payout_reference, paid_by):
     """Settle every earning in a weekly batch atomically; retries with the same ref are safe."""
     reference = str(payout_reference or "").strip()
     if not reference:
@@ -386,8 +382,6 @@ def mark_worker_payout_settlement_paid(settlement_id, payout_reference, paid_by,
     ).values_list("worker_id", flat=True).get()
     WorkerProfile.objects.select_for_update().get(pk=worker_id)
     batch = WorkerPayoutSettlement.objects.select_for_update().get(pk=settlement_id)
-    from .live_payouts import guard_manual
-    guard_manual("weekly", batch.pk, provider_attempt_id=provider_attempt_id, reference=reference)
     if batch.status == WorkerPayoutSettlement.Status.PAID:
         if batch.payout_reference == reference:
             return batch
@@ -550,7 +544,7 @@ def create_worker_withdrawal_request(worker_id, *, bank_version=None, expected_a
 
 
 @transaction.atomic
-def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by, *, provider_attempt_id=None):
+def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by):
     """Record a manual bank/UPI transfer and settle the reserved earnings atomically."""
     reference = str(payout_reference or "").strip()
     if not reference:
@@ -561,8 +555,6 @@ def mark_worker_withdrawal_paid(withdrawal_id, payout_reference, paid_by, *, pro
     ).values_list("worker_id", flat=True).get()
     WorkerProfile.objects.select_for_update().get(pk=worker_id)
     withdrawal = WorkerWithdrawalRequest.objects.select_for_update().get(pk=withdrawal_id)
-    from .live_payouts import guard_manual
-    guard_manual("earnings", withdrawal.pk, provider_attempt_id=provider_attempt_id, reference=reference)
     if withdrawal.status == WorkerWithdrawalRequest.Status.PAID:
         if withdrawal.payout_reference == reference:
             return withdrawal
@@ -650,8 +642,6 @@ def reject_worker_withdrawal_request(withdrawal_id, admin_note, reviewed_by):
     ).values_list("worker_id", flat=True).get()
     WorkerProfile.objects.select_for_update().get(pk=worker_id)
     withdrawal = WorkerWithdrawalRequest.objects.select_for_update().get(pk=withdrawal_id)
-    from .live_payouts import guard_manual
-    guard_manual("earnings", withdrawal.pk)
     if withdrawal.status == WorkerWithdrawalRequest.Status.REJECTED:
         return withdrawal
     if withdrawal.status != WorkerWithdrawalRequest.Status.PENDING:
@@ -811,9 +801,7 @@ def sync_worker_earning(booking_id, payment_id):
         snapshot = booking.pricing_snapshot or {}
         gross = Decimal(str(snapshot.get("subtotal", snapshot.get("total", "0.00"))))
 
-    from .protection import apply_customer_settlement
-    protected_earning = apply_customer_settlement(booking, payment)
-    service_earning = protected_earning or _upsert_worker_earning(
+    service_earning = _upsert_worker_earning(
         booking,
         worker,
         payment,

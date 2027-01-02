@@ -1,4 +1,3 @@
-import 'package:airway/core/localization/airway_text.dart';
 import 'package:flutter/material.dart';
 import 'package:airway/features/worker/presentation/worker_money.dart';
 
@@ -84,20 +83,20 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(AirwayText.tr('Add to this visit', 'इसी विज़िट में काम जोड़ें'), style: theme.textTheme.titleLarge),
+                Text('Add to this visit', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 6),
-                Text(
-                  AirwayText.tr('Only include related work you can do on this visit. Wait for approval before starting.', 'केवल इसी विज़िट में किए जा सकने वाले संबंधित काम जोड़ें। शुरू करने से पहले मंज़ूरी का इंतज़ार करें।'),
+                const Text(
+                  'Only include related work you can do on this visit. Wait for approval before starting.',
                 ),
                 TextFormField(
-                  decoration: InputDecoration(
-                    labelText: AirwayText.tr('Why is it needed?', 'इसकी ज़रूरत क्यों है?'),
+                  decoration: const InputDecoration(
+                    labelText: 'Why is it needed?',
                   ),
                   maxLength: 500,
                   textInputAction: TextInputAction.next,
                   onChanged: (v) => _reason = v.trim(),
                   validator: (_) =>
-                      _reason.isEmpty ? AirwayText.tr('Explain the change', 'बदलाव का कारण बताएँ') : null,
+                      _reason.isEmpty ? 'Explain the change' : null,
                 ),
                 for (final line in _lines)
                   Padding(
@@ -109,21 +108,21 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                           children: [
                             Expanded(
                               child: TextFormField(
-                                decoration: InputDecoration(
-                                  labelText: AirwayText.tr('Additional service', 'अतिरिक्त सेवा'),
+                                decoration: const InputDecoration(
+                                  labelText: 'Additional service',
                                   counterText: '',
                                 ),
                                 maxLength: 250,
                                 textInputAction: TextInputAction.next,
                                 onChanged: (v) => line.name = v.trim(),
                                 validator: (_) => line.name.isEmpty
-                                    ? AirwayText.tr('Name the service', 'सेवा का नाम लिखें')
+                                    ? 'Name the service'
                                     : null,
                               ),
                             ),
                             if (_lines.length > 1)
                               IconButton(
-                                tooltip: AirwayText.tr('Remove service', 'सेवा हटाएँ'),
+                                tooltip: 'Remove service',
                                 onPressed: () =>
                                     setState(() => _lines.remove(line)),
                                 icon: const Icon(Icons.remove_circle_outline),
@@ -136,8 +135,8 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                             Expanded(
                               child: TextFormField(
                                 initialValue: line.quantity,
-                                decoration: InputDecoration(
-                                  labelText: AirwayText.tr('Quantity', 'मात्रा'),
+                                decoration: const InputDecoration(
+                                  labelText: 'Quantity',
                                 ),
                                 keyboardType: TextInputType.number,
                                 textInputAction: TextInputAction.next,
@@ -145,7 +144,7 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                                     setState(() => line.quantity = v.trim()),
                                 validator: (_) =>
                                     (line.count ?? 0) < 1 || line.count! > 100
-                                    ? AirwayText.tr('Use 1–100', '1–100 के बीच मात्रा लिखें')
+                                    ? 'Use 1–100'
                                     : null,
                               ),
                             ),
@@ -153,8 +152,8 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                             Expanded(
                               flex: 2,
                               child: TextFormField(
-                                decoration: InputDecoration(
-                                  labelText: AirwayText.tr('Unit price (₹)', 'प्रति इकाई कीमत (₹)'),
+                                decoration: const InputDecoration(
+                                  labelText: 'Unit price (₹)',
                                 ),
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
@@ -163,7 +162,7 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                                 onChanged: (v) =>
                                     setState(() => line.price = v.trim()),
                                 validator: (_) => (line.pricePaise ?? 0) <= 0
-                                    ? AirwayText.tr('Use a price like 99.50', '99.50 जैसी कीमत लिखें')
+                                    ? 'Use a price like 99.50'
                                     : null,
                               ),
                             ),
@@ -186,13 +185,13 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                     child: TextButton.icon(
                       onPressed: () => setState(() => _lines.add(_Line())),
                       icon: const Icon(Icons.add),
-                      label: Text(AirwayText.tr('Another service', 'और सेवा जोड़ें')),
+                      label: const Text('Another service'),
                     ),
                   ),
                 TextFormField(
                   key: const ValueKey('visit-minutes'),
-                  decoration: InputDecoration(
-                    labelText: AirwayText.tr('Extra minutes (optional)', 'अतिरिक्त मिनट (वैकल्पिक)'),
+                  decoration: const InputDecoration(
+                    labelText: 'Extra minutes (optional)',
                   ),
                   keyboardType: TextInputType.number,
                   onChanged: (v) => _minutes = v.trim(),
@@ -201,22 +200,22 @@ class _ExtraServiceSheetState extends State<ExtraServiceSheet> {
                           (RegExp(r'^[0-9]{1,3}$').hasMatch(_minutes) &&
                               int.parse(_minutes) <= 600)
                       ? null
-                      : AirwayText.tr('Use 0–600 minutes', '0–600 मिनट लिखें'),
+                      : 'Use 0–600 minutes',
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  AirwayText.tr('Before tax  ·  ${workerMoney(_subtotal)}', 'कर से पहले  ·  ${workerMoney(_subtotal)}'),
+                  'Before tax  ·  ${workerMoney(_subtotal)}',
                   style: theme.textTheme.titleMedium,
                 ),
                 Text(
                   _subtotal > 100000000
-                      ? AirwayText.tr('Reduce the subtotal to ₹10,00,000 or less.', 'उप-योग ₹10,00,000 या उससे कम करें।')
-                      : AirwayText.tr('The customer will see any applicable tax before approval.', 'मंज़ूरी से पहले ग्राहक को लागू कर दिखेगा।'),
+                      ? 'Reduce the subtotal to ₹10,00,000 or less.'
+                      : 'The customer will see any applicable tax before approval.',
                 ),
                 const SizedBox(height: 14),
                 FilledButton(
                   onPressed: _submit,
-                  child: Text(AirwayText.tr('Send for approval', 'मंज़ूरी के लिए भेजें')),
+                  child: const Text('Send for approval'),
                 ),
               ],
             ),

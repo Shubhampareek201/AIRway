@@ -1,6 +1,5 @@
-import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'dart:async';
-import 'package:airway/core/network/platform_io.dart';
+import 'dart:io';
 import 'offer_highlights.dart';
 import 'job_schedule.dart';
 
@@ -60,7 +59,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _jobClock.resume();
-    _cashUpdates = PushNotificationService.messages.listen((message) {
+    _cashUpdates = FirebaseMessaging.onMessage.listen((message) {
       final job = _jobDetail;
       if (mounted && job != null && message.data['notification_kind'] == 'worker_visit_cancelled' &&
           message.data['assignment_id']?.toString() == job.assignmentId.toString()) {
@@ -188,18 +187,18 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     if (!await Geolocator.isLocationServiceEnabled()) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AirwayText.tr('Turn on device location to share your live route.', 'लाइव लोकेशन साझा करने के लिए डिवाइस की लोकेशन चालू करें।'))),
+          const SnackBar(content: Text('Turn on device location to share your live route.')),
         );
       }
       return false;
     }
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
       final settings = await FirebaseMessaging.instance.getNotificationSettings();
       if (settings.authorizationStatus != AuthorizationStatus.authorized) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(AirwayText.tr('Allow notifications for the live location indicator. You can work without sharing.', 'लाइव लोकेशन संकेत के लिए नोटिफ़िकेशन की अनुमति दें। बिना लोकेशन साझा किए भी काम कर सकते हैं।')),
-            action: SnackBarAction(label: AirwayText.tr('Settings', 'सेटिंग्स'), onPressed: () {
+            content: const Text('Allow notifications for the live location indicator. You can work without sharing.'),
+            action: SnackBarAction(label: 'Settings', onPressed: () {
               Geolocator.openAppSettings();
             }),
           ));
@@ -215,8 +214,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(AirwayText.tr('Location access is off. You can still complete this job.', 'लोकेशन की अनुमति बंद है। फिर भी काम पूरा कर सकते हैं।')),
-            action: SnackBarAction(label: AirwayText.tr('Settings', 'सेटिंग्स'), onPressed: () {
+            content: const Text('Location access is off. You can still complete this job.'),
+            action: SnackBarAction(label: 'Settings', onPressed: () {
               Geolocator.openAppSettings();
             }),
           ),
@@ -251,7 +250,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         return;
       }
       late final LocationSettings settings;
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (defaultTargetPlatform == TargetPlatform.android) {
         settings = AndroidSettings(
           accuracy: LocationAccuracy.high,
           distanceFilter: 10,
@@ -264,7 +263,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             setOngoing: true,
           ),
         );
-      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      } else if (defaultTargetPlatform == TargetPlatform.iOS) {
         settings = AppleSettings(
           accuracy: LocationAccuracy.best,
           activityType: ActivityType.automotiveNavigation,
@@ -525,11 +524,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: Text(AirwayText.tr('Withdraw this proposal?', 'यह प्रस्ताव वापस लें?')),
-        content: Text(AirwayText.tr('The original visit stays booked. You can send a corrected quote.', 'मूल विज़िट बुक रहेगी। सुधारा हुआ अनुमान भेज सकते हैं।')),
+        title: const Text('Withdraw this proposal?'),
+        content: const Text('The original visit stays booked. You can send a corrected quote.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(AirwayText.tr('Keep', 'रखें'))),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(AirwayText.tr('Withdraw', 'वापस लें'))),
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Keep')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Withdraw')),
         ],
       ),
     );
@@ -539,8 +538,8 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       await WorkerApi.withdrawExtraWork(bookingId, proposalId);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(AirwayText.tr('Could not withdraw. Check the latest customer decision.', 'प्रस्ताव वापस नहीं हुआ। ग्राहक का नया निर्णय देखें।')),
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not withdraw. Check the latest customer decision.'),
         ));
       }
     } finally {
@@ -606,13 +605,13 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               DropdownButtonFormField<String>(
                 value: category,
                 decoration: InputDecoration(labelText: AirwayText.tr('Concern type', 'समस्या का प्रकार')),
-                items: [
-                  DropdownMenuItem(value: 'service_quality', child: Text(AirwayText.tr('Service quality', 'सेवा की गुणवत्ता'))),
-                  DropdownMenuItem(value: 'damage', child: Text(AirwayText.tr('Property damage', 'संपत्ति को नुकसान'))),
-                  DropdownMenuItem(value: 'payment', child: Text(AirwayText.tr('Payment', 'भुगतान'))),
-                  DropdownMenuItem(value: 'customer_conduct', child: Text(AirwayText.tr('Customer conduct', 'ग्राहक का व्यवहार'))),
-                  DropdownMenuItem(value: 'safety', child: Text(AirwayText.tr('Safety concern', 'सुरक्षा संबंधी समस्या'))),
-                  DropdownMenuItem(value: 'other', child: Text(AirwayText.tr('Other', 'अन्य'))),
+                items: const [
+                  DropdownMenuItem(value: 'service_quality', child: Text('Service quality')),
+                  DropdownMenuItem(value: 'damage', child: Text('Property damage')),
+                  DropdownMenuItem(value: 'payment', child: Text('Payment')),
+                  DropdownMenuItem(value: 'customer_conduct', child: Text('Customer conduct')),
+                  DropdownMenuItem(value: 'safety', child: Text('Safety concern')),
+                  DropdownMenuItem(value: 'other', child: Text('Other')),
                 ],
                 onChanged: (value) => setDialogState(() => category = value ?? category),
               ),
@@ -620,11 +619,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               DropdownButtonFormField<String>(
                 value: outcome,
                 decoration: InputDecoration(labelText: AirwayText.tr('Support needed', 'किस सहायता की ज़रूरत है?')),
-                items: [
-                  DropdownMenuItem(value: 'investigation', child: Text(AirwayText.tr('Investigation', 'जाँच'))),
-                  DropdownMenuItem(value: 'rework', child: Text(AirwayText.tr('Service recovery', 'दोबारा सेवा'))),
-                  DropdownMenuItem(value: 'refund_review', child: Text(AirwayText.tr('Payment review', 'भुगतान की समीक्षा'))),
-                  DropdownMenuItem(value: 'other', child: Text(AirwayText.tr('Other', 'अन्य'))),
+                items: const [
+                  DropdownMenuItem(value: 'investigation', child: Text('Investigation')),
+                  DropdownMenuItem(value: 'rework', child: Text('Service recovery')),
+                  DropdownMenuItem(value: 'refund_review', child: Text('Payment review')),
+                  DropdownMenuItem(value: 'other', child: Text('Other')),
                 ],
                 onChanged: (value) => setDialogState(() => outcome = value ?? outcome),
               ),
@@ -648,7 +647,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                       imageQuality: 85,
                     );
                     if (picked != null) {
-                      setDialogState(() => evidencePhoto = pickedFile(picked));
+                      setDialogState(() => evidencePhoto = File(picked.path));
                     }
                   },
                   icon: const Icon(Icons.add_photo_alternate_outlined),
@@ -868,31 +867,10 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     );
   }
 
-  Future<void> _requestEmergencyReplacement(WorkerAssignmentDetail job) async {
-    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-      title: Text(AirwayText.tr('Request emergency replacement?', 'आपातकालीन बदलने का अनुरोध?')),
-      content: Text(AirwayText.tr('AIRway will review your request. The visit remains assigned until operations confirms a replacement.', 'AIRway अनुरोध की समीक्षा करेगा। पुष्टि तक सेवा आपके नाम रहेगी।')),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(AirwayText.tr('Back', 'वापस'))),
-        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(AirwayText.tr('Send request', 'अनुरोध भेजें'))),
-      ],
-    ));
-    if (confirmed != true || !mounted) return;
-    try {
-      await BookingApi.request('/api/v1/bookings/${job.bookingId}/replacement/',
-          method: 'POST', data: {'reason': 'worker_emergency'});
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Request sent to AIRway operations.', 'अनुरोध AIRway को भेजा गया।'))));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    }
-  }
-
   Widget _buildDisputeCard(WorkerAssignmentDetail job) {
     final canReport = job.status == BookingStatus.inProgress ||
         job.status == BookingStatus.completed;
-    final canReplace = job.status == BookingStatus.assigned || job.status == BookingStatus.confirmed;
-    if (!canReport && !canReplace) return const SizedBox.shrink();
+    if (!canReport) return const SizedBox.shrink();
     return Card(
       color: Colors.white,
       elevation: 0,
@@ -917,15 +895,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             'सुरक्षा, व्यवहार, भुगतान या सेवा से जुड़ी समस्या होने पर AIRway सपोर्ट को रिपोर्ट करें।',
           ), style: const TextStyle(color: WorkerLook.muted, fontSize: 13)),
           const SizedBox(height: 10),
-          if (canReplace) SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: _isActionInProgress ? null : () => _requestEmergencyReplacement(job),
-              icon: const Icon(Icons.support_agent_rounded),
-              label: Text(AirwayText.tr('Request emergency replacement', 'आपातकालीन बदलने का अनुरोध')),
-            ),
-          ),
-          if (canReport) SizedBox(
+          SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
               onPressed: _isActionInProgress ? null : () => _raiseJobDispute(job),
@@ -963,23 +933,22 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               child: const Icon(Icons.add_task_rounded, color: Color(0xFF315C46), size: 19),
             ),
             const SizedBox(width: 9),
-            Expanded(child: Text(
-              AirwayText.tr('Additional work', 'अतिरिक्त काम'),
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+            const Expanded(child: Text(
+              'Additional work',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
             )),
           ]),
           if (canPropose) ...[
             const SizedBox(height: 7),
-            Text(
-              AirwayText.tr('If the customer needs work beyond the booked service, send a priced request. Do not start or charge for it until the customer approves.',
-                  'ग्राहक को बुक सेवा से अधिक काम चाहिए तो कीमत के साथ अनुरोध भेजें। ग्राहक की मंज़ूरी से पहले काम शुरू न करें और शुल्क न लें।'),
-              style: const TextStyle(color: WorkerLook.muted, fontSize: 13),
+            const Text(
+              'If the customer needs work beyond the booked service, send a priced request. Do not start or charge for it until the customer approves.',
+              style: TextStyle(color: WorkerLook.muted, fontSize: 13),
             ),
           ],
           if (job.extraWorkRequests.isNotEmpty) ...[
             const SizedBox(height: 14),
             const Divider(),
-            Text(AirwayText.tr('Request history', 'अनुरोध का इतिहास'), style: TextStyle(fontWeight: FontWeight.w700)),
+            const Text('Request history', style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             ...job.extraWorkRequests.map((request) {
               final status = request['status']?.toString() ?? 'pending_customer';
@@ -1072,14 +1041,14 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                           ),
                         ),
                       if (status == 'approved' && workerPaise(request['worker_payout_amount']) != null)
-                        Text(AirwayText.tr('Your share after settlement · ${workerMoney(workerPaise(request['worker_payout_amount']))}', 'सेटलमेंट के बाद आपकी कमाई · ${workerMoney(workerPaise(request['worker_payout_amount']))}'),
+                        Text('Your share after settlement · ${workerMoney(workerPaise(request['worker_payout_amount']))}',
                           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                       if (job.status == BookingStatus.inProgress && status == 'pending_customer' && request['id'] is int)
                         TextButton.icon(
                           onPressed: _isActionInProgress ? null
                               : () => _withdrawExtraWork(job.bookingId, request['id'] as int),
                           icon: const Icon(Icons.undo_rounded, size: 17),
-                          label: Text(AirwayText.tr('Withdraw proposal', 'प्रस्ताव वापस लें')),
+                          label: const Text('Withdraw proposal'),
                         ),
                       if (paymentLabel.isNotEmpty)
                         Padding(
@@ -1089,7 +1058,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                       if ((request['customer_response_note']?.toString() ?? '').isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
-                          child: Text(AirwayText.tr('Customer note: ${request['customer_response_note']}', 'ग्राहक का संदेश: ${request['customer_response_note']}')),
+                          child: Text('Customer note: ${request['customer_response_note']}'),
                         ),
                     ],
                   ),
@@ -1102,7 +1071,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             SizedBox(width: double.infinity, child: FilledButton.icon(
               onPressed: _isActionInProgress ? null : _proposeExtraWork,
               icon: const Icon(Icons.add_task_rounded),
-              label: Text(AirwayText.tr('Add a service', 'सेवा जोड़ें')),
+              label: const Text('Add a service'),
             )),
           ],
         ]),
@@ -1286,8 +1255,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     final active = job.status == BookingStatus.inProgress;
     final completed = job.status == BookingStatus.completed;
     final pinned = ((waiting && !showOtp) || active) &&
-        MediaQuery.sizeOf(context).height >= 440 && MediaQuery.viewInsetsOf(context).bottom == 0 &&
-        MediaQuery.textScalerOf(context).scale(14) <= 21;
+        MediaQuery.sizeOf(context).height >= 440 && MediaQuery.viewInsetsOf(context).bottom == 0;
     final t = AirwayText.tr;
     return WorkerPage(
       appBar: AppBar(title: Text('${t('Job', 'काम')} #${job.bookingId}')),
@@ -1300,7 +1268,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
           children: [
             _jobProgress(job),
-            if (waiting || active) _nextJobStep(job, showOtp: showOtp, active: active),
             if (showOtp)
               Card(child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 16, 14, 6),
@@ -1316,7 +1283,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             if (completed) _buildPaymentInfo(job),
             if (active) ...[
               _buildQuoteCard(job),
-              _buildExtraWorkCard(job),
               _buildEvidenceCard(job),
             ],
             if (!pinned && !showOtp && (waiting || active)) _buildActions(job),
@@ -1329,7 +1295,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             else ...[
               _buildScheduleInfo(job),
               _buildCustomerInfo(job),
-              _buildServiceInfo(job),
             ],
             if (_canShareLocation(job))
               Container(
@@ -1388,10 +1353,11 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                   ],
                 ),
               ),
+            if (!completed) _buildServiceInfo(job),
             _buildAssignmentInfo(job),
             if (!completed) _buildPaymentInfo(job),
             if (!active) _buildQuoteCard(job),
-            if (!active) _buildExtraWorkCard(job),
+            _buildExtraWorkCard(job),
             if (!active) _buildEvidenceCard(job),
             _buildDisputeCard(job),
             _buildReworkCaseCard(job),
@@ -1399,49 +1365,6 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             if (!waiting && !active) _buildActions(job),
           ],
         ),
-      ),
-    );
-  }
-
-  // Guidance reflects the very same stage and completion conditions as
-  // _buildActions. It does not grant permission or change job transitions.
-  Widget _nextJobStep(WorkerAssignmentDetail job, {required bool showOtp, required bool active}) {
-    final t = AirwayText.tr;
-    final hold = active ? extraWorkHold(job.extraWorkRequests) : null;
-    final hasAfterPhoto = job.workEvidence.any((row) => row['stage'] == 'after');
-    final (icon, title, detail) = switch (true) {
-      _ when showOtp => (Icons.lock_outline_rounded, t('Verify start OTP', 'शुरू करने का OTP जाँचें'),
-          t('Ask the customer for the start OTP and follow the verification steps below.',
-              'ग्राहक से शुरू करने का OTP लें और नीचे दिए गए पुष्टि के चरण पूरे करें।')),
-      _ when !active => (Icons.location_on_outlined, t('Travel to the appointment', 'अपॉइंटमेंट पर पहुँचें'),
-          t('Check the address, time and work details. Mark arrival only when you reach the customer.',
-              'पता, समय और काम की जानकारी देखें। ग्राहक के पास पहुँचने पर ही आगमन दर्ज करें।')),
-      _ when hold != null => (Icons.pending_actions_outlined, t('Extra work pending', 'अतिरिक्त काम लंबित'),
-          hold == 'Waiting for customer approval'
-              ? t('Waiting for customer approval', 'ग्राहक की मंज़ूरी का इंतज़ार है')
-              : t('Waiting for online payment', 'ऑनलाइन भुगतान का इंतज़ार है')),
-      _ when hasAfterPhoto => (Icons.verified_outlined, t('Verify completion', 'काम पूरा होने की पुष्टि करें'),
-          t('Review the finished work with the customer. Follow any pending estimate or approval steps before requesting the completion OTP.',
-              'ग्राहक के साथ पूरा काम जाँचें। समाप्ति OTP माँगने से पहले लंबित अनुमान या मंज़ूरी के चरण पूरे करें।')),
-      _ => (Icons.add_a_photo_outlined, t('Complete the agreed work', 'मंज़ूर काम पूरा करें'),
-          t('Review any estimate or extra work requests. Add the completion photo when the work is done.',
-              'अनुमान या अतिरिक्त काम के अनुरोध देखें। काम पूरा होने पर फ़ोटो जोड़ें।')),
-    };
-    return Card(
-      color: WorkerLook.soft,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          WorkerIcon(icon),
-          const SizedBox(width: 10),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(t('Next step', 'अगला कदम'), style: WorkerLook.small),
-            const SizedBox(height: 3),
-            Text(title, style: WorkerLook.heading),
-            const SizedBox(height: 4),
-            Text(detail, style: WorkerLook.small),
-          ])),
-        ]),
       ),
     );
   }
@@ -1493,7 +1416,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                     ),
                     const SizedBox(height: 6),
                     Semantics(selected: i == stage, child: Text(labels[i], textAlign: TextAlign.center,
-                        style: WorkerLook.small.copyWith(fontSize: 12,
+                        style: WorkerLook.small.copyWith(fontSize: 11,
                             color: i <= stage ? WorkerLook.green : WorkerLook.muted,
                             fontWeight: i == stage ? FontWeight.w700 : FontWeight.w400))),
                   ]),
@@ -1505,7 +1428,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
           if (stage != 3 && job.workerPayout != null) ...[
             const Divider(height: 22),
             JobPay(job.workerPayout!.toStringAsFixed(2),
-              label: t('Estimated service earnings', 'सेवा की अनुमानित कमाई'), rewards: job.eligibleRewardJobs),
+              label: t('Estimated pay', 'अनुमानित कमाई'), rewards: job.eligibleRewardJobs),
           ],
         ],
       ]),
@@ -1823,8 +1746,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               ],
               if (quote['worker_payout_amount'] != null) ...[
                 const SizedBox(height: 6),
-                Text(AirwayText.tr('Estimated service earnings: ${workerMoney(workerPaise(quote['worker_payout_amount']))}',
-                    'सेवा की अनुमानित कमाई: ${workerMoney(workerPaise(quote['worker_payout_amount']))}'),
+                Text('Your configured earning: ₹${quote['worker_payout_amount']}',
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
               ],
               if (quoteStatus == 'accepted' && quote['repair_payment_status'] != 'paid') ...[
@@ -1847,7 +1769,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
               ],
               if (quoteStatus == 'rejected' && quote['customer_response_note']?.toString().isNotEmpty == true) ...[
                 const SizedBox(height: 8),
-                Text(AirwayText.tr('Customer feedback: ${quote['customer_response_note']}', 'ग्राहक की प्रतिक्रिया: ${quote['customer_response_note']}'),
+                Text('Customer feedback: ${quote['customer_response_note']}',
                     style: const TextStyle(color: Colors.deepOrange, fontSize: 12)),
               ],
             ],
@@ -2090,7 +2012,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       await WorkerApi.uploadJobEvidence(
         job.assignmentId,
         stage: stage,
-        photo: pickedFile(picked),
+        photo: File(picked.path),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -2138,10 +2060,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         return OutlinedButton.icon(
           onPressed: _isActionInProgress ? null : _loadAssignedJob,
           icon: const Icon(Icons.refresh, semanticLabel: 'Refresh'),
-          label: Text(hold == 'Waiting for customer approval'
-              ? AirwayText.tr('Waiting for customer approval', 'ग्राहक की मंज़ूरी का इंतज़ार है')
-              : AirwayText.tr('Waiting for online payment', 'ऑनलाइन भुगतान का इंतज़ार है'),
-              textAlign: TextAlign.center),
+          label: Text(hold, textAlign: TextAlign.center),
         );
       }
       final ready = job.workEvidence.any((row) => row['stage'] == 'after');

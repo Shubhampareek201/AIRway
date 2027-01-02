@@ -134,16 +134,12 @@ class DispatcherService:
         already_offered = set(existing.filter(
             status__in=(WorkerOffer.Status.DECLINED, WorkerOffer.Status.EXPIRED)
         ).values_list("worker_id", flat=True))
-        from .emergency_replacement import excluded_workers
-        already_offered |= excluded_workers([booking])
         candidates = [worker for worker in candidates if worker.pk not in already_offered]
         # Launch policy: offer every currently eligible professional at once.
         # Eligibility already enforces the exact requested service, radius, schedule,
         # worker approval, leave and booking-conflict constraints.
         # Skill breadth is not a reason to hide an otherwise qualified worker.
         # Keep explicit batch_size support for controlled internal dispatches.
-        from .repeat_preferences import initial_preferred_candidates
-        candidates = initial_preferred_candidates([booking], candidates, first_offer=not existing.exists())
         if batch_size is not None:
             candidates = candidates[:max(int(batch_size), 0)]
         if not candidates:
@@ -165,7 +161,6 @@ class DispatcherService:
         from apps.workers.eligibility import required_worker_gender_for_booking
         from apps.availability.models import WorkerBlockedSlot
         from apps.bookings.services import _intervals_overlap
-        from .travel import travel_conflict
 
         if not scheduled_at or scheduled_at <= timezone.now():
             return []
@@ -253,15 +248,13 @@ class DispatcherService:
                 if any(
                     _intervals_overlap((start_at, end_at), current)
                     for current in occupied
-                ) or travel_conflict([(start_at, end_at)], bookings[0].address, occupied, existing.address):
+                ):
                     conflict = True
                     break
             if not conflict:
                 eligible_ids.append(worker.pk)
 
-        from .emergency_replacement import excluded_workers
-        excluded = excluded_workers(bookings)
-        return [pk for pk in eligible_ids if pk not in excluded]
+        return eligible_ids
 
     @classmethod
     @transaction.atomic
@@ -341,8 +334,6 @@ class DispatcherService:
             return []
 
         existing = WorkerOffer.objects.filter(appointment_group=group)
-        from .repeat_preferences import initial_preferred_candidates
-        candidates = initial_preferred_candidates(bookings, candidates, first_offer=not existing.exists())
         batch_number = (existing.aggregate(value=Max("batch_number"))["value"] or 0) + 1
         return cls._create_offers(
             booking=bookings[0],
@@ -737,7 +728,6 @@ class DispatcherService:
         from apps.availability.models import WorkerBlockedSlot
         from apps.bookings.models import Booking, BookingAssignment
         from apps.bookings.services import _booking_intervals, _intervals_overlap
-        from .travel import travel_conflict
 
         if not scheduled_at or not address:
             return WorkerProfile.objects.none()
@@ -813,7 +803,7 @@ class DispatcherService:
                     _intervals_overlap(requested, current)
                     for requested in requested_intervals
                     for current in occupied
-                ) or travel_conflict(requested_intervals, address, occupied, existing.address):
+                ):
                     conflict = True
                     break
             if conflict:

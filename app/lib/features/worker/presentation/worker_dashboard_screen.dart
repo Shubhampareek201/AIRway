@@ -8,7 +8,6 @@ import 'worker_goals.dart';
 import 'worker_agenda.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
 import 'package:airway/features/worker/presentation/worker_earnings_overview.dart';
@@ -187,8 +186,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     WidgetsBinding.instance.addObserver(this);
     _jobClock.resume();
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
-    _pushOpenSubscription = PushNotificationService.opened.listen(_handlePushOpen);
-    _pushForegroundSubscription = PushNotificationService.messages.listen((message) => _handlePushOpen(message, foreground: true));
+    _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
+    _pushForegroundSubscription = FirebaseMessaging.onMessage.listen((message) => _handlePushOpen(message, foreground: true));
     _loadDashboard().then((_) async {
       if (!mounted) return;
       _startOfferPolling();
@@ -199,7 +198,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         await _handleOfferAlert(id, foreground: false);
         return;
       }
-      final initial = await PushNotificationService.initialMessage().catchError((_) => null);
+      final initial = await FirebaseMessaging.instance.getInitialMessage().catchError((_) => null);
       if (!mounted) return;
       if (initial != null) {
         await _handlePushOpen(initial);
@@ -488,8 +487,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                         OfferHighlights(offer, animate: true),
                         if (offer.scheduledAt != null)
                           WorkerInfo(Icons.calendar_month_outlined, _dateLabel(offer.scheduledAt)),
-                        WorkerInfo(Icons.timer_outlined, t('${offer.expectedDurationMinutes} min estimated',
-                            'लगभग ${offer.expectedDurationMinutes} मिनट')),
                         WorkerTag(countdownLabel(), icon: Icons.timer_outlined, color: WorkerLook.amber),
                         if (offer.orderServices.length > 1) ...[
                           const SizedBox(height: 10),
@@ -751,7 +748,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             ratingAvg: _profile!.ratingAvg,
             ratingCount: _profile!.ratingCount,
             ratingBreakdown: _profile!.ratingBreakdown,
-            performance: _profile!.performance,
             experienceYears: _profile!.experienceYears,
             rejectionReason: _profile!.rejectionReason,
             qualification: _profile!.qualification,
@@ -1023,17 +1019,22 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         _sectionHeading(t('Current work', 'अभी का काम')),
         ...working.map(_buildJobPreview),
       ],
+      if (_jobsError == null && upcoming.isNotEmpty) ...[
+        _sectionHeading(t('Accepted jobs · ${upcoming.length}', 'स्वीकृत काम · ${upcoming.length}'),
+            action: t('All jobs', 'सभी काम'), onAction: _showJobs),
+        ...upcoming.map(_buildJobPreview),
+      ],
       if (_offersError != null)
         _SectionErrorCard(message: _offersError!, onRetry: _refresh)
       else if (pending.isNotEmpty) ...[
         _sectionHeading(t('New requests', 'नई रिक्वेस्ट'), action: t('See all', 'सभी देखें'), onAction: _openOffers),
         ...pending.take(2).map(_buildOfferPreview),
       ],
-      if (_jobsError == null && upcoming.isNotEmpty) ...[
-        _sectionHeading(t('Accepted jobs · ${upcoming.length}', 'स्वीकृत काम · ${upcoming.length}'),
-            action: t('All jobs', 'सभी काम'), onAction: _showJobs),
-        ...upcoming.map(_buildJobPreview),
-      ],
+      if (_missionWallet != null && _missionWalletError == null)
+        Padding(padding: const EdgeInsets.only(top: 10), child: AirLift(child: WorkerGoals(_missionWallet!, onOpen: () {
+          _earningTab = 2;
+          _changeTab(2);
+        }))),
       if (_jobsError == null) ...[
         _sectionHeading(t('Your week', 'आपका सप्ताह'), action: t('Working hours', 'कार्य समय'), onAction: () async {
           await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WorkerAvailabilitySettingsScreen()));
@@ -1062,11 +1063,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
           ...other.map(_buildJobPreview),
         ],
       ],
-      if (_missionWallet != null && _missionWalletError == null)
-        Padding(padding: const EdgeInsets.only(top: 10), child: AirLift(child: WorkerGoals(_missionWallet!, onOpen: () {
-          _earningTab = 2;
-          _changeTab(2);
-        }))),
       if (_earningsError == null && _payout.canRequest)
         Card(child: ListTile(onTap: _showPayouts,
           leading: const WorkerIcon(Icons.account_balance_outlined),
@@ -1410,7 +1406,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 child: Row(children: [
                   Expanded(child: Text(referralCode, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 1.2))),
                   IconButton(
-                    tooltip: t('Copy referral code', 'रेफ़रल कोड कॉपी करें'),
+                    tooltip: 'Copy referral code',
                     onPressed: referralCode.isEmpty ? null : () async {
                       await Clipboard.setData(ClipboardData(text: referralCode));
                       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Code copied.', 'कोड कॉपी हो गया।'))));
@@ -1672,14 +1668,9 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 dense: true,
                 leading: const Icon(Icons.check_circle_outline, size: 18),
                 title: Text(item['service_title']?.toString() ?? t('Service', 'सेवा')),
-                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  if (item['capabilities'] is List && (item['capabilities'] as List).isNotEmpty)
-                    Text((item['capabilities'] as List).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis),
-                  if (item['certification'] is Map && item['certification']['verified'] == true)
-                    Text(t("Training verified · ${item['certification']['valid_until']}", "प्रशिक्षण सत्यापित · ${item['certification']['valid_until']}")),
-                  if (item['certification'] is Map && item['certification']['required'] == true && item['certification']['verified'] != true)
-                    Text(t('Training certificate required for new requests', 'नए अनुरोधों के लिए प्रशिक्षण प्रमाणपत्र चाहिए')),
-                ]),
+                subtitle: item['capabilities'] is List && (item['capabilities'] as List).isNotEmpty
+                    ? Text((item['capabilities'] as List).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis)
+                    : null,
               )).toList(),
             ),
         ]),
@@ -1693,13 +1684,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         subtitle: Text(t('Rating, documents and main address', 'रेटिंग, दस्तावेज़ और मुख्य पता')),
         children: [
           _detailTile(Icons.star_outline_rounded, t('Rating', 'रेटिंग'), !profile.hasRatings ? t('Not rated yet', 'अभी रेटिंग नहीं') : profile.ratingAvg!.toStringAsFixed(1)),
-          if (profile.performance.isNotEmpty) ...[
-            _detailTile(Icons.insights_outlined, t('90-day performance', '90 दिन का प्रदर्शन'),
-              profile.performance['score'] == null ? t('More verified visits and ratings needed', 'अधिक सत्यापित विज़िट और रेटिंग चाहिए') : "${profile.performance['score']} / 100"),
-            if (profile.performance['on_time_percent'] != null)
-              _detailTile(Icons.schedule_outlined, t('On-time verified arrivals', 'समय पर सत्यापित आगमन'),
-                "${profile.performance['on_time_percent']}% · ${profile.performance['verified_visits']}"),
-          ],
           _detailTile(Icons.work_history_outlined, t('Experience', 'अनुभव'), t('${profile.experienceYears ?? 0} years', '${profile.experienceYears ?? 0} वर्ष')),
           _detailTile(Icons.school_outlined, t('Qualification', 'योग्यता'), profile.qualification?.isNotEmpty == true ? profile.qualification! : t('Not added', 'जोड़ा नहीं गया')),
           _detailTile(Icons.home_outlined, t('Residential address', 'निवास का पता'), profile.residentialAddress?.isNotEmpty == true ? profile.residentialAddress! : t('Not added', 'जोड़ा नहीं गया')),
@@ -1861,8 +1845,6 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               const SizedBox(height: 2),
               Text(!profile.hasBasePin
                   ? t('Set a work pin in Profile to receive requests', 'रिक्वेस्ट के लिए प्रोफ़ाइल में पिन जोड़ें')
-                  : kIsWeb && online ? t('Keep AIRway open for requests', 'रिक्वेस्ट के लिए AIRway खुला रखें')
-                  : kIsWeb ? t('Go online to accept', 'स्वीकारने के लिए ऑनलाइन हों')
                   : online ? t('Ready for new requests', 'नई रिक्वेस्ट के लिए उपलब्ध')
                   : t('Alerts on · Go online to accept', 'अलर्ट चालू · स्वीकारने के लिए ऑनलाइन हों'),
                   style: WorkerLook.small.copyWith(color: online ? Colors.white : WorkerLook.muted)),
@@ -1954,22 +1936,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             reference: '${t('Booking', 'बुकिंग')} #${offer.bookingId}',
           ),
           const SizedBox(height: 10),
-          JobPay(payout?.toStringAsFixed(2),
-              label: t('Estimated service earnings', 'सेवा की अनुमानित कमाई'), rewards: offer.eligibleRewardJobs),
+          JobPay(payout?.toStringAsFixed(2), rewards: offer.eligibleRewardJobs),
           const SizedBox(height: 10),
           WorkerInfo(Icons.schedule_rounded, '$when · ${offer.expectedDurationMinutes} ${t('min', 'मिनट')}'),
           if (offer.expiresAt != null || offer.scheduledAt != null)
             WorkerOfferClock(deadline: offer.expiresAt ?? offer.scheduledAt!),
           OfferDistance(offer),
           if (address.isNotEmpty) WorkerInfo(Icons.location_on_outlined, address, lines: 2),
-          if (offer.orderServices.length > 1)
-            WorkerInfo(Icons.list_alt_outlined, t('${offer.orderServices.length} services in this appointment',
-                'इस अपॉइंटमेंट में ${offer.orderServices.length} सेवाएँ')),
-          if (offer.quantity > 1)
-            WorkerInfo(Icons.format_list_numbered_rounded, t('Quantity · ${offer.quantity}', 'मात्रा · ${offer.quantity}')),
-          if (offer.serviceMaterialRequirements.isNotEmpty)
-            WorkerInfo(Icons.home_repair_service_outlined,
-                t('Bring: ${offer.serviceMaterialRequirements.join(", ")}', 'लाएँ: ${offer.serviceMaterialRequirements.join(", ")}'), lines: 2),
           if (offer.bookingNotes?.trim().isNotEmpty == true)
             WorkerInfo(Icons.message_outlined, offer.bookingNotes!, lines: 2),
           if ((offer.customerReputation['customer_rating_count'] as num? ?? 0) > 0)
@@ -2068,9 +2041,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 Text(job['service_title']?.toString() ?? t('Service job', 'सर्विस'), style: WorkerLook.heading),
                 const SizedBox(height: 5),
                 if (job['worker_payout'] != null && (!isClosedJob(job) || status == 'completed'))
-                  JobPay(job['worker_payout'],
-                    label: isClosedJob(job) ? t('Service earnings', 'सेवा की कमाई')
-                        : t('Estimated service earnings', 'सेवा की अनुमानित कमाई'), rewards: isClosedJob(job) ? 0
+                  JobPay(job['worker_payout'], rewards: isClosedJob(job) ? 0
                       : int.tryParse('${job['eligible_reward_jobs']}') ?? 0),
                 WorkerInfo(Icons.calendar_month_outlined, _dateLabel(job['scheduled_at'])),
                 if (start != null && awaitingVisit(job))

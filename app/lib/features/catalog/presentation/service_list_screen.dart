@@ -156,9 +156,6 @@ class _ServiceListScreenState extends State<ServiceListScreen> with ServiceSelec
           ),
         ],
       ),
-      bottomNavigationBar: CustomerMiniCart(safeBottom: true, onTap: () => Navigator.push<void>(
-        context, MaterialPageRoute(builder: (_) => const CustomerCartScreen())),
-      ),
       body: Column(
         children: [
           _searchBar(),
@@ -296,7 +293,6 @@ class _ServiceListScreenState extends State<ServiceListScreen> with ServiceSelec
   Widget _serviceCard(Service service) {
     final price = _displayPrice(service);
     final t = AirwayText.tr;
-    final packages = matchingVariants(service).length;
     String amount(double n) => n.toStringAsFixed(n % 1 == 0 ? 0 : 2);
     final unit = service.pricingType == 'per_unit' && service.unitLabel.isNotEmpty
         ? ' / ${service.unitLabel}' : '';
@@ -312,14 +308,8 @@ class _ServiceListScreenState extends State<ServiceListScreen> with ServiceSelec
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(service.displayTitle, style: CustomerUi.heading),
-            Wrap(spacing: 8, runSpacing: 4, children: [
-              if (service.durationMinutes > 0)
-                Text(t('${service.durationMinutes} min', '${service.durationMinutes} मिनट'), style: CustomerUi.detail),
-              if (packages > 1)
-                Text(t('$packages packages', '$packages पैकेज'), style: CustomerUi.action),
-              if (service.bookingMode == 'inspection' || service.pricingType == 'quote')
-                Text(t('Inspection', 'जाँच'), style: CustomerUi.action),
-            ]),
+            if (service.durationMinutes > 0)
+              Text(t('${service.durationMinutes} min', '${service.durationMinutes} मिनट'), style: CustomerUi.detail),
             if (service.description?.trim().isNotEmpty == true)
               Text(service.description!.trim(), style: CustomerUi.detail, maxLines: 2, overflow: TextOverflow.ellipsis),
           ])),
@@ -329,11 +319,11 @@ class _ServiceListScreenState extends State<ServiceListScreen> with ServiceSelec
         Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, children: [
           Text(cost, style: CustomerUi.title.copyWith(color: CustomerUi.accent)),
           FilledButton(
-            style: CustomerUi.primary.copyWith(minimumSize: const WidgetStatePropertyAll(Size(88, 48))),
+            style: CustomerUi.primary.copyWith(minimumSize: const WidgetStatePropertyAll(Size(84, 42))),
             onPressed: service.isAvailable && addingService == null ? () => startSelection(service) : null,
             child: addingService == service.id ? const SizedBox.square(dimension: 16,
               child: CircularProgressIndicator(strokeWidth: 2)) : Text(!service.isAvailable
-                ? t('Unavailable', 'उपलब्ध नहीं') : packages > 1 ? t('Choose package', 'पैकेज चुनें') : t('Choose', 'चुनें')),
+                ? t('Unavailable', 'उपलब्ध नहीं') : t('Choose', 'चुनें')),
           ),
         ]),
       ]),

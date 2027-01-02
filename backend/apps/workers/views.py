@@ -1171,7 +1171,6 @@ class WorkerJobDetailView(APIView):
             if recurring_visit else None
         )
         customer_answers = dict(booking.customer_answers or {})
-        customer_answers.pop("_airway_repeat_booking_id", None)
         has_issue_photo = bool(customer_answers.pop("_airway_issue_photo", None))
         form_photo_paths = customer_answers.pop("_airway_form_photos", {})
         if booking.service.requires_female_worker:
@@ -2759,9 +2758,6 @@ class WorkerOfferViewSet(viewsets.ModelViewSet):
                 )
             if worker.status != WorkerProfile.Status.APPROVED or not worker.is_online:
                 return Response({"detail": "Only online, approved workers can accept offers."}, status=status.HTTP_409_CONFLICT)
-            from apps.bookings.emergency_replacement import excluded_workers
-            if worker.pk in excluded_workers([offer.booking]):
-                return Response({"detail": "AIRway released you from this appointment."}, status=409)
             if self.get_serializer(offer).data.get("worker_payout") is None:
                 return Response(
                     {"detail": "AIRway cannot calculate a fixed payout for this request yet. Please contact Admin."},

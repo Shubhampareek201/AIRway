@@ -29,7 +29,7 @@ def _firebase_configured():
 @register(Tags.security, deploy=True)
 def release_checks(app_configs=None, **kwargs):
     from apps.accounts.public import policy_details
-    from apps.workers.payout_banks import live_verification_configured
+    from apps.workers.payout_banks import LIVE_VERIFICATION_AVAILABLE
 
     issues = []
 
@@ -52,7 +52,7 @@ def release_checks(app_configs=None, **kwargs):
     require(_firebase_configured(), 6, "Provide a private Firebase service account via FIREBASE_CREDENTIALS_PATH.")
     require(os.environ.get("GEOAPIFY_API_KEY", "").strip(), 7, "Configure address search and reverse lookup.")
     require(policy_details()["approved"], 8, "Review the privacy and deletion pages, contact, operator and retention notice.")
-    require(not settings.WORKER_BANK_DEMO and live_verification_configured(),
+    require(not settings.WORKER_BANK_DEMO and LIVE_VERIFICATION_AVAILABLE,
             9, "Connect a live beneficiary verification provider and disable demo banks before public launch.")
     cache_url = os.environ.get("AIRWAY_CACHE_URL", "")
     require(settings.CACHES["default"]["BACKEND"].endswith("RedisCache")

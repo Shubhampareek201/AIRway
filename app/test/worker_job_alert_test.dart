@@ -7,7 +7,6 @@ import 'package:airway/features/worker/presentation/job_offers_screen.dart';
 import 'package:airway/features/worker/presentation/job_schedule.dart';
 import 'package:airway/features/worker/presentation/offer_highlights.dart';
 import 'package:flutter/material.dart';
-import 'package:airway/core/storage/secure_session_storage.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -116,8 +115,10 @@ void main() {
   testWidgets('requests page through empty tabs and return to the first page', (
     tester,
   ) async {
-    FlutterSecureStorage.setMockInitialValues({});
-    await SecureSessionStorage.saveSession(accessToken: 'demo', refreshToken: 'demo');
+    FlutterSecureStorage.setMockInitialValues({
+      'airway_access_token': 'demo',
+      'airway_refresh_token': 'demo',
+    });
     final client = _Client()..paged = true;
     await HttpOverrides.runZoned(() async {
       await tester.pumpWidget(const MaterialApp(home: JobOffersScreen()));
@@ -139,8 +140,10 @@ void main() {
   testWidgets(
     'worker can retry after a transport error without technical details',
     (tester) async {
-      FlutterSecureStorage.setMockInitialValues({});
-      await SecureSessionStorage.saveSession(accessToken: 'demo', refreshToken: 'demo');
+      FlutterSecureStorage.setMockInitialValues({
+        'airway_access_token': 'demo',
+        'airway_refresh_token': 'demo',
+      });
       final client = _Client()..unavailable = true;
       await HttpOverrides.runZoned(() async {
         await tester.pumpWidget(const MaterialApp(home: JobOffersScreen()));
@@ -160,8 +163,10 @@ void main() {
     testWidgets(
       'accept returns the assignment ID once without a null cast (inbox $inbox)',
       (tester) async {
-        FlutterSecureStorage.setMockInitialValues({});
-        await SecureSessionStorage.saveSession(accessToken: 'demo', refreshToken: 'demo');
+        FlutterSecureStorage.setMockInitialValues({
+          'airway_access_token': 'demo',
+          'airway_refresh_token': 'demo',
+        });
         final client = _Client();
         int? accepted;
         await HttpOverrides.runZoned(() async {

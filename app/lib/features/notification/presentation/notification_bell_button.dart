@@ -1,4 +1,3 @@
-import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -41,7 +40,7 @@ class _NotificationBellButtonState extends State<NotificationBellButton>
       TweenSequenceItem(tween: Tween(begin: .08, end: 0), weight: 1),
     ]).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
     _loadCount();
-    _foregroundSubscription = PushNotificationService.messages.listen((_) {
+    _foregroundSubscription = FirebaseMessaging.onMessage.listen((_) {
       if (mounted && !MediaQuery.disableAnimationsOf(context)) _controller.forward(from: 0);
       _loadCount();
     });
