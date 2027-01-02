@@ -35,6 +35,7 @@ REST_FRAMEWORK = {**REST_FRAMEWORK, "DEFAULT_RENDERER_CLASSES": ["rest_framework
 
 # The normal settings include local dummy keys. Never accept those on the internet.
 WORKER_BANK_DEMO = False
+AIRWAY_MANUAL_BANK_VERIFICATION = False
 RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "")
 RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "")
 RAZORPAY_WEBHOOK_SECRET = ""

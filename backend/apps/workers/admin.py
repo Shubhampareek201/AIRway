@@ -1054,3 +1054,84 @@ class WorkLocationAdmin(ModelAdmin):
             body=("Future offers use your new 40 km radius. Accepted jobs are unchanged." if approved else obj.admin_note),
             data={"work_location_request_id": obj.pk, "status": obj.status},
         )
+
+
+from .models import WorkerBankReview, WorkerPayoutBank
+
+
+class WorkerBankReviewForm(forms.ModelForm):
+    class Meta:
+        model = WorkerBankReview
+        fields = ("worker", "reference", "holder_name", "bank_name", "ifsc", "last4", "evidence_note")
+
+    def clean(self):
+        data = super().clean()
+        from .manual_bank_review import validate_evidence
+        if all(field in data for field in self.Meta.fields):
+            data["ifsc"] = data["ifsc"].strip().upper()
+            validate_evidence(WorkerBankReview(**{field: data[field] for field in self.Meta.fields}))
+        return data
+
+
+@admin.register(WorkerBankReview)
+class WorkerBankReviewAdmin(ModelAdmin):
+    form = WorkerBankReviewForm
+    list_display = ("id", "worker", "bank_name", "last4", "state", "submitted_by", "reviewed_by", "created_at")
+    list_filter = ("state",)
+    autocomplete_fields = ("worker",)
+    fields = ("worker", "reference", "holder_name", "bank_name", "ifsc", "last4", "evidence_note",
+              "state", "submitted_by", "reviewed_by", "reviewed_at", "previous_version", "bank_version")
+    readonly_fields = ("state", "submitted_by", "reviewed_by", "reviewed_at", "previous_version", "bank_version")
+    actions = ("approve_review", "reject_review")
+
+    def _allowed(self, request):
+        from .manual_bank_review import allowed
+        return allowed(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return self._allowed(request) or (request.user.is_active and request.user.is_staff
+                                          and request.user.has_perm("workers.manage_worker_payouts"))
+
+    def has_add_permission(self, request):
+        return self._allowed(request)
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_finance_permission(self, request):
+        return self._allowed(request)
+
+    def save_model(self, request, obj, form, change):
+        from .manual_bank_review import allowed, validate_evidence
+        from django.core.exceptions import PermissionDenied
+        if change or not allowed(request.user):
+            raise PermissionDenied
+        with transaction.atomic():
+            WorkerProfile.objects.select_for_update().get(pk=obj.worker_id)
+            current = WorkerPayoutBank.objects.filter(worker=obj.worker).first()
+            obj.previous_version = current.version if current else None
+            obj.submitted_by = request.user
+            obj.ifsc = obj.ifsc.strip().upper()
+            validate_evidence(obj)
+            super().save_model(request, obj, form, change)
+
+    def _decide(self, request, queryset, approve):
+        from .manual_bank_review import decide
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                decide(pk, request.user, approve=approve)
+            except ValidationError as exc:
+                self.message_user(request, f"Review #{pk}: {exc.messages[0]}", level=messages.ERROR)
+            else:
+                self.message_user(request, f"Bank review #{pk} processed.", level=messages.SUCCESS)
+
+    @admin.action(description="Independently approve selected bank evidence", permissions=["finance"])
+    def approve_review(self, request, queryset):
+        self._decide(request, queryset, True)
+
+    @admin.action(description="Reject selected bank evidence", permissions=["finance"])
+    def reject_review(self, request, queryset):
+        self._decide(request, queryset, False)

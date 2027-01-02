@@ -12,6 +12,7 @@ import 'booking_sheets.dart';
 import 'package:flutter/material.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:airway/features/booking/data/booking_api.dart';
+import 'package:airway/features/catalog/presentation/service_detail_screen.dart';
 import 'package:airway/features/booking/presentation/booking_list_screen.dart';
 import 'package:airway/features/booking/presentation/booking_tracking_screen.dart';
 import 'package:airway/features/booking/presentation/booking_schedule_screen.dart';
@@ -1593,6 +1594,28 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         !paymentOnHold(order?['payments'], 'balance', groupId: id);
   }
 
+  Future<void> _bookServiceAgain(Map<String, dynamic> row, {bool sameProfessional = false}) async {
+    final snapshot = row['service'];
+    if (snapshot is! Map) return;
+    final serviceId = int.tryParse(snapshot['service_id']?.toString() ?? '');
+    if (serviceId == null) return;
+    final oldAnswers = snapshot['category_answers'];
+    final answers = <String, dynamic>{};
+    if (oldAnswers is Map) {
+      for (final entry in oldAnswers.entries) {
+        final key = entry.key.toString();
+        // Never reuse private attachments, notes or a previous preference.
+        if (!key.startsWith('_airway_')) answers[key] = entry.value;
+      }
+    }
+    if (sameProfessional) {
+      answers['_airway_repeat_booking_id'] = row['booking_id'];
+    }
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+        ServiceDetailScreen(serviceId: serviceId, initialAnswers: answers,
+          addressId: int.tryParse(order?['address_id']?.toString() ?? ''))));
+  }
+
   String _serviceName(Map<String, dynamic> row) =>
       row['service']?['service_title']?.toString() ?? AirwayText.tr('Service', 'सेवा');
 
@@ -2107,6 +2130,20 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           OutlinedButton.icon(onPressed: () => _go(0),
               icon: const Icon(Icons.lock_outline_rounded, size: 17),
               label: Text(t('View OTP in Overview', 'सारांश में OTP देखें'))),
+        if (complete && row['completion_verified'] == true && snapshot['service_id'] != null) ...[
+          const SizedBox(height: 9),
+          OutlinedButton.icon(onPressed: _busy ? null : () => _bookServiceAgain(row),
+              icon: const Icon(Icons.replay_rounded, size: 18),
+              label: Text(t('Book again', 'फिर से बुक करें'))),
+          if (worker != null)
+            TextButton.icon(onPressed: _busy ? null : () => _bookServiceAgain(row, sameProfessional: true),
+                icon: const Icon(Icons.person_outline_rounded, size: 18),
+                label: Text(t('Request same professional', 'वही प्रोफ़ेशनल अनुरोध करें'))),
+          if (worker != null)
+            Text(t('We will try the same professional first if available. Current prices and time slots apply.',
+                'उपलब्ध होने पर पहले उसी प्रोफ़ेशनल को अनुरोध भेजेंगे। मौजूदा कीमत और समय लागू होंगे।'),
+                style: CustomerUi.detail),
+        ],
         if (complete && worker != null) ...[
           const SizedBox(height: 9),
           if (row['customer_has_rated'] == true)
@@ -2151,6 +2188,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
             ],
           ),
         if (refunds.isNotEmpty) refundSection(refunds),
+        if (row['quality_policy'] is Map && (row['quality_policy']['warranty_terms']?.toString().trim().isNotEmpty ?? false))
+          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(
+            "${t('Warranty terms', 'वारंटी की शर्तें')}: ${row['quality_policy']['warranty_terms']}",
+            style: CustomerUi.detail)),
         disputeSection(row),
         if (status == 'in_progress' || complete || row['can_cancel'] == true || row['can_report_no_show'] == true)
           const Divider(height: 18, color: line),

@@ -189,6 +189,9 @@ def process_booking_requests():
     ).filter(
         Q(last_match_check_at__lte=now - ALERT_INTERVAL)
         | Q(last_match_check_at__isnull=True, offered_at__lte=now - ALERT_INTERVAL)
+        | Q(booking__customer_answers__has_key="_airway_repeat_booking_id",
+            batch_number=1, last_match_check_at__isnull=True,
+            offered_at__lte=now - timedelta(minutes=5))
     ).values("booking_id")
     keys = Booking.objects.filter(status__in=UNSTARTED).filter(
         overdue | late | upcoming | Q(pk__in=due),

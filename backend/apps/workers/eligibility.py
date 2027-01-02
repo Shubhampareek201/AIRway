@@ -88,9 +88,11 @@ def coverage_matrix(address, zone):
     links = WorkerService.objects.filter(
         service__in=services, worker__in=registered_pool(address, zone),
     ).values_list("service_id", "service__requires_female_worker", "worker__gender",
-                  "capabilities_verified", "capabilities")
+                  "capabilities_verified", "capabilities", "service__quality_policy__requires_verified_capabilities")
     skills = {}
-    for service_id, female, gender, verified, tasks in links:
+    for service_id, female, gender, verified, tasks, trained in links:
+        if trained and not verified:
+            continue
         if female and gender != WorkerProfile.Gender.FEMALE:
             continue
         skills.setdefault(service_id, []).append({t for t in (tasks or []) if isinstance(t, str)} if verified else set())
@@ -121,13 +123,13 @@ def eligible_workers_for_service(service, *, address, required_tasks=None, onlin
     if service.requires_female_worker:
         queryset = queryset.filter(gender=WorkerProfile.Gender.FEMALE)
     required = [str(task).strip() for task in (required_tasks or []) if str(task).strip()]
-    if required:
-        # Task-specific packages require an explicit, admin-verified skill claim.
-        queryset = queryset.filter(
-            worker_services__service=service,
-            worker_services__capabilities_verified=True,
-            worker_services__capabilities__contains=required,
-        )
+    policy = getattr(service, "quality_policy", None)
+    if required or (policy and policy.requires_verified_capabilities):
+        # Filter one exact worker/service link, rather than independent reverse joins.
+        links = WorkerService.objects.filter(service=service, capabilities_verified=True)
+        if required:
+            links = links.filter(capabilities__contains=required)
+        queryset = queryset.filter(pk__in=links.values("worker_id"))
     # Backward compatibility: approved workers enrolled before capability
     # capture may still receive task-neutral service variants. Empty task lists
     # never qualify for a variant that declares required tasks.

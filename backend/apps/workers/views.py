@@ -1171,6 +1171,7 @@ class WorkerJobDetailView(APIView):
             if recurring_visit else None
         )
         customer_answers = dict(booking.customer_answers or {})
+        customer_answers.pop("_airway_repeat_booking_id", None)
         has_issue_photo = bool(customer_answers.pop("_airway_issue_photo", None))
         form_photo_paths = customer_answers.pop("_airway_form_photos", {})
         if booking.service.requires_female_worker:

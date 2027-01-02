@@ -524,3 +524,12 @@ def recover_cancellation_refunds():
         except Exception:
             logger.exception("Could not recover refund for cancelled booking %s", booking_id)
     return len(ids)
+
+
+@shared_task
+def process_market_follow_ups():
+    from .market_operations import run_market_follow_ups
+
+    run_market_follow_ups()
+    from .availability_interest import process_interests
+    process_interests()

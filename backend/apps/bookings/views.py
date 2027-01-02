@@ -304,6 +304,10 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):
+        from .market_operations import overdue_order
+        overdue = overdue_order(request.user, hours=settings.AIRWAY_OVERDUE_BOOKING_BLOCK_HOURS)
+        if overdue:
+            return Response({"detail": "Please resolve the outstanding balance on your earlier appointment before making a new booking.", "order_id": overdue.pk}, status=status.HTTP_409_CONFLICT)
         serializer = self.get_serializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         booking = serializer.save()
@@ -1024,6 +1028,9 @@ class BookingViewSet(viewsets.ModelViewSet):
                 booking_mode=booking_mode,
                 drop_scheduled_at=drop_scheduled_at,
                 exclude_booking_ids=exclude_booking_ids,
+                worker_capacity=not exclude_booking_ids,
+                required_tasks=variant.included_tasks if variant else [],
+                required_gender=required_gender,
             )
             if address:
                 from apps.bookings.services import has_eligible_worker_for_slot
@@ -1418,15 +1425,10 @@ class BookingViewSet(viewsets.ModelViewSet):
             visit_changed(locked_booking, "customer_visit_completed", "Service completed",
                           "Open your booking for the payment status and service record.")
 
-            # Mission rewards are a separate, withdrawable worker balance.
-            # Count only this completed booking's own service-line cost (> ₹300).
-            from apps.workers.missions import award_mission_reward_for_completed_booking
-            award_mission_reward_for_completed_booking(locked_booking)
-
-            # Referral reward is earned only on the referred customer's first
-            # successfully OTP-verified completed service.
-            from apps.accounts.referrals import reward_referral_for_first_completed_booking
-            reward_referral_for_first_completed_booking(locked_booking)
+            # Completion qualifies a service for review, not spendable rewards.
+            # The durable follow-up releases rewards after verified settlement.
+            from apps.bookings.market_operations import enqueue_rewards
+            enqueue_rewards(locked_booking)
 
             order = getattr(locked_booking, "order_item", None)
             balance_ready = False
@@ -1508,6 +1510,10 @@ class CustomerCheckoutView(ServiceFlow, APIView):
 
     @transaction.atomic
     def post(self, request):
+        from .market_operations import overdue_order
+        overdue = overdue_order(request.user, hours=settings.AIRWAY_OVERDUE_BOOKING_BLOCK_HOURS)
+        if overdue:
+            return Response({"detail": "Please resolve the outstanding balance on your earlier appointment before making a new booking.", "order_id": overdue.pk}, status=status.HTTP_409_CONFLICT)
         cart = get_object_or_404(
             CustomerCart.objects.select_for_update().prefetch_related(
                 "items__service", "items__variant"
@@ -1601,6 +1607,22 @@ class CustomerCheckoutView(ServiceFlow, APIView):
                 )
             shared_appointment_at = scheduled_values[0]
 
+        # Validate every message before creating the parent or any child rows.
+        # Returning a DRF error response from an atomic block does not roll it back.
+        group_messages = {}
+        for item, _ in prepared:
+            message = (
+                request.data.get("group_message", "")
+                if schedule_mode == "same_appointment"
+                else requested_by_id[item.id].get("group_message", request.data.get("group_message", ""))
+            )
+            if not isinstance(message, str) or len(message) > 500:
+                return Response(
+                    {"group_message": "Keep the appointment message under 500 characters."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            group_messages[item.id] = message.strip()
+
         order = Order.objects.create(
             customer=request.user,
             address=cart.address,
@@ -1611,12 +1633,7 @@ class CustomerCheckoutView(ServiceFlow, APIView):
         # creates one group; separate scheduling creates one group per service.
         appointment_group_by_item = {}
         if schedule_mode == "same_appointment":
-            group_message = request.data.get("group_message", "")
-            if not isinstance(group_message, str) or len(group_message) > 500:
-                return Response(
-                    {"group_message": "Keep the appointment message under 500 characters."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+            group_message = group_messages[prepared[0][0].id]
             shared_group = AppointmentGroup.objects.create(
                 order=order,
                 group_number=1,
@@ -1628,14 +1645,7 @@ class CustomerCheckoutView(ServiceFlow, APIView):
             }
         else:
             for group_number, (item, serializer) in enumerate(prepared, start=1):
-                group_message = requested_by_id[item.id].get(
-                    "group_message", request.data.get("group_message", "")
-                )
-                if not isinstance(group_message, str) or len(group_message) > 500:
-                    return Response(
-                        {"items": f"Keep the message for cart item {item.id} under 500 characters."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+                group_message = group_messages[item.id]
                 appointment_group_by_item[item.id] = AppointmentGroup.objects.create(
                     order=order,
                     group_number=group_number,
@@ -1813,6 +1823,16 @@ class CustomerCheckoutView(ServiceFlow, APIView):
 
             # Dispatch is deferred until every OrderItem exists.
             dispatch_results.append({"booking_id": booking.id, "offers_sent": 0})
+
+        from django.conf import settings
+        if getattr(settings, "AIRWAY_WORKER_SLOT_CAPACITY", True):
+            from .capacity import validate_checkout_groups
+            try:
+                validate_checkout_groups(list(Booking.objects.filter(
+                    order_item__order=order,
+                ).select_related("service", "variant", "address").order_by("pk")))
+            except SlotConflictError as exc:
+                raise serializers.ValidationError({"detail": str(exc)}) from exc
 
         # Apply eligible customer campaigns before tax and the staged 30/70 split.
         # The reservation helper locks the customer and campaign budget rows and
@@ -2354,6 +2374,7 @@ class CustomerOrderDetailView(APIView):
                 "line_total": str(row.line_total),
                 "advance_amount": advance_rows.get(row.id, {}).get("amount"),
                 "balance_amount": balance_rows.get(row.id, {}).get("amount"),
+                "quality_policy": (booking.pricing_snapshot or {}).get("quality_policy_v1", {}),
                 "completion_verified": completion_verified(booking),
                 "customer_has_rated": booking.id in rated_booking_ids,
                 "completion_otp": completion_otp,

@@ -873,3 +873,32 @@ class WorkLocationRequest(TimeStampedModel):
 
     def __str__(self):
         return f"Work location #{self.pk} • {self.worker}"
+
+
+class WorkerBankReview(TimeStampedModel):
+    """Masked, externally verified beneficiary evidence; never a bank lookup itself."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Awaiting independent review"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    worker = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="bank_reviews")
+    reference = models.CharField(max_length=100, unique=True, help_text="Unique external beneficiary verification reference; never an account number.")
+    holder_name = models.CharField(max_length=100)
+    bank_name = models.CharField(max_length=80)
+    ifsc = models.CharField(max_length=11)
+    last4 = models.CharField(max_length=4)
+    evidence_note = models.TextField(help_text="External verification source and consent/ownership evidence, without full account numbers or credentials.")
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="submitted_bank_reviews")
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="decided_bank_reviews")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    previous_version = models.UUIDField(null=True, blank=True, editable=False)
+    bank_version = models.UUIDField(null=True, blank=True, editable=False)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.PENDING)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["worker"], condition=Q(state="pending"), name="one_pending_bank_review")]
+
+    def __str__(self):
+        return f"Bank review #{self.pk} · worker #{self.worker_id} · {self.get_state_display()}"

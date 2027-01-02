@@ -703,6 +703,8 @@ def _process_verified_payment(
                 from apps.workers.earnings import sync_worker_earning
                 for booking_id in settled_booking_ids:
                     sync_worker_earning(booking_id, payment.pk)
+                from apps.bookings.market_operations import retry_rewards_after_capture
+                retry_rewards_after_capture(settled_booking_ids)
 
                 # A worker-collected COD balance must be snapshotted against the
                 # fixed earning records before it can be reconciled or paid again.

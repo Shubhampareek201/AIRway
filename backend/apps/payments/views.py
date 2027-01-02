@@ -13,6 +13,7 @@ from apps.bookings.models import AppointmentGroup, Booking, BookingExtraWork, Or
 from apps.wallet.services import wallet_amount_for_stage
 from .models import Payment
 from .recovery import require_clear_attempt
+from .provider_orders import claim as claim_gateway_order, create_claimed_order
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +316,7 @@ def create_or_get_order_payment(
         raise ValueError("AIRway wallet can only be used for INR orders.")
 
     gateway_order_created = False
+    gateway_claim = None
     with transaction.atomic():
         locked_order = Order.objects.select_for_update().get(pk=order.pk, customer=customer)
         payment = Payment.objects.select_for_update().filter(
@@ -585,11 +587,9 @@ def create_or_get_order_payment(
             from apps.wallet.services import reserve_wallet_amount
             reserve_wallet_amount(payment, requested)
 
-        # Create the Razorpay order while holding the parent-order lock. This
-        # prevents concurrent checkout taps from creating multiple gateway
-        # orders for the same stage record.
+        # Persist the claim and wallet allocation before the network request.
         if payment.amount > 0 and not payment.razorpay_order_id:
-            gateway_order = client.order.create(data={
+            gateway_claim = claim_gateway_order(payment, {
                 "amount": int(payment.amount * 100),
                 "currency": locked_order.currency,
                 "receipt": f"airway_{stage}_{locked_order.id}_{payment.id}",
@@ -601,9 +601,12 @@ def create_or_get_order_payment(
                     "wallet_amount": str(payment.wallet_amount),
                 },
             })
-            payment.razorpay_order_id = gateway_order["id"]
-            payment.save(update_fields=["razorpay_order_id", "updated_at"])
-            gateway_order_created = True
+    if gateway_claim is not None:
+        token, payload = gateway_claim
+        payment = create_claimed_order(client, payment.pk, token, payload)
+        gateway_order_created = True
+        if Order.objects.filter(pk=payment.order_id, status=Order.Status.CANCELLED).exists():
+            raise ValueError("This order was cancelled during checkout. Contact AIRway support.")
 
     if payment.amount == 0:
         from .verify_view import _process_verified_payment
@@ -644,6 +647,7 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
         raise ValueError("Extra-work payment amount must be greater than zero.")
 
     with transaction.atomic():
+        Order.objects.select_for_update().get(pk=order.pk)
         locked = BookingExtraWork.objects.select_for_update(of=("self",)).select_related(
             "booking__order_item__order"
         ).get(pk=extra_work.pk, booking__customer=customer)
@@ -695,7 +699,7 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
 
         locked.payment_status = "pending"
         locked.save(update_fields=["payment_status", "updated_at"])
-        gateway_order = client.order.create(data={
+        token, payload = claim_gateway_order(payment, {
             "amount": int(payment.amount * 100),
             "currency": order.currency,
             "receipt": f"airway_extra_{locked.pk}_{payment.pk}",
@@ -708,8 +712,9 @@ def create_or_get_extra_work_payment(extra_work, customer, wallet_amount="0.00",
                 "wallet_amount": "0.00",
             },
         })
-        payment.razorpay_order_id = gateway_order["id"]
-        payment.save(update_fields=["razorpay_order_id", "updated_at"])
+    payment = create_claimed_order(client, payment.pk, token, payload)
+    if Order.objects.filter(pk=order.pk, status=Order.Status.CANCELLED).exists():
+        raise ValueError("This order was cancelled during checkout. Contact AIRway support.")
     return payment, payment.razorpay_order_id, False
 
 

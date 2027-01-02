@@ -114,10 +114,12 @@ def apply_referral_code(referred_user, code, request=None):
 def reward_referral_for_first_completed_booking(booking):
     """
     Issue ₹200/₹100 AIRway-only promotional credits after the referred
-    customer's first OTP-verified completed service line whose original
+    customer's first settled, OTP-verified completed service line whose original
     pre-tax, pre-discount subtotal is strictly greater than ₹500.
     """
-    if booking.status != "completed":
+    from apps.bookings.market_operations import settled_for_reward
+
+    if not settled_for_reward(booking):
         return False
     try:
         order_item = booking.order_item
@@ -150,9 +152,13 @@ def reward_referral_for_first_completed_booking(booking):
         booking__customer=booking.customer,
         booking__status="completed",
         line_subtotal__gt=MINIMUM_ORIGINAL_SERVICE_CHARGE,
-    ).exclude(booking_id=booking.pk).select_related("booking")
+    ).filter(
+        Q(booking__completed_at__lt=booking.completed_at)
+        | Q(booking__completed_at=booking.completed_at, booking_id__lt=booking.pk)
+    ).select_related("booking")
     for previous_item in previous_eligible_items:
-        if not _booking_has_refund(previous_item.booking, order_id=previous_item.order_id):
+        if (settled_for_reward(previous_item.booking)
+                and not _booking_has_refund(previous_item.booking, order_id=previous_item.order_id)):
             return False
 
     _credit_wallet(

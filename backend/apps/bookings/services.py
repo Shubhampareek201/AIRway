@@ -52,6 +52,9 @@ def check_slot_availability(
     address=None,
     recurring_variant=None,
     recurring=False,
+    worker_capacity=False,
+    required_tasks=None,
+    required_gender=None,
 ) -> bool:
     """
     Check whether a service slot overlaps an active booking.
@@ -61,6 +64,12 @@ def check_slot_availability(
     Both start and end bounds are checked, and each existing booking uses its
     own variant duration plus the service buffer.
     """
+    from django.conf import settings
+    use_worker_capacity = address is not None and worker_capacity and getattr(settings, "AIRWAY_WORKER_SLOT_CAPACITY", True)
+    if use_worker_capacity:
+        from .capacity import lock_reservation_pool
+        lock_reservation_pool()
+
     # Serialize competing reservations for this service. When called inside
     # a booking/reschedule transaction, this lock remains held through commit.
     service = Service.objects.select_for_update().get(pk=service.pk)
@@ -78,19 +87,33 @@ def check_slot_availability(
         drop_scheduled_at if booking_mode == Booking.BookingMode.PICKUP_DROP else None,
     )
 
-    existing_bookings = Booking.objects.filter(
-        service=service, status__in=active_statuses
-    )
     excluded_ids = set(exclude_booking_ids or [])
     if exclude_booking_id is not None:
         excluded_ids.add(exclude_booking_id)
+    if use_worker_capacity:
+        from .capacity import capacity_available
+        from .dispatcher import DispatcherService
+        workers = set(DispatcherService._get_eligible_workers(
+            service=service, address=address, scheduled_at=scheduled_at,
+            duration_minutes=duration_minutes, required_tasks=required_tasks,
+            required_gender=required_gender, drop_scheduled_at=drop_scheduled_at,
+            exclude_customer_id=address.user_id, exclude_booking_id=exclude_booking_id,
+        ).values_list("pk", flat=True))
+        if workers and not capacity_available(requested, workers, exclude_booking_ids=excluded_ids):
+            raise SlotConflictError("No professional is available for this time and current reservations. Choose another slot.")
+        return True
+
+    existing_bookings = Booking.objects.filter(
+        service=service, status__in=active_statuses
+    )
     if excluded_ids:
         existing_bookings = existing_bookings.exclude(pk__in=excluded_ids)
     existing_bookings = (
         existing_bookings.select_related("variant", "service", "address")
         .only(
             "id", "scheduled_at", "drop_scheduled_at", "booking_mode",
-            "service__duration_minutes", "service__buffer_minutes",
+            "service__duration_minutes", "service__buffer_minutes", "service__pricing_type",
+            "pricing_snapshot",
             "variant__duration_minutes", "address__latitude", "address__longitude",
             "address__deleted_at",
         )
@@ -109,6 +132,8 @@ def check_slot_availability(
             if existing.variant_id and existing.variant.duration_minutes
             else existing.service.duration_minutes
         ) or 60
+        if existing.service.pricing_type != "per_unit":
+            existing_duration *= max(int((existing.pricing_snapshot or {}).get("quantity", 1) or 1), 1)
         existing_intervals = _booking_intervals(
             existing.scheduled_at,
             existing_duration,

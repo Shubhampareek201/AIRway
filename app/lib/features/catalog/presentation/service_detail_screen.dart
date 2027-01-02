@@ -295,6 +295,16 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> with ServiceS
                   ),
                 ],
                 const SizedBox(height: 16),
+                for (final entry in [
+                  (AirwayText.tr('Included', 'शामिल'), service.qualityPolicy['inclusions']),
+                  (AirwayText.tr('Not included', 'शामिल नहीं'), service.qualityPolicy['exclusions']),
+                  (AirwayText.tr('Warranty terms', 'वारंटी की शर्तें'), service.qualityPolicy['warranty_terms']),
+                ])
+                  if (entry.$2?.toString().trim().isNotEmpty == true) ...[
+                    Text(entry.$1, style: CustomerUi.title),
+                    Text(entry.$2.toString(), style: CustomerUi.detail),
+                    const SizedBox(height: 8),
+                  ],
                 if (service.visitFee > 0)
                   _infoRow(
                     Icons.local_atm_rounded,

@@ -7,7 +7,8 @@ from django.db import close_old_connections
 
 from apps.bookings.tasks import (
     dispatch_due_recurring_wash_visits, expire_pending_offers, expire_unpaid_checkouts,
-    recover_cancellation_refunds, retry_failed_dispatches,
+    recover_cancellation_refunds, retry_failed_dispatches, process_market_follow_ups,
+    timeout_pending_payments,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,8 @@ class Command(BaseCommand):
                 close_old_connections()
                 for task in (expire_pending_offers, retry_failed_dispatches,
                              dispatch_due_recurring_wash_visits, expire_unpaid_checkouts,
-                             recover_cancellation_refunds):
+                             recover_cancellation_refunds, timeout_pending_payments,
+                             process_market_follow_ups):
                     try:
                         task()
                     except Exception:

@@ -5,6 +5,7 @@ from uuid import uuid4
 import razorpay
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
@@ -33,6 +34,11 @@ def _online(payment):
 
 
 def check_state(payment):
+    from .provider_orders import creation_state
+    creation = creation_state(payment)
+    if creation in ("creating", "review"):
+        # Unattached orders require independent reconciliation, not a second checkout.
+        return "review"
     return (payment.raw_response or {}).get(KEY, {}).get("state") if _online(payment) else None
 
 
@@ -58,10 +64,10 @@ def gateway_queue(queryset, mode):
     if mode not in ("review", "waiting"):
         return queryset
     states = ["review"] if mode == "review" else ["unavailable", "checking", "processing"]
-    return queryset.filter(
-        status__in=(Payment.Status.PENDING, Payment.Status.FAILED),
-        raw_response__gateway_check_v1__state__in=states,
-    )
+    criteria = Q(raw_response__gateway_check_v1__state__in=states)
+    if mode == "review":
+        criteria |= Q(raw_response__gateway_order_create_v1__state__in=("creating", "review"), razorpay_order_id="")
+    return queryset.filter(criteria, status__in=(Payment.Status.PENDING, Payment.Status.FAILED))
 
 
 def flag_gateway_conflict(payment):
@@ -109,6 +115,8 @@ def check_payment(payment_id):
     with transaction.atomic():
         payment = Payment.objects.select_for_update().get(pk=payment_id)
         if not _online(payment):
+            if check_state(payment) in UNRESOLVED:
+                return "review", None
             return payment.status, payment.updated_at if not payment.razorpay_order_id else None
         old = (payment.raw_response or {}).get(KEY, {})
         if old.get("state") == "review":

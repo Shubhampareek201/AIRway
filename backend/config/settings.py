@@ -225,6 +225,17 @@ SPECTACULAR_SETTINGS = {
 RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "" if AIRWAY_PRODUCTION else "rzp_test_dummy")
 # Only synthetic bank records are available in the local payment sandbox.
 WORKER_BANK_DEMO = os.environ.get("AIRWAY_DEMO_BANKS", str(DEBUG)).lower() == "true"
+# Only enable after Finance establishes an independent external verification
+# process. The public live-provider deployment gate remains unchanged.
+AIRWAY_MANUAL_BANK_VERIFICATION = os.environ.get("AIRWAY_MANUAL_BANK_VERIFICATION", "false").lower() == "true"
+AIRWAY_WORKER_SLOT_CAPACITY = os.environ.get("AIRWAY_WORKER_SLOT_CAPACITY", "true").lower() == "true"
+# Zero means no automatic booking restriction; customer collection reminders still run.
+AIRWAY_OVERDUE_BOOKING_BLOCK_HOURS = max(0, int(os.environ.get("AIRWAY_OVERDUE_BOOKING_BLOCK_HOURS", "0")))
+# Optional conservative travel estimate; zero preserves the registered-radius and buffer rules.
+AIRWAY_COMPLAINT_REVIEW_HOURS = max(1, int(os.environ.get("AIRWAY_COMPLAINT_REVIEW_HOURS", "24")))
+AIRWAY_TRAVEL_SPEED_KMH = max(0, int(os.environ.get("AIRWAY_TRAVEL_SPEED_KMH", "0")))
+AIRWAY_TRAVEL_ROUTE_FACTOR = max(1.0, float(os.environ.get("AIRWAY_TRAVEL_ROUTE_FACTOR", "1.4")))
+
 RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "" if AIRWAY_PRODUCTION else "dummy_secret")
 RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "" if AIRWAY_PRODUCTION else "dummy_webhook_secret")
 

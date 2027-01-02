@@ -31,9 +31,20 @@ def demo_enabled():
 
 
 def current_bank(worker):
-    if not demo_enabled() or worker is None:
+    if worker is None:
         return None
-    return WorkerPayoutBank.objects.filter(worker=worker, provider="demo").first()
+    if demo_enabled():
+        return WorkerPayoutBank.objects.filter(worker=worker, provider="demo").first()
+    from .manual_bank_review import enabled
+    if enabled():
+        from .models import WorkerBankReview
+        bank = WorkerPayoutBank.objects.filter(worker=worker, provider="manual_verified").first()
+        if bank and WorkerBankReview.objects.filter(
+            worker=worker, bank_version=bank.version, reference=bank.reference,
+            state=WorkerBankReview.State.APPROVED,
+        ).exists():
+            return bank
+    return None
 
 
 def display(bank):
@@ -57,7 +68,10 @@ class WorkerBankVerificationView(APIView):
 
     def post(self, request):
         if not demo_enabled():
-            return Response({"detail": "Bank verification is unavailable."}, status=503)
+            from .manual_bank_review import enabled
+            detail = ("Contact AIRway support for independent beneficiary verification."
+                      if enabled() else "Bank verification is unavailable.")
+            return Response({"detail": detail}, status=503)
         if not isinstance(request.data, dict):
             return Response({"detail": "Enter the demo account details."}, status=400)
         number = request.data.get("account_number")
