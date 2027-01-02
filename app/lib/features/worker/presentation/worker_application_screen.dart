@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -465,9 +465,9 @@ class _WorkerApplicationScreenState extends State<WorkerApplicationScreen> {
       }
       _change(() {
         if (profile) {
-          _photo = File(picked.path);
+          _photo = pickedFile(picked);
         } else {
-          _id = File(picked.path);
+          _id = pickedFile(picked);
         }
         _errors.remove(field);
       });

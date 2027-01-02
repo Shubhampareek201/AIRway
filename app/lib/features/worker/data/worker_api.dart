@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:airway/features/notification/data/job_alerts.dart';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 import 'package:airway/core/network/response_body.dart';
 import 'package:airway/core/network/auth_api.dart';
 import 'package:airway/core/storage/secure_session_storage.dart';

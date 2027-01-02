@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
 import 'package:flutter/material.dart';
@@ -50,7 +50,7 @@ class _ElectricalIssueDetailsScreenState
         maxHeight: 1600,
       );
       if (picked != null && mounted) {
-        setState(() => _photo = File(picked.path));
+        setState(() => _photo = pickedFile(picked));
       }
     } catch (e) {
       if (mounted) {
@@ -177,7 +177,7 @@ class _ElectricalIssueDetailsScreenState
           if (_photo != null) ...[
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: Image.file(_photo!, height: 190, width: double.infinity, fit: BoxFit.cover),
+              child: Image(image: pickedImage(_photo!), height: 190, width: double.infinity, fit: BoxFit.cover),
             ),
             Align(
               alignment: Alignment.centerRight,

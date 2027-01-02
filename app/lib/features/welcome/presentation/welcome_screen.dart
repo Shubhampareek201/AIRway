@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:airway/core/theme/airway_colors.dart';
 import 'package:airway/core/localization/airway_text.dart';
@@ -129,7 +130,9 @@ class AirwayEntrance extends StatelessWidget {
                                               // Language remains selected for this session.
                                             }
                                           },
-                                          child: Text(t('हिन्दी में देखें', 'View in English')),
+                                          child: Text(t('हिन्दी में देखें', 'View in English'),
+                                            style: kIsWeb && AirwayLocale.current.languageCode != 'hi'
+                                                ? const TextStyle(fontFamily: 'AirwayDevanagari') : null),
                                         ),
                                       ] else ...[
                                         const SizedBox(height: 28),

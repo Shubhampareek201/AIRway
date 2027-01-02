@@ -1,4 +1,5 @@
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:airway/features/notification/data/job_alerts.dart';
 import 'package:airway/core/localization/airway_text.dart';
@@ -77,7 +78,15 @@ class _NotificationPreferencesScreenState
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(AirwayText.tr('Notification preferences', 'नोटिफ़िकेशन प्राथमिकताएँ'))),
-      body: _loading
+      body: kIsWeb
+          ? ListTile(
+              leading: const Icon(Icons.notifications_outlined),
+              title: Text(AirwayText.tr('In-app notifications', 'ऐप में सूचनाएँ')),
+              subtitle: Text(AirwayText.tr(
+                'Open AIRway to check updates. Push alerts are unavailable in this web test.',
+                'अपडेट देखने के लिए AIRway खोलें। वेब टेस्ट में पुश सूचनाएँ उपलब्ध नहीं हैं।')),
+            )
+          : _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               padding: const EdgeInsets.all(16),

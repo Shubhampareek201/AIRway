@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$DJANGO_SETTINGS_MODULE" == config.pilot && "$AIRWAY_ENV" == pilot ]] || exit 1
+python pilot_web.py install
 python manage.py migrate --noinput
 python manage.py setup_airway_pilot
 python manage.py collectstatic --noinput --verbosity 0

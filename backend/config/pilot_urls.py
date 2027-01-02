@@ -3,6 +3,7 @@ from django.http import JsonResponse
 from django.urls import path
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
+from django.views.generic import RedirectView
 
 from .urls import urlpatterns as app_urls
 
@@ -16,4 +17,8 @@ def health(request):
     return JsonResponse({"service": "airway-pilot", "ready": True})
 
 
-urlpatterns = [path("healthz/", health, name="pilot-health"), *app_urls]
+urlpatterns = [
+    path("", RedirectView.as_view(url="/iphone/", permanent=False)),
+    path("healthz/", health, name="pilot-health"),
+    *app_urls,
+]

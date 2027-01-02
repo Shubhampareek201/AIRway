@@ -1,10 +1,10 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 import 'package:airway/core/network/response_body.dart';
 
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show kReleaseMode, kIsWeb;
 
 class AuthApiException implements Exception {
   const AuthApiException(this.message);
@@ -18,7 +18,7 @@ class AuthApiException implements Exception {
 class AuthApi {
   AuthApi._();
 
-  static const String baseUrl = String.fromEnvironment(
+  static final String baseUrl = kIsWeb ? Uri.base.origin : const String.fromEnvironment(
     'AIRWAY_API_BASE_URL',
     defaultValue: kReleaseMode ? '' : 'http://192.168.1.4:8000',
   );

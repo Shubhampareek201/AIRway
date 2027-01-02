@@ -8,6 +8,7 @@ import 'worker_goals.dart';
 import 'worker_agenda.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_start_otp.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:airway/features/worker/presentation/worker_ui.dart';
 import 'package:airway/features/worker/presentation/widgets/worker_payout_account.dart';
 import 'package:airway/features/worker/presentation/worker_earnings_overview.dart';
@@ -186,8 +187,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
     WidgetsBinding.instance.addObserver(this);
     _jobClock.resume();
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
-    _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
-    _pushForegroundSubscription = FirebaseMessaging.onMessage.listen((message) => _handlePushOpen(message, foreground: true));
+    _pushOpenSubscription = PushNotificationService.opened.listen(_handlePushOpen);
+    _pushForegroundSubscription = PushNotificationService.messages.listen((message) => _handlePushOpen(message, foreground: true));
     _loadDashboard().then((_) async {
       if (!mounted) return;
       _startOfferPolling();
@@ -198,7 +199,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         await _handleOfferAlert(id, foreground: false);
         return;
       }
-      final initial = await FirebaseMessaging.instance.getInitialMessage().catchError((_) => null);
+      final initial = await PushNotificationService.initialMessage().catchError((_) => null);
       if (!mounted) return;
       if (initial != null) {
         await _handlePushOpen(initial);
@@ -1847,6 +1848,8 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
               const SizedBox(height: 2),
               Text(!profile.hasBasePin
                   ? t('Set a work pin in Profile to receive requests', 'रिक्वेस्ट के लिए प्रोफ़ाइल में पिन जोड़ें')
+                  : kIsWeb && online ? t('Keep AIRway open for requests', 'रिक्वेस्ट के लिए AIRway खुला रखें')
+                  : kIsWeb ? t('Go online to accept', 'स्वीकारने के लिए ऑनलाइन हों')
                   : online ? t('Ready for new requests', 'नई रिक्वेस्ट के लिए उपलब्ध')
                   : t('Alerts on · Go online to accept', 'अलर्ट चालू · स्वीकारने के लिए ऑनलाइन हों'),
                   style: WorkerLook.small.copyWith(color: online ? Colors.white : WorkerLook.muted)),

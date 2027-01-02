@@ -127,13 +127,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     super.initState();
     PushNotificationService.initializeForAuthenticatedUser().catchError((_) {});
     _visitSubscription = catalog.ServiceDetailScreen.visits.listen(_rememberVisit);
-    _pushOpenSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_handlePushOpen);
-    FirebaseMessaging.instance.getInitialMessage().then((message) {
+    _pushOpenSubscription = PushNotificationService.opened.listen(_handlePushOpen);
+    PushNotificationService.initialMessage().then((message) {
       if (message != null) _handlePushOpen(message);
     });
     _refresh();
     WidgetsBinding.instance.addObserver(this);
-    _visitMessages = FirebaseMessaging.onMessage.listen((message) {
+    _visitMessages = PushNotificationService.messages.listen((message) {
       if (mounted && _visitEvent(message)) unawaited(_loadHomeOrders());
     });
     _scheduleVisits();

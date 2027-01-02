@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 
 import 'package:airway/core/network/auth_api.dart';
 

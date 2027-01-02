@@ -96,3 +96,27 @@ class PilotFirebaseTests(SimpleTestCase):
                     self.assertEqual(firebase_file(root), "")
                 normal.rename(root / "other.json")
                 self.assertEqual(firebase_file(root), "")
+
+
+class WebPilotTests(SimpleTestCase):
+    @override_settings(ROOT_URLCONF="config.pilot_urls")
+    def test_pilot_landing_page(self):
+        self.assertRedirects(self.client.get("/"), "/iphone/", fetch_redirect_response=False)
+
+    def test_packaged_app_is_confined_to_iphone(self):
+        import gzip
+        import json
+        from pilot_web import CLIENT, allowed, install
+
+        for unsafe in ("../.env", "assets/../settings.py", "assets/.env", "/admin/", "main.dart.js.map"):
+            self.assertFalse(allowed(unsafe, CLIENT))
+        with TemporaryDirectory() as folder:
+            install(Path(folder))
+            site = Path(folder) / "iphone"
+            self.assertIn('<base href="/iphone/">', (site / "index.html").read_text())
+            manifest = json.loads((site / "manifest.json").read_text())
+            self.assertEqual(manifest["scope"], "./")
+            self.assertEqual(manifest["start_url"], "./")
+            self.assertEqual(manifest["display"], "standalone")
+            for file in ("main.dart.js", "canvaskit/canvaskit.wasm"):
+                self.assertEqual((site / file).read_bytes(), gzip.decompress((site / (file + ".gz")).read_bytes()))

@@ -121,6 +121,7 @@ class GoogleSignInService {
   }
 
   static Future<void> signOut() async {
+    if (kIsWeb) return;
     try {
       await _googleSignIn.signOut();
     } finally {

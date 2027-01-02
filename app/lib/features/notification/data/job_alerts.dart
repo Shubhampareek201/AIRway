@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 
 import 'package:flutter/services.dart';
 

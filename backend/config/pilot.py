@@ -45,3 +45,18 @@ if (RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET) and (
 
 # The standard Firebase service reads this runtime path and checks revoked tokens.
 os.environ["FIREBASE_CREDENTIALS_PATH"] = firebase_file()
+
+
+def web_app_headers(headers, path, url):
+    if url.startswith("/iphone/"):
+        # Flutter's loader and main.dart.js have stable names across releases.
+        headers["Cache-Control"] = "no-cache"
+        headers["X-Frame-Options"] = "DENY"
+        headers["Referrer-Policy"] = "same-origin"
+
+
+# This tree contains only the public pilot build, never uploaded files.
+WHITENOISE_ROOT = BASE_DIR / "pilot-public"
+WHITENOISE_INDEX_FILE = True
+WHITENOISE_ALLOW_ALL_ORIGINS = False
+WHITENOISE_ADD_HEADERS_FUNCTION = web_app_headers

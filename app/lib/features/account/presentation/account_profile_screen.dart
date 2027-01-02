@@ -1,5 +1,5 @@
 import 'package:airway/core/widgets/customer_ui.dart';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 import 'package:airway/core/localization/airway_text.dart';
 
 import 'package:flutter/material.dart';
@@ -137,7 +137,7 @@ class _AccountProfileScreenState extends State<AccountProfileScreen> {
         maxHeight: 1200,
       );
       if (picked == null || !mounted) return;
-      final file = File(picked.path);
+      final file = pickedFile(picked);
       if (await file.length() > 5 * 1024 * 1024) {
         _message(AirwayText.tr('Choose an image smaller than 5 MB.', '5 MB से छोटी इमेज चुनें।'));
         return;
@@ -186,7 +186,7 @@ class _AccountProfileScreenState extends State<AccountProfileScreen> {
         : _profile?['photo_url']?.toString();
     Widget image;
     if (photo != null) {
-      image = Image.file(photo, width: 84, height: 84, fit: BoxFit.cover,
+      image = Image(image: pickedImage(photo), width: 84, height: 84, fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => _avatarFallback());
     } else if (photoUrl != null && photoUrl.isNotEmpty) {
       image = Image.network(

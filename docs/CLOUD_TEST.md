@@ -34,3 +34,25 @@ The sample customer has a saved test address and one service in Rawatbhata. Put 
 4. From another network test a new Google signup and a separate Indian phone signup with SMS verification. A new worker must still complete the approval flow. No invite code is required. Without the server file, Firebase operations fail closed. Password logins for the seeded accounts remain available.
 
 Live Razorpay credentials are rejected. Without a test key pair no payment or advance can be completed, so new paid job offers cannot be tested. A working health check only confirms the web service and its database.
+
+## iPhone web test
+
+Open [AIRway](https://airway-pilot-vnnh.onrender.com/iphone/) in Safari. Choose Share → Add to Home Screen, enable Open as Web App if shown, then choose Add. Open the icon before signing in. Safari and the installed app can use separate browser storage. Internet access is required.
+
+Use the existing AIRway mobile number or email and password. This web build has no new signup, phone verification, Google login or background push. It keeps the normal in-app inbox and foreground worker offer checks. The same pilot account permissions and test payment restrictions apply. Use only test details.
+
+### Refresh the pilot client after Flutter changes
+
+The Render service builds from the backend directory. To keep its free Python instance independent of Flutter tooling, package the web release before deploying. From the repository root with Flutter 3.50.4 and Python installed, run
+
+```powershell
+cd app
+flutter pub get
+flutter build web --release --base-href /iphone/ --no-web-resources-cdn
+cd ../backend
+python pilot_web.py pack ../app/build/web
+python pilot_web.py install
+cd ..
+```
+
+Commit the source and the refreshed pilot-client.zip together. Include pilot-runtime.zip when the CanvasKit runtime changes. The startup script expands the archives into a private build directory served by WhiteNoise at /iphone/. Only the browser assets belong in the bundles. Keep signing keys, server configuration, service accounts and tester passwords out of this build. After the manual Render deploy, check /healthz/, /iphone/ and sign-in for both roles.

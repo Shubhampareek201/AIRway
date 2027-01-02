@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'airway_colors.dart';
 
@@ -22,6 +23,7 @@ class AirwayTheme {
   static ThemeData get light {
     return ThemeData(
       useMaterial3: true,
+      fontFamilyFallback: kIsWeb ? const ['AirwayDevanagari'] : null,
       materialTapTargetSize: MaterialTapTargetSize.padded,
       brightness: Brightness.light,
       colorScheme: _scheme,

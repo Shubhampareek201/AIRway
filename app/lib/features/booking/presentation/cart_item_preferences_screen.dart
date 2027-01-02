@@ -1,6 +1,6 @@
 import 'package:airway/core/widgets/customer_ui.dart';
 import 'package:airway/core/localization/airway_text.dart';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -125,7 +125,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
       );
       if (picked != null && mounted) {
         setState(() {
-          selectedFormPhotos[fieldKey] = File(picked.path);
+          selectedFormPhotos[fieldKey] = pickedFile(picked);
           removedFormPhotos.remove(fieldKey);
           answers[fieldKey] = 'uploaded';
         });
@@ -149,7 +149,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
       );
       if (picked != null && mounted) {
         setState(() {
-          selectedPhoto = File(picked.path);
+          selectedPhoto = pickedFile(picked);
           removeExistingPhoto = false;
         });
       }
@@ -268,7 +268,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
                       if (selectedPhoto != null)
                         ClipRRect(
                           borderRadius: BorderRadius.circular(12),
-                          child: Image.file(selectedPhoto!, height: 170, fit: BoxFit.cover),
+                          child: Image(image: pickedImage(selectedPhoto!), height: 170, fit: BoxFit.cover),
                         )
                       else if (widget.hasIssuePhoto && !removeExistingPhoto)
                         Container(
@@ -416,7 +416,7 @@ class _CartItemPreferencesScreenState extends State<CartItemPreferencesScreen> {
           if (selected != null)
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: Image.file(selected, height: 140, width: double.infinity, fit: BoxFit.cover),
+              child: Image(image: pickedImage(selected), height: 140, width: double.infinity, fit: BoxFit.cover),
             )
           else if (attached)
             Container(

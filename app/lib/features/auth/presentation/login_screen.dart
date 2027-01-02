@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -36,9 +36,9 @@ class _LoginScreenState extends State<LoginScreen> {
   final _form = GlobalKey<FormState>();
   _SignInMethod? _busy;
   bool _obscurePassword = true;
-  bool _useEmail = false;
+  bool _useEmail = kIsWeb;
   bool _submitted = false;
-  bool _showPassword = false;
+  bool _showPassword = kIsWeb;
   String? _error;
 
   @override
@@ -168,19 +168,21 @@ class _LoginScreenState extends State<LoginScreen> {
     return AuthPage(
       title: t('Welcome back', 'फिर से स्वागत है'),
       children: [
-        FilledButton.icon(
-          style: FilledButton.styleFrom(minimumSize: const Size(48, 56), backgroundColor: _forest, shape: shape),
-          icon: const Icon(Icons.sms_outlined),
-          onPressed: disabled ? null : () => _open(PhoneLoginScreen(initialPhone: _phoneController.text)),
-          label: Text(t('Continue with mobile OTP', 'मोबाइल OTP से आगे बढ़ें')),
-        ),
-        const SizedBox(height: 10),
-        TextButton.icon(
-          onPressed: disabled ? null : () => setState(() => _showPassword = !_showPassword),
-          icon: Icon(_showPassword ? Icons.keyboard_arrow_up : Icons.lock_outline_rounded),
-          label: Text(_showPassword ? t('Hide password sign-in', 'पासवर्ड लॉगिन छुपाएँ')
-              : t('Sign in with password', 'पासवर्ड से लॉगिन करें')),
-        ),
+        if (!kIsWeb) ...[
+          FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 56), backgroundColor: _forest, shape: shape),
+            icon: const Icon(Icons.sms_outlined),
+            onPressed: disabled ? null : () => _open(PhoneLoginScreen(initialPhone: _phoneController.text)),
+            label: Text(t('Continue with mobile OTP', 'मोबाइल OTP से आगे बढ़ें')),
+          ),
+          const SizedBox(height: 10),
+          TextButton.icon(
+            onPressed: disabled ? null : () => setState(() => _showPassword = !_showPassword),
+            icon: Icon(_showPassword ? Icons.keyboard_arrow_up : Icons.lock_outline_rounded),
+            label: Text(_showPassword ? t('Hide password sign-in', 'पासवर्ड लॉगिन छुपाएँ')
+                : t('Sign in with password', 'पासवर्ड से लॉगिन करें')),
+          ),
+        ],
         if (_showPassword) ...[
           _LoginTabs(
             email: _useEmail,
@@ -259,14 +261,15 @@ class _LoginScreenState extends State<LoginScreen> {
               ]),
             ),
           ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
-              onPressed: disabled ? null : () => _open(ForgotPasswordScreen(initialPhone: _phoneController.text)),
-              child: Text(t('Forgot password?', 'पासवर्ड भूल गए?')),
+          if (kIsWeb) const SizedBox(height: 20) else
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
+                onPressed: disabled ? null : () => _open(ForgotPasswordScreen(initialPhone: _phoneController.text)),
+                child: Text(t('Forgot password?', 'पासवर्ड भूल गए?')),
+              ),
             ),
-          ),
           FilledButton(
             style: FilledButton.styleFrom(
               minimumSize: const Size(0, 56),
@@ -292,38 +295,49 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Text(_error!, style: const TextStyle(color: AirwayColors.error)),
             ),
           ),
-        Padding(
-          padding: EdgeInsets.symmetric(vertical: compact ? 14 : 22),
-          child: Row(children: [
-            const Expanded(child: Divider(color: AirwayColors.borderStrong)),
-            Flexible(
-              flex: 2,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(t('or continue with', 'या इससे जारी रखें'),
-                  textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 13)),
+        if (kIsWeb)
+          Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: Text(t(
+              'Use your existing AIRway account. To add AIRway on iPhone, open Safari and choose Share, then Add to Home Screen.',
+              'अपने मौजूदा AIRway खाते से लॉगिन करें। iPhone में Safari खोलें और शेयर और फिर होम स्क्रीन पर जोड़ें चुनें।'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: _muted, height: 1.5, fontSize: 13)),
+          )
+        else ...[
+          Padding(
+            padding: EdgeInsets.symmetric(vertical: compact ? 14 : 22),
+            child: Row(children: [
+              const Expanded(child: Divider(color: AirwayColors.borderStrong)),
+              Flexible(
+                flex: 2,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(t('or continue with', 'या इससे जारी रखें'),
+                    textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 13)),
+                ),
               ),
-            ),
-            const Expanded(child: Divider(color: AirwayColors.borderStrong)),
-          ]),
-        ),
-        _AlternativeMethods(
-          onGoogle: disabled ? null : () => _signIn(_SignInMethod.google),
-          signingIn: _busy == _SignInMethod.google,
-        ),
-        SizedBox(height: compact ? 8 : 18),
-        Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(t('New to AIRway?', 'AIRway पर नए हैं?'), style: const TextStyle(color: _muted)),
-            TextButton(
-              onPressed: disabled ? null : () => _open(const SignupScreen()),
-              child: Text(t('Create account', 'खाता बनाएँ'),
-                style: const TextStyle(fontWeight: FontWeight.w800)),
-            ),
-          ],
-        ),
+              const Expanded(child: Divider(color: AirwayColors.borderStrong)),
+            ]),
+          ),
+          _AlternativeMethods(
+            onGoogle: disabled ? null : () => _signIn(_SignInMethod.google),
+            signingIn: _busy == _SignInMethod.google,
+          ),
+          SizedBox(height: compact ? 8 : 18),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(t('New to AIRway?', 'AIRway पर नए हैं?'), style: const TextStyle(color: _muted)),
+              TextButton(
+                onPressed: disabled ? null : () => _open(const SignupScreen()),
+                child: Text(t('Create account', 'खाता बनाएँ'),
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }

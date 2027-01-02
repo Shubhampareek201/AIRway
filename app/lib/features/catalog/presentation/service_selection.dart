@@ -1,5 +1,5 @@
 import 'package:airway/core/widgets/customer_ui.dart';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -199,8 +199,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                               width: double.infinity,
                               color: AirwayColors.surfaceVariant,
                               alignment: Alignment.center,
-                              child: Image.file(
-                                photo,
+                              child: Image(image: pickedImage(photo),
                                 height: 150,
                                 width: double.infinity,
                                 fit: BoxFit.contain,
@@ -239,7 +238,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                 maxWidth: 1600, maxHeight: 1600,
                               );
                               if (picked != null && sheetContext.mounted) {
-                                selectedFormPhotos[field.key] = File(picked.path);
+                                selectedFormPhotos[field.key] = pickedFile(picked);
                                 updateFormAnswer(field.key, null, setSheetState);
                               }
                             },
@@ -254,7 +253,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                 maxWidth: 1600, maxHeight: 1600,
                               );
                               if (picked != null && sheetContext.mounted) {
-                                selectedFormPhotos[field.key] = File(picked.path);
+                                selectedFormPhotos[field.key] = pickedFile(picked);
                                 updateFormAnswer(field.key, null, setSheetState);
                               }
                             },
@@ -500,7 +499,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                             if (selectedPhoto != null) ...[
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(12),
-                                child: Image.file(selectedPhoto!, height: 140, width: double.infinity, fit: BoxFit.cover),
+                                child: Image(image: pickedImage(selectedPhoto!), height: 140, width: double.infinity, fit: BoxFit.cover),
                               ),
                               Align(
                                 alignment: Alignment.centerRight,
@@ -518,7 +517,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                       source: ImageSource.camera, imageQuality: 82,
                                       maxWidth: 1600, maxHeight: 1600,
                                     );
-                                    if (picked != null) setSheetState(() => selectedPhoto = File(picked.path));
+                                    if (picked != null) setSheetState(() => selectedPhoto = pickedFile(picked));
                                   },
                                   icon: const Icon(Icons.camera_alt_outlined),
                                   label: Text(AirwayText.tr('Camera', 'कैमरा')),
@@ -530,7 +529,7 @@ mixin ServiceSelection<T extends StatefulWidget> on State<T> {
                                       source: ImageSource.gallery, imageQuality: 82,
                                       maxWidth: 1600, maxHeight: 1600,
                                     );
-                                    if (picked != null) setSheetState(() => selectedPhoto = File(picked.path));
+                                    if (picked != null) setSheetState(() => selectedPhoto = pickedFile(picked));
                                   },
                                   icon: const Icon(Icons.photo_library_outlined),
                                   label: Text(AirwayText.tr('Gallery', 'गैलरी')),

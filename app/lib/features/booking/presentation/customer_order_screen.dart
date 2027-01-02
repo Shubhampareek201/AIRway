@@ -1,3 +1,4 @@
+import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'package:airway/core/widgets/airway_motion.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:airway/core/widgets/customer_ui.dart';
@@ -117,7 +118,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
     razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, onPaymentError);
     razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, onExternalWallet);
     loadOrder();
-    _visitUpdates = FirebaseMessaging.onMessage.listen((message) {
+    _visitUpdates = PushNotificationService.messages.listen((message) {
       if (mounted && !_busy && !loading && ModalRoute.of(context)?.isCurrent == true &&
           message.data['order_id']?.toString() == widget.orderId.toString() &&
           const {'customer_worker_arrived', 'customer_visit_started', 'customer_completion_otp',

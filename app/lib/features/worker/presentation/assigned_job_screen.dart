@@ -1,5 +1,6 @@
+import 'package:airway/features/notification/data/push_notification_service.dart';
 import 'dart:async';
-import 'dart:io';
+import 'package:airway/core/network/platform_io.dart';
 import 'offer_highlights.dart';
 import 'job_schedule.dart';
 
@@ -59,7 +60,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _jobClock.resume();
-    _cashUpdates = FirebaseMessaging.onMessage.listen((message) {
+    _cashUpdates = PushNotificationService.messages.listen((message) {
       final job = _jobDetail;
       if (mounted && job != null && message.data['notification_kind'] == 'worker_visit_cancelled' &&
           message.data['assignment_id']?.toString() == job.assignmentId.toString()) {
@@ -192,7 +193,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       }
       return false;
     }
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       final settings = await FirebaseMessaging.instance.getNotificationSettings();
       if (settings.authorizationStatus != AuthorizationStatus.authorized) {
         if (mounted) {
@@ -250,7 +251,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
         return;
       }
       late final LocationSettings settings;
-      if (defaultTargetPlatform == TargetPlatform.android) {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         settings = AndroidSettings(
           accuracy: LocationAccuracy.high,
           distanceFilter: 10,
@@ -263,7 +264,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             setOngoing: true,
           ),
         );
-      } else if (defaultTargetPlatform == TargetPlatform.iOS) {
+      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
         settings = AppleSettings(
           accuracy: LocationAccuracy.best,
           activityType: ActivityType.automotiveNavigation,
@@ -647,7 +648,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
                       imageQuality: 85,
                     );
                     if (picked != null) {
-                      setDialogState(() => evidencePhoto = File(picked.path));
+                      setDialogState(() => evidencePhoto = pickedFile(picked));
                     }
                   },
                   icon: const Icon(Icons.add_photo_alternate_outlined),
@@ -2060,7 +2061,7 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
       await WorkerApi.uploadJobEvidence(
         job.assignmentId,
         stage: stage,
-        photo: File(picked.path),
+        photo: pickedFile(picked),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

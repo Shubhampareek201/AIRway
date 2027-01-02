@@ -59,3 +59,4 @@ FIREBASE_CREDENTIALS_PATH
 **/key.properties
 **/play-service-account*.json
 backend/staticfiles/
+backend/pilot-public/
