@@ -1,7 +1,9 @@
-import 'dart:ui' show Locale;
-
 import 'package:airway/core/localization/airway_locale.dart';
 import 'package:airway/core/localization/airway_text.dart';
+import 'package:airway/features/welcome/presentation/welcome_screen.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart' show MaterialApp;
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -47,5 +49,34 @@ void main() {
     AirwayLocale.notifier.value = const Locale('hi');
     await AirwayLocale.initialize();
     expect(AirwayLocale.current, const Locale('en'));
+  });
+
+  testWidgets('welcome switches both ways without a reload', (tester) async {
+    await tester.pumpWidget(
+      ValueListenableBuilder<Locale>(
+        valueListenable: AirwayLocale.notifier,
+        builder: (context, locale, _) => MaterialApp(
+          locale: locale,
+          supportedLocales: const [Locale('en'), Locale('hi')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: const WelcomeScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Get started'), findsOneWidget);
+
+    Future<void> switchLanguage(String label) async {
+      final button = find.text(label);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await switchLanguage('हिन्दी में देखें');
+    expect(find.text('शुरू करें'), findsOneWidget);
+    await switchLanguage('View in English');
+    expect(find.text('Get started'), findsOneWidget);
   });
 }

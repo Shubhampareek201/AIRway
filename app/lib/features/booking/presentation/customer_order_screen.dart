@@ -671,6 +671,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
 
 
   Future<void> _repeatReminder(Map<String, dynamic> row) async {
+    final t = AirwayText.tr;
     final id = int.tryParse(row['booking_id'].toString());
     if (id == null) return;
     final reminder = row['repeat_reminder'];
@@ -699,6 +700,7 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   }
 
   Future<void> _requestReplacement(Map<String, dynamic> row) async {
+    final t = AirwayText.tr;
     final id = int.tryParse(row['booking_id'].toString());
     if (id == null) return;
     final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(

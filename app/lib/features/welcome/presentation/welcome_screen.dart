@@ -27,6 +27,7 @@ class AirwayEntrance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isHindi = Localizations.localeOf(context).languageCode == 'hi';
     final reduced = MediaQuery.disableAnimationsOf(context);
     final t = AirwayText.tr;
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -125,13 +126,13 @@ class AirwayEntrance extends StatelessWidget {
                                           onPressed: () async {
                                             try {
                                               await AirwayLocale.saveLanguage(
-                                                AirwayLocale.current.languageCode == 'hi' ? 'en' : 'hi');
+                                                isHindi ? 'en' : 'hi');
                                             } catch (_) {
                                               // Language remains selected for this session.
                                             }
                                           },
                                           child: Text(t('हिन्दी में देखें', 'View in English'),
-                                            style: kIsWeb && AirwayLocale.current.languageCode != 'hi'
+                                            style: kIsWeb && !isHindi
                                                 ? const TextStyle(fontFamily: 'AirwayDevanagari') : null),
                                         ),
                                       ] else ...[
