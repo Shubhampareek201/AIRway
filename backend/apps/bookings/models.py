@@ -1279,3 +1279,37 @@ class AvailabilityInterest(TimeStampedModel):
             models.UniqueConstraint(fields=["customer", "signature"], name="unique_availability_interest"),
         ]
         indexes = [models.Index(fields=["state", "next_check_at"], name="availability_interest_due_idx")]
+
+
+class EmergencyReplacement(TimeStampedModel):
+    """One auditable request per original assignment, including group scope."""
+    class State(models.TextChoices):
+        REQUESTED = "requested", "Requested"
+        REVIEW = "review", "Operations review"
+        REOPENED = "reopened", "Reopened for matching"
+        DECLINED = "declined", "Declined"
+
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="emergency_replacements")
+    appointment_group = models.ForeignKey(AppointmentGroup, on_delete=models.PROTECT, null=True, blank=True)
+    original_assignment_id = models.PositiveBigIntegerField(unique=True, editable=False)
+    former_worker = models.ForeignKey("workers.WorkerProfile", on_delete=models.PROTECT)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name="requested_emergency_replacements")
+    reason = models.CharField(max_length=40)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.REQUESTED, db_index=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name="reviewed_emergency_replacements")
+    review_note = models.CharField(max_length=255, blank=True)
+    assignment_snapshot = models.JSONField(default=list, blank=True, editable=False)
+
+
+class ServiceRepeatReminder(TimeStampedModel):
+    """Explicit one-time consent linked to a completed service; never a booking."""
+    class State(models.TextChoices):
+        WAITING = "waiting", "Waiting"
+        SENT = "sent", "Sent"
+        CANCELLED = "cancelled", "Cancelled"
+
+    booking = models.OneToOneField(Booking, on_delete=models.CASCADE, related_name="repeat_reminder")
+    due_at = models.DateTimeField(db_index=True)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.WAITING, db_index=True)

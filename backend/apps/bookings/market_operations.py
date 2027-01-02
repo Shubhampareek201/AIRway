@@ -165,6 +165,9 @@ def process_collection(order_id):
             customer_notice(booking, order, "balance_reminder", "Your final balance is due",
                             f"₹{amount} remains due for this completed appointment. Open the order to pay or contact AIRway if there is a problem.")
             case.attempts = 1
+        if age >= timedelta(hours=72):
+            from apps.workers.protection import open_cases
+            open_cases(order, booking.appointment_group_id)
         if age >= timedelta(hours=72) and case.attempts < 2:
             _notify_staff(case, "Completed appointment awaiting balance",
                           f"Booking #{booking.pk} still has an undisputed payable balance. Review payment and worker earnings.")

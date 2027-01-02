@@ -14,8 +14,13 @@ from rest_framework.views import APIView
 from .models import WorkerPayoutBank, WorkerProfile
 
 
-# This module only implements synthetic lookup. A live key alone cannot verify a beneficiary.
-LIVE_VERIFICATION_AVAILABLE = False
+# Live readiness is explicit, not inferred from ordinary payment gateway keys.
+def live_verification_configured():
+    from .live_bank_provider import configured
+    return configured()
+
+
+LIVE_VERIFICATION_AVAILABLE = False  # Historical default; live checks use the function.
 
 # Synthetic test records only. Never infer a holder from the worker's profile.
 _DEMO_ACCOUNTS = {
@@ -35,9 +40,17 @@ def current_bank(worker):
         return None
     if demo_enabled():
         return WorkerPayoutBank.objects.filter(worker=worker, provider="demo").first()
+    from .models import WorkerBankReview
+    from .live_bank_provider import configured, source_fingerprint
+    if configured():
+        bank = WorkerPayoutBank.objects.filter(worker=worker, provider="razorpayx").first()
+        if bank and WorkerBankReview.objects.filter(
+            worker=worker, bank_version=bank.version, provider_fund_account=bank.reference,
+            provider_account_fingerprint=source_fingerprint(), state=WorkerBankReview.State.APPROVED,
+        ).exists():
+            return bank
     from .manual_bank_review import enabled
     if enabled():
-        from .models import WorkerBankReview
         bank = WorkerPayoutBank.objects.filter(worker=worker, provider="manual_verified").first()
         if bank and WorkerBankReview.objects.filter(
             worker=worker, bank_version=bank.version, reference=bank.reference,
@@ -70,7 +83,7 @@ class WorkerBankVerificationView(APIView):
         if not demo_enabled():
             from .manual_bank_review import enabled
             detail = ("Contact AIRway support for independent beneficiary verification."
-                      if enabled() else "Bank verification is unavailable.")
+                      if enabled() or live_verification_configured() else "Bank verification is unavailable.")
             return Response({"detail": detail}, status=503)
         if not isinstance(request.data, dict):
             return Response({"detail": "Enter the demo account details."}, status=400)

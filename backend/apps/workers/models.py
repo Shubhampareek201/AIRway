@@ -400,6 +400,12 @@ class WorkerPayoutBank(models.Model):
     last4 = models.CharField(max_length=4)
     confirmed_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["reference"], condition=models.Q(provider="razorpayx"),
+                                    name="unique_live_bank_beneficiary"),
+        ]
+
     def __str__(self):
         return f"{self.provider.upper()} · {self.bank_name} ••{self.last4} · {self.holder_name}"
 
@@ -885,6 +891,8 @@ class WorkerBankReview(TimeStampedModel):
 
     worker = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="bank_reviews")
     reference = models.CharField(max_length=100, unique=True, help_text="Unique external beneficiary verification reference; never an account number.")
+    provider_fund_account = models.CharField(max_length=100, blank=True, help_text="Optional saved RazorpayX fund account ID; reference must be the validation ID.")
+    provider_account_fingerprint = models.CharField(max_length=64, blank=True, editable=False)
     holder_name = models.CharField(max_length=100)
     bank_name = models.CharField(max_length=80)
     ifsc = models.CharField(max_length=11)
@@ -902,3 +910,88 @@ class WorkerBankReview(TimeStampedModel):
 
     def __str__(self):
         return f"Bank review #{self.pk} · worker #{self.worker_id} · {self.get_state_display()}"
+
+
+class WorkerServiceCertification(TimeStampedModel):
+    """Staff-reviewed, expiring training evidence for one worker/service link."""
+    class State(models.TextChoices):
+        PENDING = "pending", "Awaiting assessment review"
+        VERIFIED = "verified", "Verified"
+        REVOKED = "revoked", "Revoked"
+
+    worker_service = models.ForeignKey(WorkerService, on_delete=models.SET_NULL, null=True, related_name="certifications")
+    worker_id_snapshot = models.PositiveBigIntegerField(editable=False)
+    service_id_snapshot = models.PositiveBigIntegerField(editable=False)
+    course = models.CharField(max_length=150)
+    assessment_reference = models.CharField(max_length=100, unique=True)
+    valid_until = models.DateField()
+    state = models.CharField(max_length=12, choices=State.choices, default=State.PENDING, db_index=True)
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="submitted_worker_certificates")
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+                                    related_name="reviewed_worker_certificates")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["worker_service", "state", "valid_until"], name="worker_cert_current_idx")]
+
+
+class WorkerProtectionBudget(models.Model):
+    """Serializes monthly approved platform-funded worker pay."""
+    month = models.DateField(unique=True)
+    used_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+
+class WorkerProtectionCase(TimeStampedModel):
+    """Separate from payment status and the existing earning/withdrawal ledger."""
+    class State(models.TextChoices):
+        REVIEW = "review", "Awaiting finance approval"
+        FUNDED = "funded", "Platform-funded earning"
+        RECOVERED = "recovered", "Customer balance settled"
+        CLOSED = "closed", "Closed without funding"
+
+    earning = models.OneToOneField(WorkerEarning, on_delete=models.PROTECT, related_name="protection_case")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.REVIEW, db_index=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    recovered_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    note = models.CharField(max_length=255, blank=True)
+
+
+class LivePayoutAttempt(TimeStampedModel):
+    """One irreversible provider request per reserved worker withdrawal/batch."""
+    class Kind(models.TextChoices):
+        EARNINGS = "earnings", "Job earnings"
+        REWARD = "reward", "Reward"
+        WEEKLY = "weekly", "Weekly batch"
+
+    class State(models.TextChoices):
+        DRAFT = "draft", "Awaiting independent approval"
+        APPROVED = "approved", "Approved to submit"
+        SENDING = "sending", "Submitting"
+        PENDING = "pending", "Provider processing"
+        REVIEW = "review", "Finance reconciliation"
+        PAID = "paid", "Ledger settled"
+        CANCELLED = "cancelled", "Cancelled before submission"
+
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    target_id = models.PositiveBigIntegerField()
+    worker = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    bank_version = models.UUIDField()
+    fund_account = models.CharField(max_length=100)
+    source_fingerprint = models.CharField(max_length=64)
+    reference = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    provider_id = models.CharField(max_length=100, blank=True, null=True, unique=True)
+    provider_status = models.CharField(max_length=32, blank=True)
+    utr = models.CharField(max_length=100, blank=True)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.DRAFT, db_index=True)
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="submitted_live_payouts")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="approved_live_payouts")
+    last_error = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["kind", "target_id"], name="one_live_payout_per_target"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="positive_live_payout_amount"),
+        ]

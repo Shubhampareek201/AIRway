@@ -2143,6 +2143,7 @@ class CustomerOrderDetailView(APIView):
 
     def get(self, request, order_id):
         from apps.payments.stage_rules import completion_verified, inspection_advance
+        from .repeat_reminders import public_reminder
         from apps.payments.customer_money import order_money
         from apps.payments.refunds import cancellation_estimate
         from apps.ratings.models import BookingRating
@@ -2374,6 +2375,7 @@ class CustomerOrderDetailView(APIView):
                 "line_total": str(row.line_total),
                 "advance_amount": advance_rows.get(row.id, {}).get("amount"),
                 "balance_amount": balance_rows.get(row.id, {}).get("amount"),
+                "repeat_reminder": public_reminder(booking),
                 "quality_policy": (booking.pricing_snapshot or {}).get("quality_policy_v1", {}),
                 "completion_verified": completion_verified(booking),
                 "customer_has_rated": booking.id in rated_booking_ids,

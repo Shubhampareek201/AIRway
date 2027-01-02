@@ -1257,3 +1257,36 @@ class BookingFollowUpAdmin(ModelAdmin):
             self.log_change(request, case, f"Retried matching. {len(offers)} offers created.")
             count += len(offers)
         self.message_user(request, f"Created {count} new offers. No booking was cancelled or charged.")
+
+
+from .models import EmergencyReplacement
+
+
+@admin.register(EmergencyReplacement)
+class EmergencyReplacementAdmin(ModelAdmin):
+    list_display = ("id", "booking", "former_worker", "reason", "state", "created_at")
+    list_filter = ("state", "reason")
+    readonly_fields = tuple(field.name for field in EmergencyReplacement._meta.fields)
+    actions = ("approve_replacement",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_dispatch_permission(self, request):
+        return request.user.has_perm("bookings.change_booking")
+
+    @admin.action(description="Review and reopen safe unstarted visits", permissions=["dispatch"])
+    def approve_replacement(self, request, queryset):
+        from .emergency_replacement import reopen
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                record = reopen(pk, request.user)
+                self.message_user(request, f"Replacement #{pk}: {record.get_state_display()} — {record.review_note}")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)

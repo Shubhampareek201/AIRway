@@ -421,6 +421,7 @@ class ServiceQualityPolicy(TimeStampedModel):
     warranty_days = models.PositiveSmallIntegerField(default=0)
     warranty_terms = models.TextField(blank=True)
     requires_verified_capabilities = models.BooleanField(default=False, help_text="Require admin-verified skills for this service even for task-neutral packages.")
+    requires_training_certificate = models.BooleanField(default=False, help_text="Require a current independently reviewed service training certificate for new matching.")
 
     def clean(self):
         super().clean()

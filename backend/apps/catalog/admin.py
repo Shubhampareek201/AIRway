@@ -535,5 +535,5 @@ class VehicleModelAdmin(ModelAdmin):
 
 @admin.register(ServiceQualityPolicy)
 class ServiceQualityPolicyAdmin(ModelAdmin):
-    list_display = ("service", "warranty_days", "requires_verified_capabilities", "updated_at")
+    list_display = ("service", "warranty_days", "requires_verified_capabilities", "requires_training_certificate", "updated_at")
     autocomplete_fields = ("service",)

@@ -868,10 +868,31 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
     );
   }
 
+  Future<void> _requestEmergencyReplacement(WorkerAssignmentDetail job) async {
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: Text(AirwayText.tr('Request emergency replacement?', 'आपातकालीन बदलने का अनुरोध?')),
+      content: Text(AirwayText.tr('AIRway will review your request. The visit remains assigned until operations confirms a replacement.', 'AIRway अनुरोध की समीक्षा करेगा। पुष्टि तक सेवा आपके नाम रहेगी।')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(AirwayText.tr('Back', 'वापस'))),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(AirwayText.tr('Send request', 'अनुरोध भेजें'))),
+      ],
+    ));
+    if (confirmed != true || !mounted) return;
+    try {
+      await BookingApi.request('/api/v1/bookings/${job.bookingId}/replacement/',
+          method: 'POST', data: {'reason': 'worker_emergency'});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AirwayText.tr('Request sent to AIRway operations.', 'अनुरोध AIRway को भेजा गया।'))));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
   Widget _buildDisputeCard(WorkerAssignmentDetail job) {
     final canReport = job.status == BookingStatus.inProgress ||
         job.status == BookingStatus.completed;
-    if (!canReport) return const SizedBox.shrink();
+    final canReplace = job.status == BookingStatus.assigned || job.status == BookingStatus.confirmed;
+    if (!canReport && !canReplace) return const SizedBox.shrink();
     return Card(
       color: Colors.white,
       elevation: 0,
@@ -896,7 +917,15 @@ class _AssignedJobScreenState extends State<AssignedJobScreen> with WidgetsBindi
             'सुरक्षा, व्यवहार, भुगतान या सेवा से जुड़ी समस्या होने पर AIRway सपोर्ट को रिपोर्ट करें।',
           ), style: const TextStyle(color: WorkerLook.muted, fontSize: 13)),
           const SizedBox(height: 10),
-          SizedBox(
+          if (canReplace) SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isActionInProgress ? null : () => _requestEmergencyReplacement(job),
+              icon: const Icon(Icons.support_agent_rounded),
+              label: Text(AirwayText.tr('Request emergency replacement', 'आपातकालीन बदलने का अनुरोध')),
+            ),
+          ),
+          if (canReport) SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
               onPressed: _isActionInProgress ? null : () => _raiseJobDispute(job),

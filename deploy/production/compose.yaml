@@ -1,0 +1,47 @@
+# Run from this directory with an operator-supplied production.env.
+x-runtime: &runtime
+  build:
+    context: ../..
+    dockerfile: deploy/production/Dockerfile
+  image: airway-production:local
+  env_file: production.env
+  restart: unless-stopped
+  volumes:
+    - static:/app/staticfiles
+    - media:/app/media
+    - private:/app/private_uploads
+    - ./secrets/firebase.json:/run/secrets/firebase.json:ro
+    - ./secrets/db-ca.pem:/run/secrets/db-ca.pem:ro
+services:
+  web:
+    <<: *runtime
+    expose: ["8000"]
+  worker:
+    <<: *runtime
+    command: ["celery", "-A", "config", "worker", "--loglevel=INFO", "--concurrency=2"]
+  beat:
+    <<: *runtime
+    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler", "--pidfile="]
+  release:
+    <<: *runtime
+    restart: "no"
+    profiles: ["release"]
+    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput"]
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: "${PUBLIC_HOST:?Set PUBLIC_HOST using --env-file production.env}"
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - static:/srv/static:ro
+      - media:/srv/media:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  static:
+  media:
+  private:
+  caddy-data:
+  caddy-config:

@@ -4,7 +4,7 @@ from uuid import uuid4
 from django.db import transaction
 from django.utils import timezone
 
-from apps.bookings.models import Order
+from apps.bookings.models import Booking, Order
 from .models import Payment
 
 KEY = "gateway_order_create_v1"
@@ -37,9 +37,11 @@ def claim(payment, payload):
 
 
 def _locked(payment_id):
-    order_id = Payment.objects.filter(pk=payment_id).values_list("order_id", flat=True).get()
+    order_id, booking_id = Payment.objects.filter(pk=payment_id).values_list("order_id", "booking_id").get()
     if order_id:
         Order.objects.select_for_update().get(pk=order_id)
+    elif booking_id:
+        Booking.objects.select_for_update().get(pk=booking_id)
     return Payment.objects.select_for_update().get(pk=payment_id)
 
 

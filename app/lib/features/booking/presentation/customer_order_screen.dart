@@ -670,6 +670,55 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
   }
 
 
+  Future<void> _repeatReminder(Map<String, dynamic> row) async {
+    final id = int.tryParse(row['booking_id'].toString());
+    if (id == null) return;
+    final reminder = row['repeat_reminder'];
+    final active = reminder is Map && reminder['state'] == 'waiting';
+    final days = await showDialog<int>(context: context, builder: (ctx) => SimpleDialog(
+      title: Text(t('Remind me to book again', 'फिर से बुक करने का रिमाइंडर')),
+      children: [
+        if (active) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 0),
+          child: Text(t('Cancel current reminder', 'मौजूदा रिमाइंडर हटाएँ'))),
+        for (final day in [30, 60, 90]) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, day),
+          child: Text(t('In $day days', '$day दिन में'))),
+      ],
+    ));
+    if (days == null || !mounted) return;
+    try {
+      await BookingApi.request('/api/v1/bookings/$id/repeat-reminder/',
+        method: days == 0 ? 'DELETE' : 'POST', data: days == 0 ? null : {'days': days});
+      if (!mounted) return;
+      await loadOrder(showLoader: false);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(days == 0
+        ? t('Reminder cancelled.', 'रिमाइंडर हटाया गया।')
+        : t('One-time reminder saved. No booking created.', 'एक बार का रिमाइंडर सेव हुआ। बुकिंग नहीं हुई।'))));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  Future<void> _requestReplacement(Map<String, dynamic> row) async {
+    final id = int.tryParse(row['booking_id'].toString());
+    if (id == null) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: Text(t('Request replacement?', 'प्रोफ़ेशनल बदलने का अनुरोध?')),
+      content: Text(t('AIRway will review your request. Your existing booking and payment stay unchanged.', 'AIRway अनुरोध की समीक्षा करेगा। बुकिंग और भुगतान नहीं बदलेंगे।')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Back', 'वापस'))),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('Send request', 'अनुरोध भेजें'))),
+      ],
+    ));
+    if (confirmed != true || !mounted) return;
+    try {
+      await BookingApi.request('/api/v1/bookings/$id/replacement/',
+          method: 'POST', data: {'reason': 'professional_unavailable'});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('Request sent to AIRway.', 'अनुरोध AIRway को भेजा गया।'))));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
   Future<void> raiseDispute(Map<String, dynamic> row, {bool isNoShow = false}) async {
     final bookingId = int.tryParse(row['booking_id']?.toString() ?? '');
     if (bookingId == null) return;
@@ -2135,6 +2184,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
           OutlinedButton.icon(onPressed: _busy ? null : () => _bookServiceAgain(row),
               icon: const Icon(Icons.replay_rounded, size: 18),
               label: Text(t('Book again', 'फिर से बुक करें'))),
+          TextButton.icon(onPressed: _busy ? null : () => _repeatReminder(row),
+              icon: const Icon(Icons.notifications_outlined, size: 18),
+              label: Text(row['repeat_reminder'] is Map && row['repeat_reminder']['state'] == 'waiting'
+                  ? t('Manage reminder', 'रिमाइंडर प्रबंधित करें') : t('Remind me later', 'बाद में याद दिलाएँ'))),
           if (worker != null)
             TextButton.icon(onPressed: _busy ? null : () => _bookServiceAgain(row, sameProfessional: true),
                 icon: const Icon(Icons.person_outline_rounded, size: 18),
@@ -2196,6 +2249,10 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> with WidgetsB
         if (status == 'in_progress' || complete || row['can_cancel'] == true || row['can_report_no_show'] == true)
           const Divider(height: 18, color: line),
         Wrap(spacing: 6, children: [
+          if (status == 'assigned' || (status == 'confirmed' && worker != null))
+            TextButton.icon(onPressed: _busy ? null : () => _requestReplacement(row),
+              icon: const Icon(Icons.support_agent_rounded, size: 18),
+              label: Text(t('Request replacement', 'प्रोफ़ेशनल बदलने का अनुरोध'))),
           if (status == 'in_progress' || complete || row['can_report_no_show'] == true)
             TextButton.icon(icon: const Icon(Icons.support_agent_rounded, size: 18),
               onPressed: _busy ? null : () => _edit(() => raiseDispute(row, isNoShow: noShow)),

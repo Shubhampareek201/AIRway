@@ -677,6 +677,23 @@ class WorkerWithdrawalRequestItemInline(TabularInline):
 
 @admin.register(WorkerWithdrawalRequest)
 class WorkerWithdrawalRequestAdmin(ModelAdmin):
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        from .live_bank_provider import configured
+        if configured() and request.user.has_perm("workers.manage_worker_payouts"):
+            actions["prepare_live_payout"] = (self.prepare_live_payout.__func__, "prepare_live_payout", "Prepare live payout for independent approval")
+        return actions
+
+    def prepare_live_payout(self, request, queryset):
+        from .live_payouts import prepare
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                attempt = prepare("earnings", pk, request.user)
+                self.message_user(request, f"Live payout #{attempt.pk} prepared. Separate approval required.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+
     inlines = (WorkerWithdrawalRequestItemInline,)
 
     list_display = (
@@ -721,7 +738,13 @@ class WorkerWithdrawalRequestAdmin(ModelAdmin):
             return
         if obj.status != previous.status:
             raise ValidationError("Invalid worker withdrawal status transition.")
-        super().save_model(request, obj, form, change)
+        from .live_payouts import _target_lock, guard_manual
+        with transaction.atomic():
+            _, locked = _target_lock("earnings", obj.pk)
+            guard_manual("earnings", obj.pk)
+            if locked.status != previous.status:
+                raise ValidationError("This payout changed. Reload and try again.")
+            super().save_model(request, obj, form, change)
 
     def has_view_permission(self, request, obj=None):
         return bool(request.user.is_superuser or request.user.has_perm("workers.manage_worker_payouts"))
@@ -765,6 +788,23 @@ class WorkerPayoutSettlementEarningInline(TabularInline):
 
 @admin.register(WorkerPayoutSettlement)
 class WorkerPayoutSettlementAdmin(ModelAdmin):
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        from .live_bank_provider import configured
+        if configured() and request.user.has_perm("workers.manage_worker_payouts"):
+            actions["prepare_live_payout"] = (self.prepare_live_payout.__func__, "prepare_live_payout", "Prepare live payout for independent approval")
+        return actions
+
+    def prepare_live_payout(self, request, queryset):
+        from .live_payouts import prepare
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                attempt = prepare("weekly", pk, request.user)
+                self.message_user(request, f"Live payout #{attempt.pk} prepared. Separate approval required.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+
     inlines = (WorkerPayoutSettlementEarningInline,)
 
     list_display = (
@@ -798,7 +838,13 @@ class WorkerPayoutSettlementAdmin(ModelAdmin):
             return
         if obj.status != previous.status:
             raise ValidationError("Invalid weekly settlement status transition.")
-        super().save_model(request, obj, form, change)
+        from .live_payouts import _target_lock, guard_manual
+        with transaction.atomic():
+            _, locked = _target_lock("weekly", obj.pk)
+            guard_manual("weekly", obj.pk)
+            if locked.status != previous.status:
+                raise ValidationError("This payout changed. Reload and try again.")
+            super().save_model(request, obj, form, change)
 
     def has_view_permission(self, request, obj=None):
         return bool(
@@ -854,6 +900,23 @@ class WorkerRewardTransactionAdmin(ModelAdmin):
 
 @admin.register(WorkerRewardWithdrawal)
 class WorkerRewardWithdrawalAdmin(ModelAdmin):
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        from .live_bank_provider import configured
+        if configured() and request.user.has_perm("workers.manage_worker_payouts"):
+            actions["prepare_live_payout"] = (self.prepare_live_payout.__func__, "prepare_live_payout", "Prepare live payout for independent approval")
+        return actions
+
+    def prepare_live_payout(self, request, queryset):
+        from .live_payouts import prepare
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                attempt = prepare("reward", pk, request.user)
+                self.message_user(request, f"Live payout #{attempt.pk} prepared. Separate approval required.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+
     list_display = ("id", "worker", "amount", "status", "request_key", "payout_destination", "payout_upi_id", "payout_reference", "created_at", "processed_at")
     list_filter = ("status", "created_at")
     search_fields = ("worker__user__name", "worker__user__phone", "request_key", "payout_destination", "payout_upi_id", "payout_reference")
@@ -890,7 +953,13 @@ class WorkerRewardWithdrawalAdmin(ModelAdmin):
 
         previous_status = previous.status
         if previous_status == obj.status:
-            super().save_model(request, obj, form, change)
+            from .live_payouts import _target_lock, guard_manual
+            with transaction.atomic():
+                _, locked = _target_lock("reward", obj.pk)
+                guard_manual("reward", obj.pk)
+                if locked.status != previous_status:
+                    raise ValidationError("This withdrawal changed. Reload and try again.")
+                super().save_model(request, obj, form, change)
             return
 
         allowed = {
@@ -910,7 +979,9 @@ class WorkerRewardWithdrawalAdmin(ModelAdmin):
 
         # Keep wallet ledger updates and the withdrawal status change atomic.
         with transaction.atomic():
-            locked = WorkerRewardWithdrawal.objects.select_for_update().get(pk=obj.pk)
+            from .live_payouts import _target_lock, guard_manual
+            _, locked = _target_lock("reward", obj.pk)
+            guard_manual("reward", locked.pk)
             if locked.status != previous_status:
                 raise ValidationError("This withdrawal was updated by another admin. Reload and try again.")
 
@@ -1062,7 +1133,7 @@ from .models import WorkerBankReview, WorkerPayoutBank
 class WorkerBankReviewForm(forms.ModelForm):
     class Meta:
         model = WorkerBankReview
-        fields = ("worker", "reference", "holder_name", "bank_name", "ifsc", "last4", "evidence_note")
+        fields = ("worker", "reference", "provider_fund_account", "holder_name", "bank_name", "ifsc", "last4", "evidence_note")
 
     def clean(self):
         data = super().clean()
@@ -1079,9 +1150,9 @@ class WorkerBankReviewAdmin(ModelAdmin):
     list_display = ("id", "worker", "bank_name", "last4", "state", "submitted_by", "reviewed_by", "created_at")
     list_filter = ("state",)
     autocomplete_fields = ("worker",)
-    fields = ("worker", "reference", "holder_name", "bank_name", "ifsc", "last4", "evidence_note",
-              "state", "submitted_by", "reviewed_by", "reviewed_at", "previous_version", "bank_version")
-    readonly_fields = ("state", "submitted_by", "reviewed_by", "reviewed_at", "previous_version", "bank_version")
+    fields = ("worker", "reference", "provider_fund_account", "holder_name", "bank_name", "ifsc", "last4", "evidence_note",
+              "state", "submitted_by", "reviewed_by", "reviewed_at", "previous_version", "bank_version", "provider_account_fingerprint")
+    readonly_fields = ("state", "submitted_by", "reviewed_by", "reviewed_at", "previous_version", "bank_version", "provider_account_fingerprint")
     actions = ("approve_review", "reject_review")
 
     def _allowed(self, request):
@@ -1135,3 +1206,131 @@ class WorkerBankReviewAdmin(ModelAdmin):
     @admin.action(description="Reject selected bank evidence", permissions=["finance"])
     def reject_review(self, request, queryset):
         self._decide(request, queryset, False)
+
+
+from .models import WorkerServiceCertification
+
+
+@admin.register(WorkerServiceCertification)
+class WorkerServiceCertificationAdmin(ModelAdmin):
+    list_display = ("worker_service", "course", "state", "valid_until", "reviewed_at")
+    list_filter = ("state", "valid_until")
+    readonly_fields = ("state", "submitted_by", "reviewed_by", "reviewed_at", "created_at", "updated_at",
+                       "worker_id_snapshot", "service_id_snapshot")
+    actions = ("verify_certificates", "revoke_certificates")
+
+    def has_training_permission(self, request):
+        return request.user.has_perm("workers.change_workerservice")
+
+    def has_add_permission(self, request):
+        return self.has_training_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        if change or not self.has_training_permission(request):
+            raise ValidationError("Only new assessment records may be submitted here.")
+        obj.submitted_by = request.user
+        obj.worker_id_snapshot = obj.worker_service.worker_id
+        obj.service_id_snapshot = obj.worker_service.service_id
+        super().save_model(request, obj, form, change)
+
+    def _review(self, request, queryset, revoke):
+        from .quality import review_certificate
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                review_certificate(pk, request.user, revoke=revoke)
+                self.message_user(request, f"Certificate #{pk} updated.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+
+    @admin.action(description="Independently verify assessment evidence", permissions=["training"])
+    def verify_certificates(self, request, queryset):
+        self._review(request, queryset, False)
+
+    @admin.action(description="Revoke selected certifications", permissions=["training"])
+    def revoke_certificates(self, request, queryset):
+        self._review(request, queryset, True)
+
+
+from .models import WorkerProtectionCase
+
+
+@admin.register(WorkerProtectionCase)
+class WorkerProtectionCaseAdmin(ModelAdmin):
+    list_display = ("id", "earning", "amount", "state", "approved_by", "created_at")
+    list_filter = ("state",)
+    readonly_fields = tuple(field.name for field in WorkerProtectionCase._meta.fields)
+    actions = ("approve_protection",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_finance_permission(self, request):
+        return request.user.has_perm("workers.manage_worker_payouts")
+
+    @admin.action(description="Approve eligible earning from funded monthly protection budget", permissions=["finance"])
+    def approve_protection(self, request, queryset):
+        from .protection import approve
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                approve(pk, request.user)
+                self.message_user(request, f"Protection case #{pk} approved.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+
+
+from .models import LivePayoutAttempt
+
+
+@admin.register(LivePayoutAttempt)
+class LivePayoutAttemptAdmin(ModelAdmin):
+    list_display = ("id", "kind", "target_id", "worker", "amount", "state", "provider_status", "provider_id", "created_at")
+    list_filter = ("kind", "state", "provider_status")
+    readonly_fields = tuple(field.name for field in LivePayoutAttempt._meta.fields)
+    actions = ("approve_transfer", "cancel_transfer")
+
+    def has_view_permission(self, request, obj=None):
+        return self.has_finance_permission(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_finance_permission(self, request):
+        return request.user.has_perm("workers.manage_worker_payouts")
+
+    @admin.action(description="Independently approve selected live transfers", permissions=["finance"])
+    def approve_transfer(self, request, queryset):
+        from .live_payouts import approve
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                approve(pk, request.user)
+                self.message_user(request, f"Payout #{pk} queued for provider submission.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+
+    @admin.action(description="Cancel selected transfers before provider submission", permissions=["finance"])
+    def cancel_transfer(self, request, queryset):
+        from .live_payouts import cancel_before_send
+        for pk in queryset.values_list("pk", flat=True):
+            try:
+                cancel_before_send(pk, request.user)
+                self.message_user(request, f"Payout #{pk} cancelled before submission.")
+            except ValidationError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)

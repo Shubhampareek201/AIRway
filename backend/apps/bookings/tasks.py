@@ -102,7 +102,7 @@ def timeout_pending_payments():
         Payment.objects.filter(
             status=Payment.Status.PENDING,
             created_at__lt=timeout_ago,
-            booking__isnull=False,
+            booking__isnull=False, order__isnull=True,
         ).values_list("id", flat=True)
     )
 
@@ -173,17 +173,26 @@ def timeout_pending_payments():
             logger.info("Timed out parent-order payment %s", payment.id)
 
     for payment_id in payment_ids:
+        try:
+            _, checked_version = check_payment(payment_id)
+        except Exception:
+            logger.exception("Could not check standalone payment %s. Keeping the hold.", payment_id)
+            continue
+        if checked_version is None:
+            continue
         with transaction.atomic():
+            ref = Payment.objects.filter(pk=payment_id).values_list("booking_id", flat=True).first()
+            if not ref:
+                continue
+            booking = Booking.objects.select_for_update().get(pk=ref)
             payment = Payment.objects.select_for_update().filter(
                 pk=payment_id,
                 status=Payment.Status.PENDING,
                 created_at__lt=timeout_ago,
-                booking__isnull=False,
+                booking=booking, order__isnull=True, updated_at=checked_version,
             ).first()
-            if payment is None:
+            if payment is None or check_state(payment) in UNRESOLVED:
                 continue
-
-            booking = Booking.objects.select_for_update().get(pk=payment.booking_id)
             if booking.status in [
                 Booking.Status.CANCELLED,
                 Booking.Status.COMPLETED,
@@ -530,6 +539,18 @@ def recover_cancellation_refunds():
 def process_market_follow_ups():
     from .market_operations import run_market_follow_ups
 
+    from apps.payments.automatic_reversals import process_pending
+    process_pending()
     run_market_follow_ups()
     from .availability_interest import process_interests
     process_interests()
+    from .repeat_reminders import process_due
+    process_due()
+    from apps.workers.live_payouts import process_due as process_live_payouts
+    process_live_payouts()
+
+
+@shared_task
+def market_worker_heartbeat():
+    from django.core.cache import cache
+    cache.set("market_worker_heartbeat", timezone.now().timestamp(), timeout=180)

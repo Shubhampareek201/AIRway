@@ -85,8 +85,13 @@ def coverage_matrix(address, zone):
     from apps.catalog.models import Service, ServiceVariant
 
     services = services_in_zone(Service.objects.all(), zone)
+    from django.db.models import Q
+    from .quality import valid_certificates
     links = WorkerService.objects.filter(
         service__in=services, worker__in=registered_pool(address, zone),
+    ).filter(
+        Q(service__quality_policy__isnull=True) | Q(service__quality_policy__requires_training_certificate=False)
+        | Q(pk__in=valid_certificates().values("worker_service_id")),
     ).values_list("service_id", "service__requires_female_worker", "worker__gender",
                   "capabilities_verified", "capabilities", "service__quality_policy__requires_verified_capabilities")
     skills = {}
@@ -124,6 +129,9 @@ def eligible_workers_for_service(service, *, address, required_tasks=None, onlin
         queryset = queryset.filter(gender=WorkerProfile.Gender.FEMALE)
     required = [str(task).strip() for task in (required_tasks or []) if str(task).strip()]
     policy = getattr(service, "quality_policy", None)
+    if policy and policy.requires_training_certificate:
+        from .quality import valid_certificates
+        queryset = queryset.filter(pk__in=valid_certificates().filter(worker_service__service=service).values("worker_service__worker_id"))
     if required or (policy and policy.requires_verified_capabilities):
         # Filter one exact worker/service link, rather than independent reverse joins.
         links = WorkerService.objects.filter(service=service, capabilities_verified=True)

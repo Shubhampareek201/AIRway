@@ -751,6 +751,7 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
             ratingAvg: _profile!.ratingAvg,
             ratingCount: _profile!.ratingCount,
             ratingBreakdown: _profile!.ratingBreakdown,
+            performance: _profile!.performance,
             experienceYears: _profile!.experienceYears,
             rejectionReason: _profile!.rejectionReason,
             qualification: _profile!.qualification,
@@ -1671,9 +1672,14 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
                 dense: true,
                 leading: const Icon(Icons.check_circle_outline, size: 18),
                 title: Text(item['service_title']?.toString() ?? t('Service', 'सेवा')),
-                subtitle: item['capabilities'] is List && (item['capabilities'] as List).isNotEmpty
-                    ? Text((item['capabilities'] as List).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis)
-                    : null,
+                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  if (item['capabilities'] is List && (item['capabilities'] as List).isNotEmpty)
+                    Text((item['capabilities'] as List).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  if (item['certification'] is Map && item['certification']['verified'] == true)
+                    Text(t("Training verified · ${item['certification']['valid_until']}", "प्रशिक्षण सत्यापित · ${item['certification']['valid_until']}")),
+                  if (item['certification'] is Map && item['certification']['required'] == true && item['certification']['verified'] != true)
+                    Text(t('Training certificate required for new requests', 'नए अनुरोधों के लिए प्रशिक्षण प्रमाणपत्र चाहिए')),
+                ]),
               )).toList(),
             ),
         ]),
@@ -1687,6 +1693,13 @@ class _WorkerDashboardScreenState extends State<WorkerDashboardScreen> with Widg
         subtitle: Text(t('Rating, documents and main address', 'रेटिंग, दस्तावेज़ और मुख्य पता')),
         children: [
           _detailTile(Icons.star_outline_rounded, t('Rating', 'रेटिंग'), !profile.hasRatings ? t('Not rated yet', 'अभी रेटिंग नहीं') : profile.ratingAvg!.toStringAsFixed(1)),
+          if (profile.performance.isNotEmpty) ...[
+            _detailTile(Icons.insights_outlined, t('90-day performance', '90 दिन का प्रदर्शन'),
+              profile.performance['score'] == null ? t('More verified visits and ratings needed', 'अधिक सत्यापित विज़िट और रेटिंग चाहिए') : "${profile.performance['score']} / 100"),
+            if (profile.performance['on_time_percent'] != null)
+              _detailTile(Icons.schedule_outlined, t('On-time verified arrivals', 'समय पर सत्यापित आगमन'),
+                "${profile.performance['on_time_percent']}% · ${profile.performance['verified_visits']}"),
+          ],
           _detailTile(Icons.work_history_outlined, t('Experience', 'अनुभव'), t('${profile.experienceYears ?? 0} years', '${profile.experienceYears ?? 0} वर्ष')),
           _detailTile(Icons.school_outlined, t('Qualification', 'योग्यता'), profile.qualification?.isNotEmpty == true ? profile.qualification! : t('Not added', 'जोड़ा नहीं गया')),
           _detailTile(Icons.home_outlined, t('Residential address', 'निवास का पता'), profile.residentialAddress?.isNotEmpty == true ? profile.residentialAddress! : t('Not added', 'जोड़ा नहीं गया')),

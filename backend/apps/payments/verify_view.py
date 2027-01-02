@@ -75,9 +75,14 @@ def _process_verified_payment(
     with transaction.atomic():
         if payment.order_id:
             Order.objects.select_for_update().only("pk").get(pk=payment.order_id)
+        elif payment.booking_id:
+            Booking.objects.select_for_update().only("pk").get(pk=payment.booking_id)
         payment = Payment.objects.select_for_update().get(pk=payment.pk)
         if razorpay_order_id and payment.razorpay_order_id != razorpay_order_id:
             return Response({"detail": "Payment attempt changed. Refresh the order."}, status=409)
+        from .automatic_reversals import state as reversal_state, HELD, _pending
+        if reversal_state(payment) in HELD:
+            return _pending(payment)
         if payment.status in [Payment.Status.PAID, Payment.Status.REFUNDED]:
             if _record_gateway_fee_snapshot(payment, gateway_fee_paise, gateway_tax_paise):
                 payment.save(update_fields=[
@@ -146,67 +151,9 @@ def _process_verified_payment(
                     "Captured payment %s no longer matches active %s allocation (%s vs %s); reversing",
                     payment.pk, payment.stage, captured_stage_total, expected_stage_total,
                 )
-                try:
-                    refund = {"status": "wallet_only"}
-                    if payment.amount > 0:
-                        if not razorpay_payment_id:
-                            raise ValueError("Captured Razorpay payment ID is missing for reversal.")
-                        import razorpay
-                        gateway = razorpay.Client(
-                            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-                        )
-                        gateway_payment = gateway.payment.fetch(razorpay_payment_id)
-                        remaining = int(payment.amount * 100) - int(gateway_payment.get("amount_refunded", 0))
-                        if remaining > 0:
-                            refund = gateway.payment.refund(
-                                razorpay_payment_id,
-                                {
-                                    "amount": remaining,
-                                    "notes": {
-                                        "airway_payment_id": str(payment.pk),
-                                        "reason": "Order service allocation changed before payment capture",
-                                    },
-                                },
-                            )
-                        else:
-                            refund = {"status": "already_refunded"}
-                    if payment.wallet_amount > 0:
-                        from apps.wallet.services import release_wallet_reservation
-                        release_wallet_reservation(
-                            payment,
-                            reason="Payment reversed because active service allocation changed.",
-                        )
-                    payment.razorpay_payment_id = razorpay_payment_id
-                    payment.status = Payment.Status.REFUNDED
-                    payment.failed_at = timezone.now()
-                    payment.raw_response = {
-                        **(payment.raw_response or {}),
-                        "automatic_refund": refund,
-                        "expected_stage_total": str(expected_stage_total),
-                        "captured_stage_total": str(captured_stage_total),
-                        "reason": "Payment attempt no longer matched active service allocations.",
-                        "refunded_at": timezone.now().isoformat(),
-                        "source": source,
-                    }
-                    payment.save(update_fields=["razorpay_payment_id", "status", "failed_at", "raw_response", "updated_at"])
-                    Notification.objects.create(
-                        user=payment.customer,
-                        type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                        title="Payment reversed",
-                        body="Your payment was reversed because the active services in your order changed before payment completed. Please review the updated order and retry.",
-                        channel=Notification.Channel.IN_APP,
-                        data={"order_id": payment.order_id, "payment_id": payment.pk},
-                    )
-                    return Response(
-                        {"detail": "Payment reversed because the active service allocation changed.", "status": payment.status, "payment_id": payment.pk},
-                        status=status.HTTP_200_OK,
-                    )
-                except Exception:
-                    logger.exception("Could not reverse stale staged payment %s", payment.pk)
-                    return Response(
-                        {"detail": "Payment was captured but automatic reversal could not be confirmed. AIRway support must reconcile it.", "payment_id": payment.pk},
-                        status=status.HTTP_502_BAD_GATEWAY,
-                    )
+                from .automatic_reversals import queue_expected
+                return queue_expected(payment, razorpay_payment_id, razorpay_order_id,
+                                      "Payment attempt no longer matched active service allocations.", source)
 
         if payment.order_id and payment.stage == Payment.Stage.BALANCE:
             balance_order = Order.objects.select_for_update().get(pk=payment.order_id)
@@ -223,63 +170,9 @@ def _process_verified_payment(
             ]
             if not active_balance_items.exists() or unpaid_balance_items:
                 logger.error("Balance payment %s captured before all bookings were verified complete", payment.pk)
-                try:
-                    refund = {"status": "wallet_only"}
-                    if razorpay_payment_id and payment.amount > 0:
-                        import razorpay
-                        gateway = razorpay.Client(
-                            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-                        )
-                        gateway_payment = gateway.payment.fetch(razorpay_payment_id)
-                        remaining = int(payment.amount * 100) - int(gateway_payment.get("amount_refunded", 0))
-                        if remaining > 0:
-                            refund = gateway.payment.refund(
-                                razorpay_payment_id,
-                                {
-                                    "amount": remaining,
-                                    "notes": {
-                                        "airway_payment_id": str(payment.pk),
-                                        "reason": "Balance captured before all service completions were verified",
-                                    },
-                                },
-                            )
-                        else:
-                            refund = {"status": "already_refunded"}
-                    if payment.wallet_amount > 0:
-                        from apps.wallet.services import release_wallet_reservation
-                        release_wallet_reservation(
-                            payment,
-                            reason="Balance payment reversed because service completion was not verified.",
-                        )
-                    payment.razorpay_payment_id = razorpay_payment_id
-                    payment.status = Payment.Status.REFUNDED
-                    payment.failed_at = timezone.now()
-                    payment.raw_response = {
-                        **(payment.raw_response or {}),
-                        "automatic_refund": refund,
-                        "reason": "Service completion was not verified at balance capture.",
-                        "refunded_at": timezone.now().isoformat(),
-                        "source": source,
-                    }
-                    payment.save(update_fields=["razorpay_payment_id", "status", "failed_at", "raw_response", "updated_at"])
-                    Notification.objects.create(
-                        user=payment.customer,
-                        type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                        title="Balance payment reversed",
-                        body="Your final payment was reversed because all service completions were not verified. AIRway support will follow up if the gateway refund is still processing.",
-                        channel=Notification.Channel.IN_APP,
-                        data={"order_id": payment.order_id, "payment_id": payment.pk},
-                    )
-                    return Response(
-                        {"detail": "Balance payment was reversed because service completion was not verified.", "status": payment.status, "payment_id": payment.pk},
-                        status=status.HTTP_200_OK,
-                    )
-                except Exception:
-                    logger.exception("Could not automatically reverse premature balance capture %s", payment.pk)
-                    return Response(
-                        {"detail": "Payment was captured but automatic reversal could not be confirmed. AIRway support must reconcile it.", "payment_id": payment.pk},
-                        status=status.HTTP_502_BAD_GATEWAY,
-                    )
+                from .automatic_reversals import queue_expected
+                return queue_expected(payment, razorpay_payment_id, razorpay_order_id,
+                                      "Service completion was not verified at balance capture.", source)
 
         if payment.order_id and payment.stage in (Payment.Stage.ADVANCE, Payment.Stage.EXTRA_WORK):
             parent = Order.objects.select_for_update().get(pk=payment.order_id)
@@ -295,65 +188,9 @@ def _process_verified_payment(
             else:
                 eligible = active.exists()
             if parent.status == Order.Status.CANCELLED or not eligible:
-                try:
-                    refund = {"status": "wallet_only"}
-                    if razorpay_payment_id and payment.amount > 0:
-                        import razorpay
-                        gateway = razorpay.Client(
-                            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-                        )
-                        gateway_payment = gateway.payment.fetch(razorpay_payment_id)
-                        remaining = int(payment.amount * 100) - int(gateway_payment.get("amount_refunded", 0))
-                        if remaining > 0:
-                            refund = gateway.payment.refund(
-                                razorpay_payment_id,
-                                {
-                                    "amount": remaining,
-                                    "notes": {
-                                        "airway_payment_id": str(payment.pk),
-                                        "reason": "Service no longer payable before settlement",
-                                    },
-                                },
-                            )
-                        else:
-                            refund = {"status": "already_refunded"}
-                    elif payment.amount > 0:
-                        raise ValueError("Captured Razorpay payment ID is missing for refund.")
-                    if payment.wallet_amount > 0:
-                        from apps.wallet.services import release_wallet_reservation
-                        release_wallet_reservation(
-                            payment,
-                            reason="Service no longer payable before settlement.",
-                        )
-                    payment.razorpay_payment_id = razorpay_payment_id
-                    payment.status = Payment.Status.REFUNDED
-                    payment.failed_at = timezone.now()
-                    payment.raw_response = {
-                        **(payment.raw_response or {}),
-                        "automatic_refund": refund,
-                        "reason": "Service no longer payable before settlement.",
-                        "refunded_at": timezone.now().isoformat(),
-                        "source": source,
-                    }
-                    payment.save(update_fields=["razorpay_payment_id", "status", "failed_at", "raw_response", "updated_at"])
-                    Notification.objects.create(
-                        user=payment.customer,
-                        type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                        title="Payment reversal",
-                        body="This payment could not be applied to the service. See your order for reversal details.",
-                        channel=Notification.Channel.IN_APP,
-                        data={"order_id": payment.order_id, "payment_id": payment.pk},
-                    )
-                    return Response(
-                        {"detail": "Payment reversed because the service is no longer payable.", "status": payment.status, "payment_id": payment.pk},
-                        status=status.HTTP_200_OK,
-                    )
-                except Exception:
-                    logger.exception("Could not automatically reverse payment for order %s", payment.order_id)
-                    return Response(
-                        {"detail": "Payment was captured but automatic refund could not be confirmed. AIRway support must reconcile it.", "payment_id": payment.pk},
-                        status=status.HTTP_502_BAD_GATEWAY,
-                    )
+                from .automatic_reversals import queue_expected
+                return queue_expected(payment, razorpay_payment_id, razorpay_order_id,
+                                      "Service no longer payable before settlement.", source)
 
         if payment.order_id and payment.wallet_amount > 0:
             from apps.wallet.services import capture_wallet_reservation
@@ -391,83 +228,14 @@ def _process_verified_payment(
                         },
                         status=status.HTTP_409_CONFLICT,
                     )
-                try:
-                    import razorpay
+                from .automatic_reversals import queue_expected
+                return queue_expected(payment, razorpay_payment_id, razorpay_order_id,
+                                      "Wallet portion could not be applied at capture.", source)
 
-                    gateway = razorpay.Client(
-                        auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-                    )
-                    gateway_payment = gateway.payment.fetch(razorpay_payment_id)
-                    expected_refund_paise = int(payment.amount * 100)
-                    already_refunded_paise = int(gateway_payment.get("amount_refunded", 0))
-                    remaining_refund_paise = expected_refund_paise - already_refunded_paise
-                    if remaining_refund_paise > 0:
-                        refund = gateway.payment.refund(
-                            razorpay_payment_id,
-                            {
-                                "amount": remaining_refund_paise,
-                                "notes": {
-                                    "airway_payment_id": str(payment.id),
-                                    "reason": "Wallet portion could not be applied at capture",
-                                },
-                            },
-                        )
-                    else:
-                        refund = {"status": "already_refunded"}
-                except Exception:
-                    logger.exception(
-                        "Automatic Razorpay refund failed for late payment %s",
-                        payment.id,
-                    )
-                    return Response(
-                        {
-                            "detail": "Payment was captured but automatic refund could not be confirmed. AIRway support will reconcile it.",
-                            "status": payment.status,
-                            "payment_id": payment.id,
-                        },
-                        status=status.HTTP_502_BAD_GATEWAY,
-                    )
-
-                payment.razorpay_payment_id = razorpay_payment_id
-                payment.status = Payment.Status.REFUNDED
-                payment.failed_at = timezone.now()
-                payment.raw_response = {
-                    **(payment.raw_response or {}),
-                    "razorpay_order_id": razorpay_order_id,
-                    "razorpay_payment_id": razorpay_payment_id,
-                    "automatic_refund": refund,
-                    "reason": "Wallet portion could not be applied at capture.",
-                    "refunded_at": timezone.now().isoformat(),
-                    "source": source,
-                }
-                payment.save(
-                    update_fields=["razorpay_payment_id", "status", "failed_at", "raw_response", "updated_at"]
-                )
-                Notification.objects.create(
-                    user=payment.customer,
-                    type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                    title="Online payment reversal",
-                    body="The wallet portion could not be applied. Check your order for the online payment reversal.",
-                    channel=Notification.Channel.IN_APP,
-                    data={
-                        "order_id": payment.order_id,
-                        "payment_id": payment.id,
-                        "refund_id": refund.get("id") if isinstance(refund, dict) else None,
-                    },
-                )
-                logger.warning(
-                    "Late Razorpay payment %s was refunded because wallet funds were unavailable",
-                    payment.id,
-                )
-                return Response(
-                    {
-                        "detail": "Payment reversed because the wallet portion could not be applied.",
-                        "status": payment.status,
-                        "payment_id": payment.id,
-                        "airway_order_id": payment.order_id,
-                    },
-                    status=status.HTTP_200_OK,
-                )
+        if not payment.order_id and payment.booking_id and payment.booking.status == Booking.Status.CANCELLED:
+            from .automatic_reversals import queue_expected
+            return queue_expected(payment, razorpay_payment_id, razorpay_order_id,
+                                  "Legacy booking cancelled before capture.", source)
 
         _record_gateway_fee_snapshot(payment, gateway_fee_paise, gateway_tax_paise)
         payment.status = Payment.Status.PAID
@@ -961,45 +729,11 @@ class VerifyPaymentView(APIView):
                     if gateway_order_matches and gateway_is_captured and (
                         not gateway_amount_matches or not gateway_currency_matches
                     ):
-                        actual_amount = int(gateway_payment.get("amount", 0))
-                        already_refunded = int(gateway_payment.get("amount_refunded", 0))
-                        remaining = max(actual_amount - already_refunded, 0)
-                        if remaining > 0:
-                            refund = gateway.payment.refund(
-                                razorpay_payment_id,
-                                {
-                                    "amount": remaining,
-                                    "notes": {
-                                        "airway_payment_id": str(payment.pk),
-                                        "reason": "Captured amount did not match current payment attempt",
-                                    },
-                                },
-                            )
-                        else:
-                            refund = {"status": "already_refunded"}
-                        payment.razorpay_payment_id = razorpay_payment_id
-                        payment.status = Payment.Status.REFUNDED
-                        payment.failed_at = timezone.now()
-                        payment.raw_response = {
-                            **(payment.raw_response or {}),
-                            "automatic_refund": refund,
-                            "gateway_amount": actual_amount,
-                            "expected_amount": int(payment.amount * 100),
-                            "reason": "Razorpay capture did not match payment attempt.",
-                        }
-                        payment.save(update_fields=["razorpay_payment_id", "status", "failed_at", "raw_response", "updated_at"])
-                        Notification.objects.create(
-                            user=payment.customer,
-                            type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                            title="Payment reversed",
-                            body="A payment amount did not match the current order total and was automatically reversed. Please review your order and try again.",
-                            channel=Notification.Channel.IN_APP,
-                            data={"payment_id": payment.pk, "order_id": payment.order_id},
-                        )
-                        return Response(
-                            {"detail": "Mismatched captured payment was reversed.", "status": payment.status},
-                            status=status.HTTP_200_OK,
-                        )
+                        from .automatic_reversals import queue
+                        return queue(payment.pk, razorpay_payment_id, razorpay_order_id,
+                                     amount=gateway_payment["amount"], currency=gateway_payment["currency"],
+                                     reason="Razorpay capture did not match payment attempt.", source="checkout")
+
                     return Response(
                         {"detail": "Gateway payment details do not match this payment attempt."},
                         status=status.HTTP_400_BAD_REQUEST,
@@ -1052,6 +786,9 @@ def _record_unsuccessful_attempt(order_id, payment_id, payload):
     payment = (query.filter(razorpay_order_id=order_id) if order_id else
                query.filter(razorpay_payment_id=payment_id)).first()
     if not payment or payment.status in (Payment.Status.PAID, Payment.Status.REFUNDED):
+        return
+    from .automatic_reversals import state as reversal_state, HELD
+    if reversal_state(payment) in HELD:
         return
     raw = dict(payment.raw_response or {})
     raw["last_gateway_attempt_event"] = _sanitize_webhook_payload(payload)
@@ -1422,57 +1159,11 @@ class PaymentWebhookView(APIView):
                     and order_id == payment.razorpay_order_id
                     and razorpay_amount
                 ):
-                    try:
-                        import razorpay
-                        gateway = razorpay.Client(
-                            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-                        )
-                        gateway_payment = gateway.payment.fetch(payment_id)
-                        remaining = int(gateway_payment.get("amount", razorpay_amount)) - int(
-                            gateway_payment.get("amount_refunded", 0)
-                        )
-                        refund = gateway.payment.refund(
-                            payment_id,
-                            {
-                                "amount": remaining,
-                                "notes": {
-                                    "airway_payment_id": str(payment.id),
-                                    "reason": "Webhook capture did not match the current payment attempt",
-                                },
-                            },
-                        ) if remaining > 0 else {"status": "already_refunded"}
-                        if payment.wallet_amount > 0:
-                            from apps.wallet.services import release_wallet_reservation
-                            release_wallet_reservation(
-                                payment,
-                                reason="Stale payment attempt reversed after webhook validation.",
-                            )
-                        payment.razorpay_payment_id = payment_id
-                        payment.status = Payment.Status.REFUNDED
-                        payment.failed_at = timezone.now()
-                        payment.raw_response = {
-                            **(payment.raw_response or {}),
-                            "automatic_refund": refund,
-                            "gateway_amount": razorpay_amount,
-                            "expected_amount": expected_amount_paise,
-                            "reason": "Webhook capture did not match payment attempt.",
-                        }
-                        payment.save(update_fields=["razorpay_payment_id", "status", "failed_at", "raw_response", "updated_at"])
-                        Notification.objects.create(
-                            user=payment.customer,
-                            type=Notification.Type.SYSTEM_ANNOUNCEMENT,
-                            title="Payment reversed",
-                            body="A captured payment did not match the current order amount and was automatically reversed. Please review your order.",
-                            channel=Notification.Channel.IN_APP,
-                            data={"payment_id": payment.id, "order_id": payment.order_id},
-                        )
-                        return Response({"status": "ok", "detail": "Mismatched capture reversed."})
-                    except Exception:
-                        logger.exception("Failed to refund mismatched webhook capture for payment %s", payment.id)
-                        return Response(
-                            {"detail": "Captured payment mismatch requires reconciliation."},
-                            status=status.HTTP_502_BAD_GATEWAY,
-                        )
+                    from .automatic_reversals import queue
+                    return queue(payment.pk, payment_id, order_id, amount=razorpay_amount,
+                                 currency=razorpay_currency, reason="Webhook capture did not match the current payment attempt.",
+                                 source="webhook")
+
                 return Response(
                     {"detail": "Amount or currency mismatch"},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -1505,7 +1196,9 @@ class PaymentWebhookView(APIView):
                     refund_pk=refund_pk,
                 )
                 if refund is None and not refund_pk:
-                    _update_automatic_reversal(refund_entity, event_type)
+                    from .automatic_reversals import handle_event
+                    if not handle_event(refund_entity, event_type):
+                        _update_automatic_reversal(refund_entity, event_type)
                 elif refund is not None:
                     with transaction.atomic():
                         payment = Payment.objects.select_for_update().get(pk=refund.payment_id)

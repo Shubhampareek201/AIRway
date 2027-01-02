@@ -72,6 +72,7 @@ class WorkerProfile {
   final double? ratingAvg;
   final int ratingCount;
   final List<int> ratingBreakdown;
+  final Map<String, dynamic> performance;
   bool get hasRatings => ratingCount > 0 && (ratingAvg ?? 0) > 0;
   final int? experienceYears;
   final String? rejectionReason;
@@ -98,6 +99,7 @@ class WorkerProfile {
     this.ratingAvg,
     this.ratingCount = 0,
     this.ratingBreakdown = const [],
+    this.performance = const {},
     this.experienceYears,
     this.rejectionReason,
     this.qualification,
@@ -126,6 +128,7 @@ class WorkerProfile {
       ratingCount: int.tryParse('${map['rating_count']}') ?? 0,
       ratingBreakdown: map['rating_breakdown'] is List
           ? [for (final n in map['rating_breakdown']) int.tryParse('$n') ?? 0] : const [],
+      performance: Map<String, dynamic>.from(map['performance'] as Map? ?? const {}),
       experienceYears: map['experience_years'] as int?,
       rejectionReason: map['rejection_reason'] as String?,
       qualification: map['qualification'] as String?,

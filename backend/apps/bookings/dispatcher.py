@@ -134,6 +134,8 @@ class DispatcherService:
         already_offered = set(existing.filter(
             status__in=(WorkerOffer.Status.DECLINED, WorkerOffer.Status.EXPIRED)
         ).values_list("worker_id", flat=True))
+        from .emergency_replacement import excluded_workers
+        already_offered |= excluded_workers([booking])
         candidates = [worker for worker in candidates if worker.pk not in already_offered]
         # Launch policy: offer every currently eligible professional at once.
         # Eligibility already enforces the exact requested service, radius, schedule,
@@ -257,7 +259,9 @@ class DispatcherService:
             if not conflict:
                 eligible_ids.append(worker.pk)
 
-        return eligible_ids
+        from .emergency_replacement import excluded_workers
+        excluded = excluded_workers(bookings)
+        return [pk for pk in eligible_ids if pk not in excluded]
 
     @classmethod
     @transaction.atomic

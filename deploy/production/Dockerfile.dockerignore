@@ -1,0 +1,14 @@
+.git
+**/.env
+**/.env.*
+**/production.env
+**/secrets/
+**/private_uploads/
+**/media/
+**/staticfiles/
+**/backups/
+**/__pycache__/
+**/*.pyc
+**/db.sqlite3
+**/firebase*.json
+**/serviceAccount*.json
